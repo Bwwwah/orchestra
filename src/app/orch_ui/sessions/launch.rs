@@ -782,12 +782,7 @@ impl NotesApp {
         if step.is_some() && start.team.as_ref().is_some_and(|t| t.id == crate::teams::DESIGN) {
             let _ = crate::mockups::work_folder(Path::new(&start.copy.worktree));
         }
-        let mut rec = start.record(&id, kept);
-        // Antigravity reads no skill of Orchestra, validated or not.
-        if agent.reads_skills() {
-            let folder = crate::data_folder::expand(&folder);
-            rec.skills_unread = crate::app::skills_ui::unread_in(&folder, &open);
-        }
+        let rec = start.record(&id, kept);
         let live = start.live(id, term, first_prompt, &self.ws.settings);
         // A new session replaces any planned restart of this project.
         let replaced = cancel_resumes(&mut self.ws.runs, project);

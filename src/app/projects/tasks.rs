@@ -1732,8 +1732,8 @@ fn task_panel(
     ui.add_space(10.0);
     let theirs = s.ai_reserved_from(c.me);
     match task_skills::card(ui, s, c.teams, c.skills, theirs, ro, t) {
-        Some(task_skills::Clicked::See { name, ask }) => {
-            actions.push(Action::ShowSkill { project: c.page_id.into(), name, ask });
+        Some(task_skills::Clicked::See(name)) => {
+            actions.push(Action::ShowSkill(c.page_id.into(), name));
         }
         Some(task_skills::Clicked::Keep(k)) => changes.push(Change::Skills(id.to_string(), k)),
         None => {}

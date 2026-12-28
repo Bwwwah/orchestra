@@ -57,19 +57,12 @@ pub(super) struct Gained {
     said: String,
     /// By folder in Orchestra, with whether its copy was made for this.
     skills: Vec<(PathBuf, bool)>,
-    /// Their boxes for the autonomous sessions.
-    alone: Vec<alone::Offer>,
 }
 
 impl Gained {
-    /// What to say on the screen showing the project `id`, and the boxes of these skills as
-    /// `added` has them now.
-    pub(super) fn said_for(
-        &self,
-        id: &str,
-        added: &[github::Added],
-    ) -> Option<(String, Vec<alone::Offer>)> {
-        (self.project == id).then(|| (self.said.clone(), alone::now(&self.alone, added)))
+    /// What to say on the screen showing the project `id`.
+    pub(super) fn said_for(&self, id: &str) -> Option<String> {
+        (self.project == id).then(|| self.said.clone())
     }
 }
 
@@ -625,6 +618,20 @@ impl NotesApp {
         }
         s.known = trust::load();
         s.suggested = suggest::load();
+        if !alone {
+            // Added by the person's click. One with something to be read first waits for
+            // « Autoriser »: it wasn't explained here.
+            for k in &brought {
+                let Some(a) = self.skill_add.added.iter().find(|a| a.dir == k.dir).cloned() else {
+                    continue;
+                };
+                let Some(r) = &a.fetched.scan else { continue };
+                if r.findings.is_empty() && r.more == 0 && consent::unknown_of(&a.fetched).is_empty()
+                {
+                    self.allowed_by_switch(&b.project, &a, &r.fingerprint);
+                }
+            }
+        }
         if !brought.is_empty() {
             match b.asker {
                 Asker::Screen => {
@@ -646,7 +653,7 @@ impl NotesApp {
     }
 
     /// Keeps on the screen what was just added for `project` (None: for all of them), as
-    /// `said`, to be undone, each skill with its box for the autonomous sessions.
+    /// `said`, to be undone.
     pub(super) fn gained(
         &mut self,
         project: Option<String>,
@@ -656,47 +663,8 @@ impl NotesApp {
         if !matches!(self.view, View::Skills) {
             self.ack(said.clone());
         }
-        let s = &mut self.skill_add;
-        let offer = |(dir, fresh): &(PathBuf, bool)| {
-            let a = s.added.iter().find(|a| a.dir == *dir)?;
-            alone::Offer::new(a, *fresh)
-        };
-        let alone = skills.iter().filter_map(offer).collect();
-        s.gained = Some(Gained {
-            project: project.unwrap_or_default(),
-            said,
-            skills,
-            alone,
-        });
-    }
-
-    /// What was `asked` on the boxes of the skills last added.
-    pub(super) fn gained_alone(&mut self, asked: alone::Asked) {
-        let Some(gained) = &mut self.skill_add.gained else {
-            return;
-        };
-        match asked {
-            alone::Asked::Tick(dir, on) => {
-                if let Some(o) = gained.alone.iter_mut().find(|o| o.dir == dir) {
-                    o.on = on;
-                }
-            }
-            alone::Asked::Confirm => {
-                let offers = gained.alone.clone();
-                self.confirm_alone(&offers);
-            }
-        }
-    }
-
-    /// Confirms the box of the only skill last added as the person answered it, `shown`; nothing
-    /// when that skill wasn't switched on.
-    pub(super) fn confirm_gained(&mut self, shown: alone::Offer) {
-        let gained = self.skill_add.gained.as_mut();
-        let kept = gained.and_then(|g| g.alone.iter_mut().find(|o| o.dir == shown.dir));
-        if let Some(kept) = kept {
-            *kept = shown;
-            self.gained_alone(alone::Asked::Confirm);
-        }
+        let project = project.unwrap_or_default();
+        self.skill_add.gained = Some(Gained { project, said, skills });
     }
 
     /// « Annuler »: the skills last added are taken back from the project.
@@ -704,9 +672,7 @@ impl NotesApp {
         let Some(mut gained) = self.skill_add.gained.take() else {
             return;
         };
-        if self.take_back_skills(&gained.project, &mut gained.skills) {
-            self.take_back_alone(&gained.alone);
-        } else {
+        if !self.take_back_skills(&gained.project, &mut gained.skills) {
             self.skill_add.gained = Some(gained);
         }
     }

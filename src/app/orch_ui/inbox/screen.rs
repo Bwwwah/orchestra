@@ -265,8 +265,6 @@ enum Do {
     Ask(usize, asks::Asked),
     /// A button of a message about mockups: its project, their step.
     Mockups(String, String, crate::app::mockup_choice::Asked),
-    /// A skill the session didn't read: its project, the skill's name.
-    Skill(String, String),
     AllRead,
     ClearAll,
 }
@@ -670,10 +668,6 @@ impl NotesApp {
                             facts_card(ui, &key_facts(m, project.as_deref(), run.or(failed)));
                             if let Some(r) = run.or(failed) {
                                 run_lists(ui, r, t);
-                                let unread = &r.skills_unread;
-                                if let Some(name) = crate::app::skills_ui::unread_line(ui, unread) {
-                                    todo = Some(Do::Skill(r.project.clone(), name));
-                                }
                             }
                             ui.add_space(4.0);
                             ui.horizontal_wrapped(|ui| {
@@ -837,7 +831,6 @@ impl NotesApp {
             Do::Mockups(project, step, asked) => {
                 self.mockup_asked(&ctx, &project, &step, asked, actions);
             }
-            Do::Skill(project, name) => self.show_skill(&project, &name),
             Do::AllRead => {
                 for m in self.ws.inbox.iter_mut() {
                     m.read = true;

@@ -1,12 +1,10 @@
 //! The screen Skills: the skills of this computer and of Orchestra, adding one (searched on
-//! GitHub, or a folder), switching it on for all projects or one, making it usable in
-//! autonomous sessions, updating and removing it. The controls come from `settings`; the
-//! screen itself is `screen`, over this logic.
+//! GitHub, or a folder), switching it on for all projects or one, updating and removing it. The
+//! controls come from `settings`; the screen itself is `screen`, over this logic.
 
 use super::settings::{Look, button, cancel_button};
 use super::*;
 
-mod alone;
 mod auto;
 mod clean;
 mod consent;
@@ -18,11 +16,9 @@ mod screen;
 mod search;
 mod shelf;
 mod suggestions;
-mod unread;
 
 pub(super) use auto::{NewsAsked, news};
 pub(super) use consent::row as consent_row;
-pub(super) use unread::{unread_in, unread_line};
 
 /// The screen Skills: how often the skill folders are read again while shown.
 const SKILLS_REFRESH_SECS: u64 = 10;
@@ -156,9 +152,6 @@ pub(super) struct SkillAdd {
     checked_at: Option<Instant>,
     /// The skills of `added`, by folder, that Claude Code only starts when asked by name.
     on_request: std::collections::HashSet<std::path::PathBuf>,
-    /// The skill of `added`, by folder, the person asked to make usable in autonomous
-    /// sessions, with what it holds and can run: confirmed or not under its row.
-    autonomous_ask: Option<(std::path::PathBuf, crate::skills::preview::Contents)>,
     /// The skills whose details are open under their line, by folder (a skill of Orchestra) or
     /// by first copy (a skill of an AI).
     open: std::collections::HashSet<std::path::PathBuf>,
@@ -713,10 +706,10 @@ fn skill_runs(c: &crate::skills::preview::Contents) -> Vec<(&'static str, String
     }
     if !c.allowed_tools.is_empty() {
         out.push((
-            // In Orchestra's own sessions only once validated for them (`skills::autonomous`).
+            // In Orchestra's own sessions, only by a former consent (`skills::autonomous`).
             crate::tr!(
-                "Outils que l'IA utilise sans demander dans vos sessions (dans les sessions autonomes d'Orchestra, seulement si vous validez le skill pour elles)",
-                "Tools the AI uses without asking in your sessions (in Orchestra's autonomous sessions, only if you validate the skill for them)"
+                "Outils que l'IA utilise sans demander dans vos sessions (jamais quand elle travaille seule, sauf accord donné avant avec ses outils)",
+                "Tools the AI uses without asking in your sessions (never when it works alone, unless you consented before, with its tools)"
             ),
             joined(&c.allowed_tools, 10),
         ));
@@ -1328,46 +1321,6 @@ fn switch_status(
     }
 }
 
-/// A tool rule a skill allows (`allowed-tools`, as Claude Code writes it), in words:
-/// « Bash(python3 scripts/x.py:*) » → « lancer python3 scripts/x.py … »; None: a rule these
-/// words don't know, shown as it is.
-fn tool_rule_words(rule: &str) -> Option<String> {
-    let r = rule.trim();
-    let name = r.split('(').next().unwrap_or("").trim();
-    let inner = r
-        .strip_prefix(name)
-        .and_then(|x| x.trim_start().strip_prefix('('))
-        .and_then(|x| x.strip_suffix(')'))
-        .map(str::trim)
-        .filter(|i| !i.is_empty() && *i != "*" && *i != ":*");
-    let what = match (name, inner) {
-        ("Bash" | "PowerShell", None) => {
-            crate::tr!("lancer n'importe quelle commande", "run any command").to_string()
-        }
-        ("Bash" | "PowerShell", Some(i)) => match i.strip_suffix(":*").or(i.strip_suffix(" *")) {
-            Some(start) => crate::trf!(
-                "lancer « {} … »",
-                "run « {} … »",
-                start.trim()
-            ),
-            None => crate::trf!("lancer « {i} »", "run « {i} »"),
-        },
-        ("Read", None) => crate::tr!("lire des fichiers", "read files").to_string(),
-        ("Read", Some(i)) => crate::trf!("lire {i}", "read {i}"),
-        ("Write" | "Edit" | "MultiEdit", None) => {
-            crate::tr!("modifier des fichiers", "change files").to_string()
-        }
-        ("Write" | "Edit" | "MultiEdit", Some(i)) => crate::trf!("modifier {i}", "change {i}"),
-        ("Glob" | "Grep", _) => {
-            crate::tr!("chercher dans les fichiers", "search the files").to_string()
-        }
-        ("WebFetch", _) => crate::tr!("lire des pages web", "read web pages").to_string(),
-        ("WebSearch", _) => crate::tr!("chercher sur le web", "search the web").to_string(),
-        _ => return None,
-    };
-    Some(what)
-}
-
 /// Under a confirmation of what passes over a danger or can't be undone: « Annuler » first,
 /// focused for the keyboard when nothing else is, then `label` in red. Gives (confirmed,
 /// cancelled).
@@ -1384,210 +1337,6 @@ fn risky_buttons(ui: &mut egui::Ui, label: &str, t: &Tone, l: &Look) -> (bool, b
         (yes, no)
     })
     .inner
-}
-
-/// Under a skill of Orchestra: « Utilisable en session autonome », ticked only once validated
-/// (`skills::autonomous`) — not while its confirmation is open — and where it stands. A skill
-/// whose security check found a danger can't be ticked, and says so next to the box. Gives the
-/// box's new state when clicked.
-fn autonomous_toggle(
-    ui: &mut egui::Ui,
-    a: &crate::skills::github::Added,
-    busy: bool,
-    t: &Tone,
-) -> Option<bool> {
-    use crate::skills::autonomous;
-    let validated = autonomous::validated_as_listed(&a.fetched);
-    let danger = a
-        .fetched
-        .scan
-        .as_ref()
-        .is_some_and(|r| r.verdict() == crate::skills::scan::Verdict::Danger);
-    let mut ticked = validated;
-    let mut out = None;
-    ui.horizontal(|ui| {
-        let label = RichText::new(crate::tr!(
-            "Utilisable en session autonome",
-            "Usable in autonomous sessions"
-        ))
-        .size(super::style::SMALL)
-        .color(t.secondary);
-        let r = ui.add_enabled(!busy && (!danger || validated), egui::Checkbox::new(&mut ticked, label));
-        let r = if danger {
-            r.on_disabled_hover_text(crate::tr!(
-                "La vérification de sécurité a trouvé un danger dans ce skill : il ne peut pas servir dans les sessions autonomes, où personne ne surveille.",
-                "The security check found a danger in this skill: it can't be used in autonomous sessions, where nobody watches."
-            ))
-        } else {
-            r.on_hover_text(crate::tr!(
-                "Les sessions autonomes d'Orchestra chargent les skills validés ici, un par un, avec leurs outils. Dans un projet en Automatique, elles lisent aussi les skills actifs d'auteurs connus dont le contrôle n'a rien relevé, sans leurs outils. Avant de valider, Orchestra montre ses outils et ce qu'il peut exécuter.",
-                "Orchestra's autonomous sessions load the skills validated here, one by one, with their tools. In a project on Automatic, they also read the active skills from known authors whose check found nothing, without their tools. Before validating, Orchestra shows its tools and what it can run."
-            ))
-        };
-        if r.changed() {
-            out = Some(ticked);
-        }
-        let small =
-            |text: &str, color: Color32| RichText::new(text).size(super::style::SMALL).color(color);
-        if danger && !validated {
-            // The box is greyed: why, in words, not only on hover.
-            ui.label(small(
-                crate::tr!(
-                    "impossible : la vérification de sécurité a trouvé un danger",
-                    "not possible: the security check found a danger"
-                ),
-                t.secondary,
-            ));
-        } else if validated {
-            ui.label(small(
-                crate::tr!("proposé aux sessions autonomes", "offered to autonomous sessions"),
-                super::style::GREEN,
-            ));
-        } else if autonomous::free_as_listed(&a.fetched) {
-            ui.label(small(
-                crate::tr!(
-                    "déjà lu sans clic, sans ses outils, là où il est actif dans un projet en Automatique",
-                    "already read without a click, without its tools, where it is active in a project on Automatic"
-                ),
-                t.secondary,
-            ));
-        } else if autonomous::lapsed_as_listed(&a.fetched) {
-            ui.label(small(
-                crate::tr!(
-                    "ses fichiers ont changé depuis la validation : à valider de nouveau",
-                    "its files changed since it was validated: to validate again"
-                ),
-                super::style::ORANGE,
-            ));
-        }
-    });
-    out
-}
-
-/// Under a skill of Orchestra (`name`, holding `c`) the person ticked « Utilisable en session
-/// autonome »: what the autonomous sessions will be able to do with it, its allowed tools
-/// first, then « Rendre utilisable » and « Annuler ». Gives (confirmed, cancelled).
-fn autonomous_confirmation(
-    ui: &mut egui::Ui,
-    name: &str,
-    c: &crate::skills::preview::Contents,
-    t: &Tone,
-    l: &Look,
-) -> (bool, bool) {
-    let (mut yes, mut no) = (false, false);
-    let text = |ui: &mut egui::Ui, s: String, color: Color32| {
-        ui.add(egui::Label::new(RichText::new(s).size(super::style::SMALL).color(color)).wrap());
-    };
-    ui.add_space(4.0);
-    egui::Frame::new()
-        .stroke(egui::Stroke::new(1.0, super::style::ORANGE))
-        .corner_radius(8.0)
-        .inner_margin(egui::Margin::same(14))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 4.0;
-            text(
-                ui,
-                crate::trf!(
-                    "Rendre « {name} » utilisable dans les sessions autonomes ? Elles tournent sans personne pour surveiller : une fois validé, ce skill leur est proposé et elles peuvent suivre ses instructions. Seule cette version est validée.",
-                    "Make « {name} » usable in autonomous sessions? They run with nobody watching: once validated, this skill is offered to them and they can follow its instructions. Only this version is validated."
-                ),
-                t.text,
-            );
-            ui.add_space(4.0);
-            if c.allowed_tools.is_empty() {
-                text(
-                    ui,
-                    crate::tr!(
-                        "Outils autorisés : aucun. Les sessions gardent leurs propres règles.",
-                        "Allowed tools: none. The sessions keep their own rules."
-                    )
-                    .to_string(),
-                    t.secondary,
-                );
-            } else {
-                text(
-                    ui,
-                    crate::tr!(
-                        "Ce qu'il permet de faire sans demander dans les sessions autonomes de Claude Code (les commandes qu'Orchestra refuse, comme git push, restent refusées) :",
-                        "What it lets Claude Code's autonomous sessions do without asking (the commands Orchestra refuses, such as git push, stay refused):"
-                    )
-                    .to_string(),
-                    t.secondary,
-                );
-                for tool in c.allowed_tools.iter().take(20) {
-                    // In words, the rule as the AI reads it after, fainter.
-                    ui.horizontal_wrapped(|ui| {
-                        // Rows as tall as their text, like the sentences around them.
-                        ui.spacing_mut().interact_size.y = 0.0;
-                        let wide = crate::skills::autonomous::wide(tool);
-                        let words = tool_rule_words(tool);
-                        let color = if wide { super::style::RED } else { t.text };
-                        let small = |s: String, c: Color32| {
-                            RichText::new(s).size(super::style::SMALL).color(c)
-                        };
-                        match words {
-                            Some(w) => {
-                                ui.label(small(format!("• {w}"), color));
-                                ui.label(small(tool.clone(), t.tertiary));
-                            }
-                            None => {
-                                ui.label(small(format!("• {tool}"), color));
-                            }
-                        }
-                    });
-                }
-                if c.allowed_tools.len() > 20 {
-                    let n = c.allowed_tools.len() - 20;
-                    text(ui, crate::trf!("… et {n} autre(s)", "… and {n} more"), t.secondary);
-                }
-            }
-            let files: Vec<String> = c.runnable().map(|f| f.path.clone()).collect();
-            let mut runs: Vec<(&str, String)> = Vec::new();
-            if !files.is_empty() {
-                runs.push((crate::tr!("Scripts et programmes", "Scripts and programs"), joined(&files, 8)));
-            }
-            if !c.commands.is_empty() {
-                runs.push((
-                    crate::tr!("Commandes que ses instructions font lancer", "Commands its instructions have run"),
-                    joined(&c.commands, 10),
-                ));
-            }
-            if !c.load_commands.is_empty() {
-                runs.push((
-                    crate::tr!(
-                        "Commandes prévues au chargement (montrées à l'IA, jamais lancées par Orchestra)",
-                        "Commands meant for loading (shown to the AI, never run by Orchestra)"
-                    ),
-                    joined(&c.load_commands, 6),
-                ));
-            }
-            if c.hooks {
-                runs.push((
-                    crate::tr!("Déclencheurs (hooks)", "Triggers (hooks)"),
-                    crate::tr!(
-                        "pas installés dans les sessions autonomes",
-                        "not installed in autonomous sessions"
-                    )
-                    .to_string(),
-                ));
-            }
-            for (title, what) in runs {
-                text(ui, format!("{title} : {what}"), t.secondary);
-            }
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                yes = button(
-                    ui,
-                    crate::tr!("Rendre utilisable", "Make usable"),
-                    t,
-                    l,
-                )
-                .clicked();
-                no = cancel_button(ui, t, l);
-            });
-        });
-    (yes, no)
 }
 
 /// The menu of « Activer ▾ » on a skill of Orchestra: « Tous les projets », then each project
@@ -1984,7 +1733,7 @@ impl NotesApp {
             return;
         }
         self.skill_add.switch_note = None;
-        self.switch_skill(i, Some(page_id.to_string()), on, false);
+        self.switch_skill(i, Some(page_id.to_string()), on, None);
         if self.skill_add.confirm.as_ref().is_some_and(|c| c.dir == dir) {
             // Its confirmation shows in its window, on the screen Skills.
             self.open_settings(SettingsTab::Skills);
@@ -2617,10 +2366,9 @@ impl NotesApp {
         let mut update: Option<usize> = None;
         // « Supprimer »: the skill's folder.
         let mut delete: Option<std::path::PathBuf> = None;
-        // « Utilisable en session autonome » ticked (true) or not on a skill, then its
-        // confirmation answered.
-        let mut autonomous: Option<(usize, bool)> = None;
-        let (mut autonomous_yes, mut autonomous_no) = (false, false);
+        // « Autoriser » (true) or « Non » on a skill that waits for it in the project shown.
+        let shown = self.skills_project().unwrap_or_default();
+        let mut answered: Option<(crate::skills::consent::Card, bool)> = None;
         let no_spots = Vec::new();
         // Filed by category; in their usual order within it.
         let mut order: Vec<(crate::skills::category::Category, usize)> = self
@@ -2689,7 +2437,7 @@ impl NotesApp {
             let line_clicked = line.clicked();
             // Opened: its full description, for which AIs and projects it is switched on,
             // where it comes from, its uses, a new version and what the scan found, then
-            // « Pour un projet ▾ », « Mettre à jour… », « Supprimer » and the autonomous box.
+            // the consent it waits for, « Pour un projet ▾ », « Mettre à jour… », « Supprimer ».
             if open {
                 skill_details(ui, |ui| {
                     ui.vertical(|ui| {
@@ -2704,14 +2452,20 @@ impl NotesApp {
                             t,
                         )
                     });
-                    // « Utilisable en session autonome »: off by default, its tools shown before,
-                    // ticked only once validated.
-                    let label = crate::tr!("Sessions autonomes", "Autonomous sessions");
-                    list::fact(ui, label, t, |ui| {
-                        if let Some(on) = autonomous_toggle(ui, a, busy, t) {
-                            autonomous = Some((i, on));
+                    if let Some(c) = self.consent_of(&shown, a) {
+                        let title = cut_chars(&self.skill_add.project_title(&shown), 60);
+                        let label = crate::trf!(
+                            "Quand l'IA travaille seule dans « {title} »",
+                            "When the AI works alone in « {title} »"
+                        );
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(label).size(super::style::SMALL).color(t.secondary),
+                        );
+                        if let Some(yes) = consent_row(ui, &c, true) {
+                            answered = Some((c, yes));
                         }
-                    });
+                    }
                     ui.add_space(4.0);
                     ui.horizontal_wrapped(|ui| {
                         let label = if in_projects.is_empty() {
@@ -2758,24 +2512,16 @@ impl NotesApp {
                     });
                 });
             }
-            if let Some((dir, contents)) = &self.skill_add.autonomous_ask
-                && *dir == a.dir
-            {
-                let (yes, no) = autonomous_confirmation(ui, &a.fetched.name, contents, t, l);
-                autonomous_yes |= yes;
-                autonomous_no |= no;
-            }
             if let Some(asking) = self.skill_add.confirm.as_ref().filter(|c| c.dir == a.dir) {
                 if std::mem::take(&mut self.skill_add.reveal_confirm) {
                     // Its top at the top: its buttons, at its bottom, show too.
                     ui.scroll_to_cursor(Some(egui::Align::TOP));
                 }
-                match explain::panel(ui, &a.fetched.name, asking, None, t) {
+                match explain::panel(ui, &a.fetched.name, asking, t) {
                     Some(explain::Answer::Files) => see_files = Some(a.dir.clone()),
                     Some(explain::Answer::Yes) => confirmed = true,
                     Some(explain::Answer::No) => cancel = true,
-                    // Its box is among the details above, with its own confirmation.
-                    Some(explain::Answer::Alone(_)) | None => {}
+                    None => {}
                 }
             }
             if let Some((dir, ok, note)) = &self.skill_add.switch_note
@@ -2813,46 +2559,34 @@ impl NotesApp {
             self.delete_skill(&dir, "");
             return;
         }
-        if autonomous_no {
-            self.skill_add.autonomous_ask = None;
-        }
-        if autonomous_yes && let Some((dir, _)) = self.skill_add.autonomous_ask.take() {
-            self.set_autonomous(&dir, true);
-        } else if let Some((i, on)) = autonomous
-            && let Some(a) = self.skill_add.added.get(i)
-        {
-            let dir = a.dir.clone();
-            let asked = self.skill_add.autonomous_ask.as_ref().is_some_and(|x| x.0 == dir);
-            if on {
-                // Its tools and what it runs, read now, shown before it is validated.
-                self.skill_add.autonomous_ask =
-                    Some((dir.clone(), crate::skills::preview::read(&dir)));
-                self.skill_add.switch_note = None;
-            } else if asked {
-                self.skill_add.autonomous_ask = None;
-            } else {
-                self.set_autonomous(&dir, false);
-            }
+        if let Some((c, yes)) = answered {
+            self.consent_said(&shown, &c, yes);
+            return;
         }
         if confirmed
             && let Some(asking) = self.skill_add.confirm.take()
             && let Some(i) = self.skill_add.added.iter().position(|a| a.dir == asking.dir)
         {
-            self.switch_skill(i, asking.project, true, true);
+            self.switch_skill(i, asking.project, true, Some(&asking.fingerprint));
         } else if let Some((i, project, on)) = switch {
-            self.switch_skill(i, project, on, false);
+            self.switch_skill(i, project, on, None);
         }
     }
 
-    /// Switches the skill `i` of Orchestra on (`on`) or off for all the AIs, for all projects
-    /// (`project` None) or for the project of that id only; `confirmed`: the person accepted
-    /// what its scan found. A danger or a point to check not confirmed yet is explained first.
-    fn switch_skill(&mut self, i: usize, project: Option<String>, on: bool, confirmed: bool) {
+    /// The person's click: switches the skill `i` of Orchestra on (`on`) or off for all the AIs,
+    /// for all projects (`project` None) or for the project of that id only. `accepted`: the
+    /// fingerprint of its files when the person accepted what was explained of them; what its
+    /// scan found, or an unknown author in a project, is explained first. On in a project, the
+    /// AIs working alone there may read it too (`skills::consent::switched_on`).
+    fn switch_skill(&mut self, i: usize, project: Option<String>, on: bool, accepted: Option<&str>) {
         use crate::skills::link::{self, Refused};
         use crate::skills::scan::{Gate, gate};
         let Some(a) = self.skill_add.added.get(i).cloned() else {
             return;
         };
+        let print = a.fetched.scan.as_ref().map_or("", |r| r.fingerprint.as_str());
+        // Its files changed since: explained again.
+        let confirmed = accepted.is_some_and(|f| f == print);
         let folder = match &project {
             None => None,
             Some(id) => {
@@ -2873,7 +2607,12 @@ impl NotesApp {
             && !confirmed
             && let Some(r) = &a.fetched.scan
             && matches!(gate(&a.dir, Some(r)), Gate::Scanned(_))
-            && let Some(asking) = explain::Asking::new(&a.dir, project.clone(), r)
+            && let Some(asking) = explain::Asking::new(
+                &a.dir,
+                project.clone(),
+                r,
+                project.iter().flat_map(|_| consent::unknown_of(&a.fetched)).collect(),
+            )
         {
             self.skill_add.confirm = Some(asking);
             self.skill_add.reveal_confirm = true;
@@ -2895,12 +2634,17 @@ impl NotesApp {
             }
         } else {
             let report = a.fetched.scan.as_ref();
+            // Already on there: this click changes nothing.
+            let already = link::is_on(&a.dir, &roots);
             let got = match &folder {
                 None => link::switch_on(&a.dir, report, confirmed, &roots),
                 Some((f, _)) => link::switch_on_in_project(&a.dir, report, confirmed, f),
             };
             match got {
                 Ok(spots) => {
+                    if let Some(id) = project.as_ref().filter(|_| !already) {
+                        self.allowed_by_switch(id, &a, print);
+                    }
                     let agents = agents_at(&spots, link::Spot::On);
                     let note = match &folder {
                         None => crate::trf!(
@@ -2925,54 +2669,28 @@ impl NotesApp {
         };
         self.skill_add.switch_note = Some((a.dir.clone(), note.0, note.1));
         self.skill_add.respot(&a.dir);
+        // On or off, its card says at once what it waits for.
+        self.skill_add.consents = None;
+        self.skill_add.shelf = Default::default();
     }
 
-    /// Makes the skill of Orchestra in `dir` usable in autonomous sessions (`on`, after its
-    /// confirmation) or not, then lists the skills again.
-    fn set_autonomous(&mut self, dir: &std::path::Path, on: bool) {
-        use crate::skills::autonomous::{self, Refused};
-        let name = self
-            .skill_add
-            .added
-            .iter()
-            .find(|a| a.dir == dir)
-            .map(|a| a.fetched.name.clone())
-            .unwrap_or_default();
-        let note = match autonomous::set(dir, on) {
-            Ok(()) if on => (
-                true,
-                crate::trf!(
-                    "« {name} » est utilisable dans les sessions autonomes : il leur est proposé à partir de leur prochain lancement. Une nouvelle version, ou un fichier modifié, devra être validé de nouveau.",
-                    "« {name} » is usable in autonomous sessions: it is offered to them from their next start. A new version, or a file changed, will have to be validated again."
-                ),
-            ),
-            Ok(()) => (
-                true,
-                crate::trf!(
-                    "« {name} » n'est plus proposé aux sessions autonomes, à partir de leur prochain lancement.",
-                    "« {name} » is no longer offered to autonomous sessions, from their next start."
-                ),
-            ),
-            Err(Refused::Danger) => (
-                false,
-                crate::trf!(
-                    "« {name} » ne peut pas servir dans les sessions autonomes : la vérification de sécurité y a trouvé un danger.",
-                    "« {name} » can't be used in autonomous sessions: the security check found a danger in it."
-                ),
-            ),
-            Err(Refused::NotScanned | Refused::Changed) => (
-                false,
-                crate::trf!(
-                    "Les fichiers de « {name} » ont changé depuis sa vérification de sécurité : elle vient d'être refaite, lisez son résultat puis cochez encore.",
-                    "The files of « {name} » changed since its security check: it was just made again, read its result then tick again."
-                ),
-            ),
-            Err(Refused::Io(e)) => (false, e),
-        };
-        self.skill_add.switch_note = Some((dir.to_path_buf(), note.0, note.1));
-        // Listing them again reads the validation (and scans again what changed).
+    /// « Retirer l'accord d'avant » or « Lever le refus d'avant » on the skill of Orchestra in
+    /// `dir`: from now on, each project follows its own setting and answers.
+    fn forget_former_answer(&mut self, dir: &std::path::Path) {
+        if let Err(crate::skills::autonomous::Refused::Io(e)) =
+            crate::skills::autonomous::forget(dir)
+        {
+            self.fail(e);
+        } else {
+            self.ack(crate::tr!(
+                "C'est fait : chaque projet suit maintenant son réglage.",
+                "Done: each project now follows its setting."
+            ));
+        }
         let store = crate::skills::github::store_dir();
         self.skill_add.added = crate::skills::github::added(&store);
+        self.skill_add.consents = None;
+        self.skill_add.shelf = Default::default();
     }
 
     /// Once the skill `name` (in `dir`) is switched off for all projects (`project` None) or
@@ -3464,22 +3182,6 @@ mod line_tests {
 
 #[cfg(test)]
 mod wording_tests {
-    /// The tools a skill allows are said in words; a rule the words don't know stays as is.
-    #[test]
-    fn a_tool_rule_is_said_in_words() {
-        use super::tool_rule_words as words;
-        assert_eq!(words("Bash").unwrap(), "lancer n'importe quelle commande");
-        assert_eq!(words("Bash(*)").unwrap(), "lancer n'importe quelle commande");
-        assert_eq!(
-            words("Bash(python3 scripts/extract.py:*)").unwrap(),
-            "lancer « python3 scripts/extract.py … »"
-        );
-        assert_eq!(words("Bash(git status)").unwrap(), "lancer « git status »");
-        assert_eq!(words("Read").unwrap(), "lire des fichiers");
-        assert_eq!(words("WebFetch(domain:x.com)").unwrap(), "lire des pages web");
-        assert_eq!(words("mcp__x__y"), None);
-    }
-
     /// An open skill says the words to type, and whether the AI may start it by itself.
     #[test]
     fn a_skill_says_how_to_use_it() {
@@ -3727,7 +3429,7 @@ mod skills_tests {
         assert_eq!(runs.len(), 5);
         assert!(runs[1].0.contains("chargé") && runs[1].1 == "date");
         assert_eq!(runs[2].1, "Bash(git:*)");
-        assert!(runs[2].0.contains("seulement si vous validez le skill"), "{}", runs[2].0);
+        assert!(runs[2].0.contains("jamais quand elle travaille seule"), "{}", runs[2].0);
         assert!(runs[3].1.ends_with("c9 et 2 autres"), "{}", runs[3].1);
         assert!(super::skill_runs(&Contents::default()).is_empty());
 

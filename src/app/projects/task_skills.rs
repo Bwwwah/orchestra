@@ -13,8 +13,8 @@ use crate::skills::shelf::{Ask, Shelf, Stand};
 /// A click in the card.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Clicked {
-    /// « Voir ce skill », its name. `ask`: with what makes it usable, for the person to confirm.
-    See { name: String, ask: bool },
+    /// « Voir ce skill », its name.
+    See(String),
     /// The skills the task has from now on; None: the AI chooses them.
     Keep(Option<TaskSkills>),
 }
@@ -70,8 +70,7 @@ pub(super) fn card(
                 if let Some(why) = left_out(stand) {
                     say(ui, &why, 12.5, hues(ui).orange);
                     if stand != Stand::Gone && quiet_link_flush(ui, see(), t).clicked() {
-                        let ask = matches!(stand, Stand::Waiting(_));
-                        clicked = Some(Clicked::See { name: c.name, ask });
+                        clicked = Some(Clicked::See(c.name));
                     }
                 }
             }
@@ -380,7 +379,7 @@ mod tests {
             assert_eq!(h.get_all_by_label("Voir ce skill").count(), 2);
             h.get_all_by_label("Voir ce skill").next().unwrap().click();
             h.run();
-            let see = Clicked::See { name: "pdf".into(), ask: true };
+            let see = Clicked::See("pdf".into());
             assert_eq!(h.state().clicked, Some(see));
         }
     }

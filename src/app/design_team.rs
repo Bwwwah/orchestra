@@ -5,8 +5,8 @@
 //!
 //! The AI, the skills and the number of mockups are the team's (`model::Team`), shared with the
 //! space. A skill switched on here is fetched into Orchestra and checked, never switched on for
-//! the person's own AIs; it serves the team's sessions once the person allowed it in its usual
-//! request (`ask_alone`).
+//! the person's own AIs: the team's sessions take it for the tasks it suits, in the projects
+//! where the person switched it on, from its window (`show_skill`).
 //!
 //! The apps are this computer's: those ticked are installed on a click (`craft_prepare`), and
 //! the module « Apps Craft » goes on only in the projects ticked. Outside this screen, they are
@@ -116,10 +116,11 @@ enum SkillNow {
     /// Not in Orchestra.
     Missing,
     Fetching,
-    /// Checked, not allowed for an AI working alone.
-    Waiting,
+    /// Checked: used in the projects where it is on.
+    Checked,
     /// Its check found a danger.
     Danger,
+    /// By a former consent, used in all the projects.
     Ready,
 }
 
@@ -150,7 +151,8 @@ enum Asked {
     /// The switch of a skill, by its place in `SKILLS`.
     Switch(usize),
     Fetch(usize),
-    Allow(usize),
+    /// Its window, where its projects are chosen.
+    See(usize),
 }
 
 /// The skills fetched: their name, and why it failed.
@@ -187,7 +189,7 @@ fn skill_now(name: &str, added: &[Added]) -> SkillNow {
     }
     match a.fetched.scan.as_ref().map(|r| r.verdict()) {
         Some(Verdict::Danger) => SkillNow::Danger,
-        _ => SkillNow::Waiting,
+        _ => SkillNow::Checked,
     }
 }
 
@@ -456,8 +458,8 @@ fn who_card(ui: &mut egui::Ui, team: &Team, offer: &Offer, asked: &mut Option<As
 /// « Ses skills »: a switch each, and what is left to do for the one switched on.
 fn skills_card(ui: &mut egui::Ui, team: &Team, now: &[SkillNow], asked: &mut Option<Asked>) {
     let help = crate::tr!(
-        "Des consignes de design que l'IA suit. Chacun est contrôlé à son arrivée, puis tu l'autorises.",
-        "Design instructions the AI follows. Each is checked as it arrives, then you allow it."
+        "Des consignes de design. L'IA prend ceux qui servent à la tâche. Chacun est contrôlé à son arrivée.",
+        "Design instructions. The AI takes those that suit the task. Each is checked as it arrives."
     );
     let (_, look) = super::settings::screen_look();
     card(ui, crate::tr!("Ses skills", "Its skills"), help, |ui| {
@@ -496,12 +498,12 @@ fn skill_state(ui: &mut egui::Ui, i: usize, name: &str, now: SkillNow, asked: &m
             crate::tr!("Téléchargement et contrôle…", "Downloading and checking…"),
             palette::TEXT_SECOND,
         ),
-        SkillNow::Waiting => (
+        SkillNow::Checked => (
             crate::tr!(
-                "Contrôlé. Il servira à l'équipe quand tu l'auras autorisé.",
-                "Checked. The team will use it once you allow it."
+                "Contrôlé : l'IA peut le prendre dans les projets où il est actif.",
+                "Checked: the AI can take it in the projects where it is active."
             ),
-            palette::BLOCKED,
+            palette::TEXT_SECOND,
         ),
         SkillNow::Danger => (
             crate::tr!(
@@ -511,7 +513,10 @@ fn skill_state(ui: &mut egui::Ui, i: usize, name: &str, now: SkillNow, asked: &m
             palette::DANGER,
         ),
         SkillNow::Ready => (
-            crate::tr!("Prêt : l'équipe s'en sert.", "Ready: the team uses it."),
+            crate::tr!(
+                "Prêt : l'IA peut le prendre dans tous tes projets.",
+                "Ready: the AI can take it in all your projects."
+            ),
             palette::DONE,
         ),
     };
@@ -522,10 +527,10 @@ fn skill_state(ui: &mut egui::Ui, i: usize, name: &str, now: SkillNow, asked: &m
             crate::trf!("Télécharger « {name} »", "Download « {name} »"),
             Asked::Fetch(i),
         ),
-        SkillNow::Waiting => (
-            crate::tr!("Autoriser…", "Allow…"),
-            crate::trf!("Autoriser « {name} »", "Allow « {name} »"),
-            Asked::Allow(i),
+        SkillNow::Checked => (
+            crate::tr!("Choisir ses projets…", "Choose its projects…"),
+            crate::trf!("Choisir les projets de « {name} »", "Choose the projects of « {name} »"),
+            Asked::See(i),
         ),
         _ => return,
     };
@@ -817,9 +822,9 @@ impl NotesApp {
                 }
             }
             Asked::Fetch(k) => self.design_fetch(ctx, SKILLS[k]),
-            Asked::Allow(k) => {
+            Asked::See(k) => {
                 self.design_team.look = None;
-                self.ask_alone("", SKILLS[k]);
+                self.show_skill("", SKILLS[k]);
             }
         }
     }
@@ -980,9 +985,9 @@ mod tests {
                 Some(Asked::Fetch(0)),
             ),
             (
-                SkillNow::Waiting,
-                "Autoriser « impeccable »",
-                Some(Asked::Allow(0)),
+                SkillNow::Checked,
+                "Choisir les projets de « impeccable »",
+                Some(Asked::See(0)),
             ),
         ] {
             let mut h = harness(team.clone(), page(Tool::On, now), 1000.0);
@@ -990,7 +995,7 @@ mod tests {
         }
         for (now, said) in [
             (SkillNow::Fetching, "Téléchargement et contrôle…"),
-            (SkillNow::Ready, "Prêt : l'équipe s'en sert."),
+            (SkillNow::Ready, "Prêt : l'IA peut le prendre dans tous tes projets."),
             (
                 SkillNow::Danger,
                 "Le contrôle a trouvé un danger : l'équipe travaille sans lui.",
@@ -998,7 +1003,7 @@ mod tests {
         ] {
             let h = harness(team.clone(), page(Tool::On, now), 1000.0);
             h.get_by_label(said);
-            assert!(h.query_by_label("Autoriser « impeccable »").is_none());
+            assert!(h.query_by_label("Choisir les projets de « impeccable »").is_none());
             assert!(h.query_by_label("Télécharger « impeccable »").is_none());
         }
     }

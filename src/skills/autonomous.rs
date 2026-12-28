@@ -1,11 +1,13 @@
-//! The skills of Orchestra usable in its autonomous sessions: those the person validated, one by
-//! one, and in a project on « Automatique », those safe enough to need no click.
+//! The skills of Orchestra usable in its autonomous sessions: in a project, those switched on
+//! there that are safe enough to need no click, or that the person allowed (`consent`).
 //!
 //! An autonomous session runs with nobody watching, and a skill tells the AI what to do and
-//! which tools to use. The person validates a skill after seeing its tools (the screen Skills,
-//! « Utilisable en session autonome »); what is validated is the fingerprint of its files
-//! (`Fetched::autonomous`), so a new version, or files changed since, are no longer validated.
-//! A skill whose scan finds a danger is never usable, validated or not.
+//! which tools to use. A skill whose scan finds a danger is never usable, whatever was answered.
+//!
+//! Before, the person validated a skill for all the projects at once, with its tools, by a box of
+//! its own. The box is gone and nothing is validated any more; what was still holds, until it is
+//! taken back (`forget`). What was validated is the fingerprint of its files
+//! (`Fetched::autonomous`): a new version, or files changed since, are no longer validated.
 //!
 //! Without a click (`free_as_listed`): the skill is switched on in a project on « Automatique »
 //! (`Open`), its author is known, its scan found nothing at all, and its files are those
@@ -182,7 +184,9 @@ impl Open {
 }
 
 /// Validates (`on`) the skill of the store in `dir` for autonomous sessions, or says no to it.
-/// Validating needs its files to be those its scan read, without a danger.
+/// Validating needs its files to be those its scan read, without a danger. As the former box did:
+/// nothing in the app validates a skill any more.
+#[cfg(test)]
 pub fn set(dir: &Path, on: bool) -> Result<(), Refused> {
     answer(dir, |f| {
         if !on {
@@ -251,18 +255,6 @@ pub fn ready(store: &Path, open: &Open) -> Vec<Ready> {
     out
 }
 
-/// The skills of `added` switched on in one of `roots` that an autonomous session doesn't read,
-/// for want of a validation: their names. `open`: what the project lets in.
-pub fn unread(added: &[super::github::Added], roots: &[Root], open: &Open) -> Vec<String> {
-    let read = |a: &super::github::Added| {
-        validated_as_listed(&a.fetched) || open.lets_as_listed(&a.fetched, &a.dir)
-    };
-    let left = added
-        .iter()
-        .filter(|a| !read(a) && link::is_on(&a.dir, roots));
-    left.map(|a| a.fetched.name.clone()).collect()
-}
-
 /// The allowed tools a prudent Claude Code session gets from the skills `ready` gives, those
 /// the person validated only: each rule once, only those fit for its comma-separated list,
 /// never Claude Code's own skill loader.
@@ -294,20 +286,6 @@ fn rule_fits(r: &str) -> bool {
             .chars()
             .any(|c| c == ',' || c == '\'' || c == '"' || c == '`' || c.is_control())
         && name != crate::auto::SKILL_TOOL
-}
-
-/// A rule that lets the AI run any command or reach anything, shown as such before a skill is
-/// validated: `Bash` (or `Bash(*)`), `PowerShell`, a whole MCP server…
-pub fn wide(rule: &str) -> bool {
-    let r = rule.trim();
-    let name = r.split('(').next().unwrap_or("");
-    let inner = r
-        .strip_prefix(name)
-        .and_then(|x| x.strip_prefix('('))
-        .and_then(|x| x.strip_suffix(')'))
-        .map(str::trim);
-    matches!(name, "Bash" | "PowerShell")
-        && inner.is_none_or(|i| i.is_empty() || i == "*" || i == ":*")
 }
 
 /// The skill named `name` (its name or its folder's, case left aside) among `ready`.
@@ -449,10 +427,6 @@ mod tests {
         super::load(&ready(store), name, file)
     }
 
-    fn unread(added: &[crate::skills::github::Added], roots: &[Root]) -> Vec<String> {
-        super::unread(added, roots, &Open::default())
-    }
-
     /// Not usable by default; once validated, listed with its tools and readable; taken back,
     /// gone again.
     #[test]
@@ -506,26 +480,6 @@ mod tests {
         let (_tmp2, dir2) = store_with(BODY);
         fs::write(dir2.join("refs/notes.md"), "changed").unwrap();
         assert_eq!(set(&dir2, true), Err(Refused::Changed));
-    }
-
-    /// A skill active in a project is named until it is validated; one switched off never is.
-    #[test]
-    fn active_skills_not_validated_are_named() {
-        use crate::skills::{github, link};
-        let (tmp, dir) = store_with(BODY);
-        let folder = Tmp(tmp.path().with_extension("project"));
-        fs::create_dir_all(folder.path()).unwrap();
-        let roots = link::project_roots(folder.path());
-        let named = || unread(&github::added(tmp.path()), &roots);
-        assert!(named().is_empty());
-        let report = github::added(tmp.path())[0].fetched.scan.clone();
-        link::switch_on_in_project(&dir, report.as_ref(), false, folder.path()).unwrap();
-        assert_eq!(named(), ["demo"]);
-        set(&dir, true).unwrap();
-        assert!(named().is_empty());
-        // A file changed: to validate again.
-        fs::write(dir.join("refs/notes.md"), "Other notes.").unwrap();
-        assert_eq!(named(), ["demo"]);
     }
 
     /// Only its own listed files are given: no way out of its folder.
@@ -590,21 +544,20 @@ mod tests {
             self.write(&f);
         }
 
-        /// The skills of a session of the project, those not read, and the tools they add.
-        fn session(&self) -> (Vec<Ready>, Vec<String>, Vec<String>) {
+        /// The skills of a session of the project, and the tools they add; then listed, as the
+        /// app does, thus scanned again if their files changed.
+        fn session(&self) -> (Vec<Ready>, Vec<String>) {
             let open = Open::of("p", &self.pr);
             let ready = super::ready(self.store.path(), &open);
             let rules = session_rules(&ready);
-            let added = super::super::github::added(self.store.path());
-            let roots = link::project_roots(self.folder.path());
-            (ready, super::unread(&added, &roots, &open), rules)
+            super::super::github::added(self.store.path());
+            (ready, rules)
         }
 
         fn usable(&self) -> bool {
-            let (ready, unread, _) = self.session();
+            let (ready, _) = self.session();
             let loaded = super::load(&ready, "demo", "");
             assert_eq!(ready.len() == 1, loaded.is_ok());
-            assert_eq!(ready.is_empty(), unread == ["demo"], "said as not read");
             loaded.is_ok()
         }
     }
@@ -620,13 +573,13 @@ mod tests {
     fn a_clean_skill_of_a_known_author_needs_no_click() {
         let c = Case::new(KNOWN, BODY);
         assert!(c.usable());
-        let (ready, _, rules) = c.session();
+        let (ready, rules) = c.session();
         assert!(!ready[0].validated && ready[0].allowed_tools.is_empty());
         assert!(rules.is_empty(), "{rules:?}");
         let text = super::load(&c.session().0, "demo", "").unwrap();
         assert!(text.contains("Do it.") && !text.contains("validated by the person"));
         set(&c.dir, true).unwrap();
-        assert_eq!(c.session().2, ["Bash(git status:*)", "Read"]);
+        assert_eq!(c.session().1, ["Bash(git status:*)", "Read"]);
     }
 
     /// Every other case waits for the person's answer, and a danger has none that allows it.
@@ -695,12 +648,12 @@ mod tests {
     fn a_new_version_follows_the_same_rule() {
         let c = Case::new(KNOWN, REVIEW);
         set(&c.dir, true).unwrap();
-        assert_eq!(c.session().2, ["Read"]);
+        assert_eq!(c.session().1, ["Read"]);
         // Nothing found any more: read, but its tools were accepted for the former files.
         fs::write(c.dir.join("SKILL.md"), BODY).unwrap();
         c.fetched(|_| {});
         assert!(c.usable());
-        assert!(c.session().2.is_empty());
+        assert!(c.session().1.is_empty());
         for worse in [REVIEW.replace("sudo ls", "sudo id"), DANGER.into()] {
             fs::write(c.dir.join("SKILL.md"), worse).unwrap();
             c.fetched(|_| {});
@@ -722,7 +675,7 @@ mod tests {
         assert!(c.usable());
     }
 
-    /// The rules fit for `--allowedTools`, and those shown as letting anything run.
+    /// The rules fit for `--allowedTools`.
     #[test]
     fn rules() {
         for ok in [
@@ -743,12 +696,6 @@ mod tests {
             "Read\n",
         ] {
             assert!(!rule_fits(bad), "{bad:?}");
-        }
-        for w in ["Bash", "Bash(*)", "Bash(:*)", "PowerShell"] {
-            assert!(wide(w), "{w}");
-        }
-        for n in ["Bash(git status:*)", "Read", "WebFetch"] {
-            assert!(!wide(n), "{n}");
         }
     }
 }

@@ -146,6 +146,20 @@ refuse les autres. La liste change quand la session passe à une autre étape, e
 ou éteint entre-temps est refusé aussitôt. Une session lancée sur tout le projet a tous les
 skills utilisables du projet tant qu'elle n'a pris aucune étape.
 
+L'interrupteur d'un skill a un seul sens : utilisable ou non dans ce projet, avec la personne comme
+en session autonome. Une session lit un skill allumé dans son projet si l'un de ces cas est vrai :
+
+- la personne l'a allumé elle-même dans ce projet : ce que le contrôle a relevé et un auteur
+  inconnu lui sont montrés avant, et son clic vaut accord (`consent::switched_on`) ;
+- elle a cliqué « Autoriser », dans la boîte de réception ou l'écran Skills ;
+- le projet est en Automatique, l'auteur est connu et le contrôle n'a rien relevé.
+
+Un « Non » l'emporte toujours, un danger n'est jamais lu par une IA seule, et l'accord ne donne que
+les consignes du skill, jamais ses outils. Un skill allumé avant cette règle, ou allumé pour tous
+les projets, attend encore « Autoriser » s'il en a besoin ; sa carte le dit. Les accords donnés avec
+l'ancienne case (« quand une IA travaille seule », pour tous les projets et avec les outils) restent
+valables : le menu « ⋯ » du skill permet de les retirer.
+
 Dans le détail d'une tâche, la carte « Skills » permet d'en retirer ou d'en ajouter, parmi ceux du
 projet. Le choix de la personne n'est alors plus jamais refait, même si la tâche change d'équipe ou
 si le projet est en Manuel, jusqu'à « Laisser l'IA choisir ». Il ne donne aucun droit : un skill

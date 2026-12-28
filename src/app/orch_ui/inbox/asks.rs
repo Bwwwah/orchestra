@@ -1,6 +1,6 @@
 //! A message about what a session's start asks (`start_asks`): « Activer Apps Craft » or « Non
-//! merci » for a project, and for each skill a team's sessions work without, « Autoriser »,
-//! which only opens its usual request with what it can run, or « Garder ainsi ». And the drawing
+//! merci » for a project, and for each skill a team's sessions work without, « Voir ce skill »,
+//! its window, where it is switched on or allowed, or « Garder ainsi ». And the drawing
 //! apps of the Design team: « Préparer l'équipe Design », its screen, or « Sans ces apps ». And
 //! « Passer en Manuel », when each project got its own setting of the skills. And « Autoriser »
 //! or « Non » for a skill that needs a consent in a project (`skills::consent`).
@@ -10,7 +10,7 @@ use super::*;
 use crate::app::parts::kit;
 use crate::app::skills_ui::consent_row;
 use crate::app::style::{palette, typo};
-use crate::skills::autonomous;
+use crate::skills::autonomous::{self, Open};
 use crate::skills::consent::Card;
 use crate::skills::github::{self, Added};
 use crate::skills::picker;
@@ -23,12 +23,13 @@ const LOOK_EVERY: Duration = Duration::from_secs(3);
 /// Where a skill of the message stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SkillNow {
+    /// Switched off in the project, or waiting for the person's consent there.
     Waiting,
-    /// Usable by an AI working alone.
+    /// The project's sessions can read it.
     Allowed,
     /// « Garder ainsi ».
     Kept,
-    /// Its check found a danger: it can't be allowed.
+    /// Its check found a danger: an AI working alone never reads it.
     Danger,
     /// It isn't in Orchestra on this computer.
     Missing,
@@ -62,7 +63,8 @@ pub(in crate::app) enum Asked {
     CraftNo(bool),
     /// The settings of the apps.
     CraftApps,
-    Allow(usize),
+    /// « Voir ce skill ».
+    See(usize),
     /// « Garder ainsi » (true), or « Annuler » after it.
     Keep(usize, bool),
     /// The screen of the Design team.
@@ -75,10 +77,14 @@ pub(in crate::app) enum Asked {
     Consent(usize, bool),
 }
 
-/// Where the skill `name` stands, from those of Orchestra and those `kept` as they are.
-fn skill_now(name: &str, added: &[Added], kept: &[String]) -> SkillNow {
+/// Where the skill `name` stands in the project of `open`, from those of Orchestra and those
+/// `kept` as they are.
+fn skill_now(name: &str, added: &[Added], open: &Open, kept: &[String]) -> SkillNow {
     let found = added.iter().find(|a| a.fetched.name.eq_ignore_ascii_case(name));
-    if found.is_some_and(|a| autonomous::validated_as_listed(&a.fetched)) {
+    let read = |a: &Added| {
+        autonomous::validated_as_listed(&a.fetched) || open.lets_as_listed(&a.fetched, &a.dir)
+    };
+    if found.is_some_and(read) {
         return SkillNow::Allowed;
     }
     if start_asks::is_kept(kept, name) {
@@ -254,20 +260,22 @@ fn skill_card(ui: &mut egui::Ui, i: usize, name: &str, now: SkillNow) -> Option<
                     "This skill isn't in Orchestra on this computer: add it first from the Skills screen."
                 )),
             };
-            if let Some(why) = why {
-                line(ui, why, typo::text(13.0), palette::BLOCKED);
-            }
+            let off = crate::tr!(
+                "Éteint dans ce projet, ou en attente de ton accord.",
+                "Switched off in this project, or waiting for your consent."
+            );
+            line(ui, why.unwrap_or(off), typo::text(13.0), palette::BLOCKED);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
                 if why.is_none()
-                    && kit::accent_button(ui, crate::tr!("Autoriser", "Allow"))
+                    && kit::accent_button(ui, crate::tr!("Voir ce skill", "See this skill"))
                         .on_hover_text(crate::tr!(
-                            "Montre d'abord ce que ce skill peut exécuter. Rien n'est autorisé avant ta confirmation.",
-                            "First shows what this skill can run. Nothing is allowed before you confirm."
+                            "Montre ce qu'il peut exécuter, et de quoi l'activer dans ce projet ou l'autoriser.",
+                            "Shows what it can run, and how to switch it on in this project or allow it."
                         ))
                         .clicked()
                 {
-                    asked = Some(Asked::Allow(i));
+                    asked = Some(Asked::See(i));
                 }
                 if kit::button(ui, crate::tr!("Garder ainsi", "Leave as it is"), false)
                     .on_hover_text(crate::tr!(
@@ -315,7 +323,8 @@ impl NotesApp {
             Some(Ask::Skills(k)) => {
                 let added = github::added(&github::store_dir());
                 let kept = start_asks::kept(&k.team);
-                now = k.skills.iter().map(|n| skill_now(n, &added, &kept)).collect();
+                let open = self.open_of(&m.project).unwrap_or_default();
+                now = k.skills.iter().map(|n| skill_now(n, &added, &open, &kept)).collect();
             }
             Some(Ask::Consent(c)) => consents = self.consent_cards(&m.project, &c.skills, &c.team),
             _ => {}
@@ -380,9 +389,9 @@ impl NotesApp {
                 self.open_settings(crate::app::settings::SettingsTab::Craft);
                 Ok(())
             }
-            (Asked::Allow(k), Some(Ask::Skills(s))) => {
+            (Asked::See(k), Some(Ask::Skills(s))) => {
                 if let Some(name) = s.skills.get(k).cloned() {
-                    self.ask_alone(&project, &name);
+                    self.show_skill(&project, &name);
                 }
                 Ok(())
             }
@@ -568,14 +577,14 @@ mod tests {
     }
 
     #[test]
-    fn each_skill_is_allowed_or_left_on_its_own() {
+    fn each_skill_is_seen_or_left_on_its_own() {
         let mut h = skills(&[SkillNow::Allowed, SkillNow::Waiting], 640.0);
         h.get_by_label("skill-0");
-        assert_eq!(click(&mut h, "Autoriser"), Some(Asked::Allow(1)));
+        assert_eq!(click(&mut h, "Voir ce skill"), Some(Asked::See(1)));
         assert_eq!(click(&mut h, "Garder ainsi"), Some(Asked::Keep(1, true)));
         // One button per skill, none for them all.
         let h = skills(&[SkillNow::Waiting; 3], 640.0);
-        assert_eq!(h.query_all_by_label("Autoriser").count(), 3);
+        assert_eq!(h.query_all_by_label("Voir ce skill").count(), 3);
         assert!(h.query_by_label_contains("Tout est réglé").is_none());
     }
 
@@ -587,10 +596,10 @@ mod tests {
     }
 
     #[test]
-    fn a_dangerous_or_missing_skill_cant_be_allowed() {
+    fn a_dangerous_or_missing_skill_can_only_be_left() {
         for now in [SkillNow::Danger, SkillNow::Missing] {
             let mut h = skills(&[now], 640.0);
-            assert!(h.query_by_label("Autoriser").is_none(), "{now:?}");
+            assert!(h.query_by_label("Voir ce skill").is_none(), "{now:?}");
             assert_eq!(click(&mut h, "Garder ainsi"), Some(Asked::Keep(0, true)));
         }
     }
@@ -598,7 +607,7 @@ mod tests {
     #[test]
     fn the_buttons_stay_within_a_narrow_message() {
         let h = skills(&[SkillNow::Waiting], 260.0);
-        for name in ["Autoriser", "Garder ainsi"] {
+        for name in ["Voir ce skill", "Garder ainsi"] {
             let r = h.get_by_label(name).rect();
             assert!(r.left() >= 0.0 && r.right() <= 260.0, "{name}: {r:?}");
         }
@@ -645,8 +654,9 @@ mod tests {
             added("bad", Some(Level::Danger), false),
         ];
         let kept = ["TDD".to_string(), "lint".to_string()];
-        let now = |name: &str, kept: &[String]| skill_now(name, &all, kept);
-        // Allowed on the Skills screen after « Garder ainsi »: allowed.
+        let open = Open::default();
+        let now = |name: &str, kept: &[String]| skill_now(name, &all, &open, kept);
+        // Allowed before « Garder ainsi »: allowed.
         assert_eq!(now("TDD", &kept), SkillNow::Allowed);
         assert_eq!(now("pdf", &kept), SkillNow::Waiting);
         assert_eq!(now("bad", &kept), SkillNow::Danger);

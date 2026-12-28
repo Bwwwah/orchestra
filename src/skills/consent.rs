@@ -8,9 +8,13 @@
 //! A « yes » gives the skill's instructions only, never its tools (`autonomous::Ready::validated`),
 //! and nothing allows a danger.
 //!
+//! Switching a skill on in a project is a « yes » there too (`switched_on`), decided by the
+//! person: what the check found and an unknown author are shown before. Those already on keep
+//! waiting for their answer, and so do those switched on for all projects.
+//!
 //! Kept in `<data>/skill-consents.json`, on this computer only: the skills are its own, while
-//! projects are shared. The MCP server only notes what was asked; `answer` is called by the
-//! person's clicks alone (`app/skills_ui/consent.rs`).
+//! projects are shared. The MCP server only notes what was asked; `answer` and `switched_on` are
+//! called by the person's clicks alone (`app/skills_ui`).
 
 use super::assign::{self, Offer};
 use super::autonomous::{self, Open, Refused};
@@ -200,6 +204,28 @@ fn answer_in(file: &Path, id: &str, a: &Added, shown: &str, yes: bool) -> Result
     change(file, id, put).map_err(Refused::Io)
 }
 
+/// The person switched the skill `a` on by themselves in the project `id`, after what is to be
+/// known of it was shown: that is a « yes » there too. A « no » already said stays, and a danger
+/// is switched on for the person's own sessions only. `shown`: as for `answer`.
+pub fn switched_on(id: &str, a: &Added, shown: &str) -> Result<(), Refused> {
+    switched_on_in(&file(), id, a, shown)
+}
+
+fn switched_on_in(file: &Path, id: &str, a: &Added, shown: &str) -> Result<(), Refused> {
+    let f = &a.fetched;
+    let danger = f.scan.as_ref().is_some_and(|r| r.verdict() == Verdict::Danger);
+    let refused = load(file).projects.get(id).is_some_and(|k| k.refuses(f));
+    if danger || refused || autonomous::declined(f) {
+        return Ok(());
+    }
+    answer_in(file, id, a, shown, true)
+}
+
+/// The files of the skill `f` aren't known to be those its author published.
+pub fn altered(f: &Fetched) -> bool {
+    !f.is_local() && f.facts.files.as_ref() != f.scan.as_ref().map(|r| &r.fingerprint)
+}
+
 /// « Autoriser le skill … ? », as a message of the inbox keeps it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Consent {
@@ -340,9 +366,7 @@ pub fn card(added: &[Added], open: &Open, key: &Key, team: &str) -> Card {
         says: a.map(|a| a.description.clone()).unwrap_or_default(),
         found,
         stranger: a.is_some_and(|a| !auto::known_author(&a.fetched)),
-        altered: a.is_some_and(|a| {
-            !a.fetched.is_local() && a.fetched.facts.files.as_ref() != Some(&fingerprint)
-        }),
+        altered: a.is_some_and(|a| altered(&a.fetched)),
         fingerprint,
     }
 }
@@ -601,6 +625,40 @@ mod tests {
         tmp.skill("bad", "someone/skills", PIPED);
         assert_eq!(tmp.answer("bad", true), Err(Refused::Danger));
         assert!(!tmp.file().exists());
+    }
+
+    /// Switched on by the person in a project: allowed there, on « Manuel » too, its instructions
+    /// only (`Tmp::usable`). Neither a « no » nor a danger is passed over.
+    #[test]
+    fn switching_on_is_a_yes_for_its_project() {
+        let tmp = Tmp::new();
+        tmp.skill("vitest", "someone/skills", SUDO);
+        // On, but not by such a click: it waits.
+        assert!(tmp.usable(&tmp.open()).is_empty());
+        let on = |name: &str| {
+            let a = tmp.added(name);
+            let shown = a.fetched.scan.as_ref().unwrap().fingerprint.clone();
+            switched_on_in(&tmp.file(), "p", &a, &shown)
+        };
+        on("vitest").unwrap();
+        assert_eq!(tmp.usable(&tmp.open()), ["vitest"]);
+        assert_eq!(tmp.usable(&tmp.open_for("p", false)), ["vitest"], "on « Manuel » too");
+        assert!(tmp.usable(&tmp.open_for("q", true)).is_empty(), "another project");
+        assert!(tmp.ask().is_empty(), "nothing left to ask");
+
+        tmp.answer("vitest", false).unwrap();
+        on("vitest").unwrap();
+        assert!(tmp.usable(&tmp.open()).is_empty(), "a no stays");
+
+        tmp.skill("bad", "someone/skills", PIPED);
+        on("bad").unwrap();
+        assert!(tmp.usable(&tmp.open()).is_empty());
+        assert_eq!(load(&tmp.file()).projects["p"].skills.len(), 1, "no yes is kept for a danger");
+
+        // Other files than those shown.
+        tmp.skill("pytest", "someone/skills", SUDO);
+        let a = tmp.added("pytest");
+        assert_eq!(switched_on_in(&tmp.file(), "p", &a, "other files"), Err(Refused::Changed));
     }
 
     #[test]

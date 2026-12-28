@@ -24,6 +24,42 @@ pub(super) struct Look {
     open: Open,
 }
 
+/// What isn't known of a skill from `repo`, whose author is a `stranger` or whose files may be
+/// `altered`, in plain words.
+fn unknown(stranger: bool, altered: bool, repo: &str) -> Vec<String> {
+    let mut said = Vec::new();
+    if stranger {
+        said.push(if repo.is_empty() {
+            crate::tr!(
+                "Il vient d'un dossier de cet ordinateur : Orchestra ne connaît pas son auteur.",
+                "It comes from a folder of this computer: Orchestra doesn't know its author."
+            )
+            .into()
+        } else {
+            let from = cut_chars(repo, 60);
+            crate::trf!(
+                "Orchestra ne connaît pas son auteur ({from}).",
+                "Orchestra doesn't know its author ({from})."
+            )
+        });
+    }
+    if altered {
+        said.push(
+            crate::tr!(
+                "Rien ne dit que ses fichiers sont ceux de son auteur.",
+                "Nothing says that its files are its author's."
+            )
+            .into(),
+        );
+    }
+    said
+}
+
+/// `unknown` for the skill `f`, before it is switched on in a project.
+pub(super) fn unknown_of(f: &github::Fetched) -> Vec<String> {
+    unknown(!crate::skills::auto::known_author(f), consent::altered(f), &f.repo)
+}
+
 /// What the check found and what isn't known of the skill, in plain words.
 fn why(c: &Card) -> String {
     let mut said = Vec::new();
@@ -36,30 +72,7 @@ fn why(c: &Card) -> String {
         let points = points.join(" ; ");
         said.push(crate::trf!("Le contrôle a relevé : {points}.", "The check found: {points}."));
     }
-    if c.stranger {
-        said.push(if c.skill.repo.is_empty() {
-            crate::tr!(
-                "Il vient d'un dossier de cet ordinateur : Orchestra ne connaît pas son auteur.",
-                "It comes from a folder of this computer: Orchestra doesn't know its author."
-            )
-            .into()
-        } else {
-            let from = cut_chars(&c.skill.repo, 60);
-            crate::trf!(
-                "Orchestra ne connaît pas son auteur ({from}).",
-                "Orchestra doesn't know its author ({from})."
-            )
-        });
-    }
-    if c.altered {
-        said.push(
-            crate::tr!(
-                "Rien ne dit que ses fichiers sont ceux de son auteur.",
-                "Nothing says that its files are its author's."
-            )
-            .into(),
-        );
-    }
+    said.extend(unknown(c.stranger, c.altered, &c.skill.repo));
     if c.found.is_empty() {
         said.push(
             crate::tr!("Le contrôle n'a rien relevé.", "The check found nothing.").into(),
@@ -233,9 +246,18 @@ fn plain(added: &[Added], c: Card) -> Card {
 
 impl NotesApp {
     /// What the project `id` lets its sessions read; None: it is no longer there.
-    fn open_of(&self, id: &str) -> Option<Open> {
+    pub(in crate::app) fn open_of(&self, id: &str) -> Option<Open> {
         let page = self.ws.page(id).filter(|p| !p.trashed)?;
         Some(Open::of(id, page.project.as_ref()?))
+    }
+
+    /// The card of the skill `a` in its window, on in the project `id` shown, when it waits for
+    /// the person's answer there or was refused. Its name and what it does are just above.
+    pub(super) fn consent_of(&self, id: &str, a: &Added) -> Option<Card> {
+        let look = self.skill_add.consents.as_ref().filter(|l| l.project == id)?;
+        let c = consent::card(&self.skill_add.added, &look.open, &Key::of(&a.fetched), "");
+        let asks = matches!(c.now, Now::Waiting | Now::Refused | Now::RefusedEverywhere);
+        asks.then(|| Card { says: String::new(), ..c })
     }
 
     /// The cards of the skills `keys`, asked about for `team` in the project `id`. Reads the
@@ -268,6 +290,15 @@ impl NotesApp {
     pub(super) fn consents_shown(&self, id: &str) -> (Vec<Card>, Open) {
         let look = self.skill_add.consents.as_ref().filter(|l| l.project == id);
         look.map(|l| (l.cards.clone(), l.open.clone())).unwrap_or_default()
+    }
+
+    /// The person switched the skill `a` on in the project `id`, its files being those `shown`:
+    /// the AIs working alone there may read it. When its files just changed, it waits for
+    /// « Autoriser », and its card says so.
+    pub(super) fn allowed_by_switch(&mut self, id: &str, a: &Added, shown: &str) {
+        if let Err(Refused::Io(e)) = consent::switched_on(id, a, shown) {
+            self.fail(e);
+        }
     }
 
     /// The person's click on the card `c` of the project `id`: « Autoriser » (`yes`) or « Non ».

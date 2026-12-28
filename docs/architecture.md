@@ -130,7 +130,7 @@ relève le résultat à chaque image dans une fonction `…_tick`.
 | `start_asks.rs` | ce que le début d'une session demande dans la boîte de réception (module « Apps Craft », skills d'équipe à autoriser), la proposition unique des apps de l'équipe Design, et ce qui a déjà été dit ou refusé (`start-asks.json`, sur cet ordinateur seulement) |
 | `skills/assign.rs` | les skills d'une tâche (3 au plus, avec leur raison), choisis par l'IA, par des règles ou par la personne, et ce qui en est dit à la session qui la prend |
 | `skills/shelf.rs` | où en est chaque skill pour les sessions d'un projet (utilisable, attend un accord, plus sûr…), montré dans le détail d'une tâche (`app/projects/task_skills.rs`) |
-| `skills/consent.rs` | « Autoriser le skill … ? » : ce qui a été demandé et répondu pour chaque projet (`skill-consents.json`, sur cet ordinateur seulement ; seuls les clics de la personne y répondent) |
+| `skills/consent.rs` | « Autoriser le skill … ? » : ce qui a été demandé et répondu pour chaque projet, un skill allumé par la personne valant accord (`skill-consents.json`, sur cet ordinateur seulement ; seuls les clics de la personne y répondent) |
 | `skills/loads.rs` | les skills vraiment chargés par les sessions autonomes (`skill-loads.jsonl`, sur cet ordinateur seulement) |
 | `sessions.rs` | lecture en direct des fichiers de session de Claude Code et Codex |
 | `usage.rs` | utilisation de l'abonnement Claude, via la ligne d'état |

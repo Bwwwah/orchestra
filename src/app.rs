@@ -128,13 +128,8 @@ enum Action {
     Preview(String, Option<String>),
     /// « Gérer les skills… »: the screen Skills.
     ShowSkills,
-    /// « Voir ce skill » in a task's details (project id, its name). `ask`: with what makes it
-    /// usable by an AI working alone, for the person to confirm.
-    ShowSkill {
-        project: String,
-        name: String,
-        ask: bool,
-    },
+    /// « Voir ce skill » in a task's details (project id, its name).
+    ShowSkill(String, String),
     /// « Brancher une IA » on a project's page, while none can work alone: Settings › AI.
     ShowAiSettings,
     /// « Versions de la page… » in the page's « … » menu.
@@ -1249,8 +1244,7 @@ impl NotesApp {
                     self.open_browser(id, session);
                 }
                 Action::ShowSkills => self.show_skills(),
-                Action::ShowSkill { project, name, ask: true } => self.ask_alone(&project, &name),
-                Action::ShowSkill { project, name, ask: false } => self.show_skill(&project, &name),
+                Action::ShowSkill(project, name) => self.show_skill(&project, &name),
                 Action::ShowAiSettings => self.open_settings(SettingsTab::Ai),
                 Action::PageVersions(id) => self.page_versions = Some(page_versions::Open::of(&self.ws, &id)),
                 Action::ManageMembers => {

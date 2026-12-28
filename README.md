@@ -76,7 +76,8 @@ Discord bot can bring the questions to your phone (off by default).
 Skills are folders of instructions that AIs can load. Orchestra lists those on your computer, adds
 new ones from GitHub or from a folder, and suggests some that suit a project. Each skill added is
 **scanned** for known signs of danger before you can switch it on. The scan can't prove that a
-skill is safe. An AI working on its own can only use the skills you allowed for that.
+skill is safe. A skill you switch on in a project also serves the AIs working on their own there:
+they get its instructions, never extra tools, and never a skill in which the scan found a danger.
 
 ### Crafting Apps
 

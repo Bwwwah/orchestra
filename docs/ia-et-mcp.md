@@ -45,6 +45,7 @@ le `rust-toolchain.toml` en demande une autre n'est pas vérifié.
 | `propose_mockups` | sessions autonomes seulement, sur une étape de l'équipe Design qu'elles ont passée « doing » : livre les maquettes demandées, chacune une image PNG et sa fiche (voir « Les maquettes de l'équipe Design ») |
 | `capture_page` | sessions autonomes seulement, sur une étape de l'équipe Design, si Chrome, Edge ou Brave est installé : transforme une page HTML de la session en image PNG (voir « Capturer une page HTML ») |
 | `compare_mockup` | sessions autonomes seulement, sur une étape de l'équipe Tests qu'elles ont passée « doing » et dont le groupe a une maquette : donne les captures de l'écran réalisé et ses écarts avec la maquette (voir « Comparer l'écran réalisé à la maquette ») |
+| `use_skill` | sessions autonomes seulement : donne les consignes d'un skill de l'étape en cours ; sans nom, la liste du moment (voir « Les skills d'une étape » dans [mode-autonome.md](mode-autonome.md)) |
 | `resolve_comment` | sessions autonomes seulement : marque « Traité » un commentaire que la personne a laissé sur une ligne du diff et envoyé à l'IA, avec une réponse courte affichée dessous (`src/changes/comments.rs`) ; les secrets reconnus sont masqués |
 
 Habitude conseillée à une IA : `get_project_state` (avec `folder` = son dossier) au début,
@@ -375,6 +376,10 @@ partagé, et sont supprimées quand la session sort de l'historique.
   l'encadré Étapes. L'historique (200 messages au plus par projet) est rangé dans le dossier
   `conversations` à côté de `workspace.json`, jamais dedans : il n'est pas partagé avec
   l'équipe.
+- Un **skill** allumé par la personne dans un projet sert avec elle comme quand une IA y travaille
+  seule. Dans ce second cas, l'IA n'en reçoit que les consignes, jamais les outils, et jamais si le
+  contrôle de sécurité y a trouvé un danger. Le serveur MCP peut noter qu'un accord est demandé,
+  pas y répondre : seuls les clics de la personne le font (`src/skills/consent.rs`).
 - L'état des lieux peut être écrit par une IA ; les **étapes** sont à vous : une IA les
   propose, vous choisissez.
 - En mode autonome, l'IA travaille dans une copie du dépôt et ne pousse jamais (voir

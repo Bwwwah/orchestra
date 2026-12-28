@@ -437,8 +437,8 @@ impl Ask {
                 (
                     SKILLS_TITLES[usize::from(crate::i18n::en())],
                     crate::trf!(
-                        "L'équipe {name} utilise ces skills, mais tu ne les as pas autorisés sur cet ordinateur quand une IA travaille seule : {skills}. Les sessions de l'équipe travaillent sans eux.",
-                        "The team {name} uses these skills, but you haven't allowed them on this computer when an AI works alone: {skills}. The team's sessions work without them."
+                        "L'équipe {name} utilise ces skills, mais ses sessions ne peuvent pas les lire dans ce projet : {skills}. Ils y sont éteints, attendent ton accord, ou le contrôle y a trouvé un danger. Les sessions de l'équipe travaillent sans eux.",
+                        "The team {name} uses these skills, but its sessions can't read them in this project: {skills}. They are switched off there, wait for your consent, or the check found a danger in them. The team's sessions work without them."
                     ),
                 )
             }
@@ -752,7 +752,7 @@ mod tests {
         c.tasks.extend([task("B"), task("C")]);
         assert!(Ask::Craft(c).words().1.contains("« Un PDF » (et 2 autres) demande"));
         let k = Skills { team: "dev".into(), name: "Dev".into(), skills: vec!["a".into(), "b".into()] };
-        assert!(Ask::Skills(k).words().1.contains("seule : a, b."));
+        assert!(Ask::Skills(k).words().1.contains("dans ce projet : a, b."));
     }
 
     #[test]

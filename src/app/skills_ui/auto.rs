@@ -154,12 +154,12 @@ pub(super) fn choice(ui: &mut egui::Ui, title: &str, who: Who) -> Option<Picker>
         let changed = ui.add_enabled_ui(!who.locked, pick).inner;
         let said = match who.now {
             Picker::Auto => crate::tr!(
-                "Quand tu ouvres ce projet, Orchestra peut y ajouter lui-même jusqu'à trois skills, seulement d'auteurs connus et si le contrôle ne relève rien. Un message te le dit, avec « Annuler ». Une IA qui travaille seule lit ces skills sans te demander, sans outil de plus ; pour les autres, il faut ton accord.",
-                "When you open this project, Orchestra may add up to three skills to it by itself, only from known authors and if the check finds nothing. A message says so, with « Undo ». An AI working alone reads these skills without asking you, with no extra tool; the others need your consent."
+                "Pour chaque tâche, l'IA prend ceux qui servent parmi les skills allumés ici. Quand tu ouvres ce projet, Orchestra peut en ajouter jusqu'à trois, seulement d'auteurs connus et si le contrôle ne relève rien : un message te le dit, avec « Annuler ». Allumer un skill toi-même vaut accord pour les IA qui travaillent seules, sans outil de plus.",
+                "For each task, the AI takes those that help among the skills switched on here. When you open this project, Orchestra may add up to three, only from known authors and if the check finds nothing: a message says so, with « Undo ». Switching a skill on yourself is your consent for the AIs working alone, with no extra tool."
             ),
             Picker::Manual => crate::tr!(
-                "Chaque équipe utilise les skills que tu lui donnes. Rien n'est ajouté sans ton clic.",
-                "Each team uses the skills you give it. Nothing is added without your click."
+                "Chaque équipe utilise les skills que tu lui donnes. Rien n'est ajouté sans ton clic. Allumer un skill toi-même vaut accord pour les IA qui travaillent seules, sans outil de plus.",
+                "Each team uses the skills you give it. Nothing is added without your click. Switching a skill on yourself is your consent for the AIs working alone, with no extra tool."
             ),
         };
         text(ui, said, typo::CAPTION, palette::TEXT_FAINT);
@@ -633,7 +633,7 @@ mod tests {
     #[test]
     fn the_choice_is_made_and_explained() {
         const MANUAL: &str =
-            "Chaque équipe utilise les skills que tu lui donnes. Rien n'est ajouté sans ton clic.";
+            "Chaque équipe utilise les skills que tu lui donnes. Rien n'est ajouté sans ton clic. Allumer un skill toi-même vaut accord pour les IA qui travaillent seules, sans outil de plus.";
         const RADIO: egui::accesskit::Role = egui::accesskit::Role::RadioButton;
         // Wide, then narrow.
         for width in [700.0, 320.0] {
