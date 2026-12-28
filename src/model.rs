@@ -882,6 +882,10 @@ pub struct Settings {
     pub chat_ai: String,
     #[serde(default)]
     pub orch: OrchSettings,
+    /// Settings › AI « Raccourcir l'état du projet » turned off: the autonomous sessions get
+    /// every text of `get_project_state` whole (state_cut.rs). Absent: shortened, the default.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub full_state: bool,
     /// Repository the updates come from (owner/name); empty: the one built in.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub update_repo: String,

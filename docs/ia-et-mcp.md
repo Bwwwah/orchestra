@@ -50,6 +50,27 @@ le `rust-toolchain.toml` en demande une autre n'est pas vérifié.
 Habitude conseillée à une IA : `get_project_state` (avec `folder` = son dossier) au début,
 `update_step` pendant le travail, `update_project` et `link_session` à la fin.
 
+### L'état du projet raccourci
+
+Une session autonome relit `get_project_state` avant chaque étape, et chaque réponse est
+renvoyée au modèle à toutes les requêtes suivantes. Sa forme compacte est donc raccourcie
+(`src/state_cut.rs`) :
+
+- restent entiers : l'étape à faire, celles en cours, celle pour laquelle la session a été
+  lancée, l'état des lieux, les questions et leurs réponses, les notes de la page ;
+- sont coupés : les détails des autres étapes (200 caractères) et les dix dernières décisions
+  (320 caractères), à la fin d'une phrase quand c'est possible. « […+850] » veut dire que 850
+  caractères manquent.
+
+Le texte exact reste toujours disponible : `item` (un `step_id`, ou l'identifiant entre
+crochets d'une décision) donne un seul texte, `detail` = « full » donne tout, et `update_step`
+donne les détails d'une étape passée « doing » s'ils avaient été coupés. Une session ouverte par
+la personne n'est pas concernée, sauf si elle demande `detail` = « compact ».
+
+Le réglage est dans **Réglages › IA et comptes › Économies de jetons**, avec le gain estimé sur
+7 jours, à côté de celui de RTK. Les fichiers lus par l'IA ne sont jamais raccourcis : elle a
+besoin du texte exact pour les modifier.
+
 ### Ajouter des sous-tâches ordonnées
 
 Avec `group` (un titre), `add_steps` crée un groupe, dont les étapes de `steps` (2 à 20) sont

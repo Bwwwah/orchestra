@@ -2546,17 +2546,18 @@ impl Workspace {
 /// The project as Markdown, for the AIs: status, folder, summary, steps, sessions.
 #[cfg(test)]
 pub fn project_to_markdown(page: &Page) -> String {
-    project_to_markdown_with(page, &[], false)
+    project_to_markdown_with(page, &[], false, &mut Default::default())
 }
 
 /// The project's state of play. `compact` (what an autonomous session reads before each
 /// step): the finished steps are only counted and the AI sessions are left out, since a
 /// session that starts a new conversation at each step reads this again and again. `teams`:
-/// the space's, to name the team of each step.
+/// the space's, to name the team of each step. `cuts`: what is shortened in the steps' details.
 pub fn project_to_markdown_with(
     page: &Page,
     teams: &[crate::model::Team],
     compact: bool,
+    cuts: &mut crate::state_cut::Cuts,
 ) -> String {
     let Some(pr) = &page.project else {
         return String::new();
@@ -2841,7 +2842,8 @@ pub fn project_to_markdown_with(
         ));
         // Its details, quoted under it, for the open steps (a done one needs only its title).
         if s.status != StepStatus::Done && !s.description.is_empty() {
-            for line in s.description.lines().filter(|l| !l.trim().is_empty()) {
+            let details = cuts.step(&s.id, &s.description);
+            for line in details.lines().filter(|l| !l.trim().is_empty()) {
                 out.push_str(&format!("{indent}    > {}\n", line.trim_end()));
             }
         }

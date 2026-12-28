@@ -338,9 +338,10 @@ fn tools() -> Vec<Value> {
         ),
         tool(
             "get_project_state",
-            "Read a project's state of play as Markdown: status, folder, summary, steps (with step ids, their team and, in a team space, the person responsible), AI sessions, and its page notes. The sub-tasks of a group are listed under its title, numbered in their order, with those each comes after and the teams it still waits for: don't take one that waits. Name it by id or title, or give `folder` (the current working directory) to find the project that holds it. In an autonomous session it is compact by default (open steps only, latest decisions, no session list): `detail` = « full » gives everything.",
+            "Read a project's state of play as Markdown: status, folder, summary, steps (with step ids, their team and, in a team space, the person responsible), AI sessions, and its page notes. The sub-tasks of a group are listed under its title, numbered in their order, with those each comes after and the teams it still waits for: don't take one that waits. Name it by id or title, or give `folder` (the current working directory) to find the project that holds it. In an autonomous session it is compact by default (open steps only, latest decisions, no session list) and its long texts may be cut, « […+N] » meaning that N characters are missing: `item` gives one of them whole, `detail` = « full » gives everything.",
             json!({"project": project, "folder":{"type":"string","description":"A path inside the project's folder"},
-                   "detail":{"type":"string","enum":["compact","full"],"description":"compact: open steps, the latest decisions, no session list; full: everything. Default: compact in an autonomous session, full otherwise"}}),
+                   "detail":{"type":"string","enum":["compact","full"],"description":"compact: open steps, the latest decisions, no session list; full: everything. Default: compact in an autonomous session, full otherwise"},
+                   "item":{"type":"string","description":"Only the whole text of this step (step_id) or decision (its id in brackets)"}}),
             &[],
         ),
         tool(
@@ -1340,6 +1341,23 @@ fn list_projects(ws: &Workspace) -> Result<String, ToolError> {
     Ok(serde_json::to_string_pretty(&list).unwrap_or_default())
 }
 
+/// The exact text of a step's details or of a decision (`key`: its id, or a step's title),
+/// which a shortened state of play cut.
+fn state_item(p: &crate::model::Page, key: &str) -> Result<String, ToolError> {
+    let pr = p.project.as_ref().ok_or_else(|| "not a project".to_string())?;
+    let text = match pr.decisions.iter().find(|d| d.id == key) {
+        Some(d) => d.text.clone(),
+        None => {
+            let id = find_step(pr, key)
+                .map_err(|e| format!("{e}; `item` is a step_id or the id of a decision"))?;
+            let x = pr.steps.iter().find(|x| x.id == id).unwrap();
+            format!("{} (step_id: {id})\n\n{}", x.title, x.description)
+        }
+    };
+    let notice = if pr.shared { SHARED_NOTICE } else { "" };
+    Ok(format!("{notice}{text}"))
+}
+
 fn get_project_state(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
     let p = match (s(args, "project"), s(args, "folder")) {
         (Some(k), _) if !k.is_empty() => ws
@@ -1353,6 +1371,9 @@ fn get_project_state(args: &Value, ws: &mut Workspace) -> Result<String, ToolErr
         }
         _ => return Err(ToolError::Failed("give `project` or `folder`".into())),
     };
+    if let Some(key) = s(args, "item").map(str::trim).filter(|k| !k.is_empty()) {
+        return state_item(p, key);
+    }
     // The answers this state of play hands the AI: noted as received, and the
     // person told so in the inbox (once per answer, or per edit of it).
     let pid = p.id.clone();
@@ -1363,10 +1384,7 @@ fn get_project_state(args: &Value, ws: &mut Workspace) -> Result<String, ToolErr
         save(&ws)?;
     }
     let p = ws.page(&pid).unwrap();
-    let compact = compact_state(
-        s(args, "detail"),
-        &std::env::var("ORCHESTRA_HOLDER").unwrap_or_default(),
-    );
+    let compact = compact_state(s(args, "detail"), &session_holder());
     let shared = p.project.as_ref().is_some_and(|x| x.shared);
     let mut out = String::new();
     if shared {
@@ -1385,7 +1403,17 @@ fn get_project_state(args: &Value, ws: &mut Workspace) -> Result<String, ToolErr
         }
     });
     let shown = seen.as_ref().unwrap_or(p);
-    out.push_str(&project::project_to_markdown_with(shown, &ws.teams, compact));
+    // The session Orchestra started, which reads this again before each step.
+    let run = session_agent().and_then(|a| running(ws, &pid, a));
+    let mut cuts = match &shown.project {
+        Some(pr) if compact && !ws.settings.full_state => {
+            let sent_on = run.map_or("", |r| r.step.as_str());
+            crate::state_cut::Cuts::new(crate::state_cut::whole_steps(pr, sent_on))
+        }
+        _ => Default::default(),
+    };
+    let top = out.len();
+    out.push_str(&project::project_to_markdown_with(shown, &ws.teams, compact, &mut cuts));
     // Questions asked with ask_human, and the answers typed in the inbox.
     if let Some(q) = ws.questions_markdown(&p.id) {
         out.push_str("\n## Questions posées à la personne (ask_human) et réponses\n\n");
@@ -1395,11 +1423,20 @@ fn get_project_state(args: &Value, ws: &mut Workspace) -> Result<String, ToolErr
     if let Some(d) = p
         .project
         .as_ref()
-        .and_then(|x| decisions_markdown(&x.decisions, compact))
+        .and_then(|x| decisions_markdown(&x.decisions, compact, &mut cuts))
     {
         out.push_str("\n## Décisions\n\n");
         out.push_str(&d);
     }
+    out.insert_str(top, cuts.note());
+    if let (Some(agent), Some(run)) = (session_agent(), run)
+        && cuts.left_out > 0
+        && !run.worktree.is_empty()
+    {
+        let copy = std::path::Path::new(&run.worktree);
+        crate::state_cut::record(agent, copy, crate::model::now_ms(), cuts.left_out);
+    }
+    cuts.remember();
     // Claude Code / Codex sessions found on this machine in the project's folder.
     let folder = p
         .project
@@ -1789,6 +1826,16 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
                 }
             }
             pr.claim_step_as(&sid, &me, person.as_deref())?;
+            // Its details, if the state of play this session read had cut them.
+            if let Some(x) = pr.steps.iter().find(|x| x.id == sid)
+                && crate::state_cut::was_cut(&sid)
+            {
+                skills += &crate::trf!(
+                    "\n\nDétails de l'étape, en entier :\n{}",
+                    "\n\nThe step's details, in full:\n{}",
+                    x.description
+                );
+            }
             if let Some(x) = pr.steps.iter().find(|x| x.id == sid) {
                 skills += &crate::task_images::hand_over(x, copy.as_deref());
             }
@@ -2249,8 +2296,13 @@ fn compact_state(detail: Option<&str>, holder: &str) -> bool {
 }
 
 /// The most recent decisions (date, member, AI, text), newest first, and how many older ones
-/// are left out. `None` when there is none.
-fn decisions_markdown(all: &[project::Decision], compact: bool) -> Option<String> {
+/// are left out. `None` when there is none. One that `cuts` shortens is given its id, to ask
+/// for it whole.
+fn decisions_markdown(
+    all: &[project::Decision],
+    compact: bool,
+    cuts: &mut crate::state_cut::Cuts,
+) -> Option<String> {
     if all.is_empty() {
         return None;
     }
@@ -2263,12 +2315,16 @@ fn decisions_markdown(all: &[project::Decision], compact: bool) -> Option<String
     sorted.sort_by(|a, b| b.at.cmp(&a.at));
     let mut out = String::new();
     for d in sorted.iter().take(shown) {
+        let text = cuts.text(d.text.trim(), crate::state_cut::DECISION);
+        let id = match &text {
+            std::borrow::Cow::Owned(_) => format!(" [{}]", d.id),
+            std::borrow::Cow::Borrowed(_) => String::new(),
+        };
         out.push_str(&format!(
-            "- {} · {} · {} : {}\n",
+            "- {} · {} · {}{id} : {text}\n",
             crate::auto::local_day(d.at),
             d.author,
             d.ai,
-            d.text.trim()
         ));
     }
     if sorted.len() > shown {
@@ -2919,7 +2975,7 @@ mod tests {
         .unwrap();
         let ws = store::load();
         let page = ws.page(&pid).unwrap();
-        let compact = project::project_to_markdown_with(page, &ws.teams, true);
+        let compact = project::project_to_markdown_with(page, &ws.teams, true, &mut Default::default());
         assert!(
             compact.contains("Ouvert") && !compact.contains("Fini un"),
             "{compact}"
@@ -2929,7 +2985,7 @@ mod tests {
             "{compact}"
         );
         assert!(!compact.contains("Sessions IA"), "{compact}");
-        let full = project::project_to_markdown_with(page, &ws.teams, false);
+        let full = project::project_to_markdown_with(page, &ws.teams, false, &mut Default::default());
         assert!(
             full.contains("Fini un") && full.contains("Sessions IA"),
             "{full}"
@@ -2941,7 +2997,7 @@ mod tests {
                 ..Default::default()
             })
             .collect();
-        let out = decisions_markdown(&many, true).unwrap();
+        let out = decisions_markdown(&many, true, &mut Default::default()).unwrap();
         assert_eq!(out.matches("\n- ").count() + 1, 10, "{out}");
         assert!(out.contains("2 décision(s) plus ancienne(s)"), "{out}");
     }
@@ -3978,6 +4034,79 @@ mod tests {
             "{full}"
         );
         assert!(full.contains("Choix numéro 1\n"), "{full}");
+    }
+
+    /// An autonomous session reads the step to do whole, the later ones and the decisions cut;
+    /// the exact text of each stays within reach, and what was spared is counted.
+    #[test]
+    fn a_session_reads_long_texts_cut_and_can_get_them_whole() {
+        let _g = fresh_workspace();
+        let holder = |h: Option<&str>| HOLDER.with(|x| *x.borrow_mut() = h.map(String::from));
+        let pid = project_with_steps(&["Lire : la première", "Lire : la deuxième", "Lire : la courte"]);
+        let ids: Vec<String> = steps(&pid).into_iter().map(|s| s.id).collect();
+        let long = |what: &str| format!("Début {what}. {}\nFin « exacte » : é, 👍, `a  b`.", "Détail à garder. ".repeat(60));
+        let (first, second) = (long("un"), long("deux"));
+        for (id, text) in [(&ids[0], first.as_str()), (&ids[1], &second), (&ids[2], "Juste ça.")] {
+            call("update_step", json!({"project": pid, "step": id, "description": text})).unwrap();
+        }
+        // As kept: `update_step` tidies what it is given.
+        let kept: Vec<String> = steps(&pid).into_iter().map(|s| s.description).collect();
+        let choice = long("choix");
+        call("add_decision", json!({"project": pid, "text": choice})).unwrap();
+        let copy = std::env::temp_dir().join(format!("orchestra-state-{}", std::process::id()));
+        let agent = crate::auto::Agent::ClaudeCode;
+        let mut ws = store::load();
+        let did = ws.page(&pid).unwrap().project.as_ref().unwrap().decisions[0].id.clone();
+        ws.runs = vec![crate::model::RunRecord {
+            id: "r1".into(),
+            project: pid.clone(),
+            tool: agent.label().into(),
+            worktree: copy.display().to_string(),
+            ..Default::default()
+        }];
+        save(&ws).unwrap();
+
+        // Not a session Orchestra started: whole.
+        holder(Some(""));
+        let whole = call("get_project_state", json!({"project": pid})).unwrap();
+        assert!(!whole.contains("[…+") && whole.contains(&choice), "{whole}");
+        assert!(crate::state_cut::savings(agent, &copy).is_empty());
+
+        holder(Some(agent.holder()));
+        let state = call("get_project_state", json!({"project": pid})).unwrap();
+        assert!(state.starts_with("_Textes longs coupés"), "{state}");
+        for line in kept[0].lines() {
+            assert!(state.contains(line.trim_end()), "the next step is whole: {line}");
+        }
+        assert!(state.contains("Début deux.") && state.contains("Juste ça."), "{state}");
+        assert!(state.contains(&format!("[{did}] : Début choix.")), "{state}");
+        assert_eq!(state.matches("Fin « exacte »").count(), 1, "{state}");
+        assert_eq!(state.matches(". […+").count(), 2, "{state}");
+        assert_eq!(crate::state_cut::savings(agent, &copy).len(), 1);
+
+        // Each text, exact.
+        let item = |key: &str| call("get_project_state", json!({"project": pid, "item": key}));
+        assert_eq!(item(&did).unwrap(), choice);
+        assert!(item(&ids[1]).unwrap().ends_with(&kept[1]));
+        assert!(item("inconnu").unwrap_err().contains("step_id"));
+        let all = call("get_project_state", json!({"project": pid, "detail": "full"})).unwrap();
+        assert!(!all.contains("[…+") && all.contains(&choice), "{all}");
+
+        // The step taken: its details if they had been cut, not again if already read.
+        call("get_project_state", json!({"project": pid})).unwrap();
+        let take = |id: &str| call("update_step", json!({"project": pid, "step": id, "status": "doing"})).unwrap();
+        assert!(!take(&ids[0]).contains("Début un"));
+        assert!(take(&ids[1]).contains(&kept[1]));
+        assert!(!take(&ids[1]).contains("Début deux"));
+
+        // Switched off in the settings.
+        let mut ws = store::load();
+        ws.settings.full_state = true;
+        save(&ws).unwrap();
+        let state = call("get_project_state", json!({"project": pid})).unwrap();
+        assert!(!state.contains("[…+") && state.contains(&choice), "{state}");
+        holder(None);
+        let _ = std::fs::remove_dir_all(agent.config_dir(&copy));
     }
 
     #[test]

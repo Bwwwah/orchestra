@@ -247,10 +247,26 @@ impl NotesApp {
                 }
             },
         );
+        section(ui, crate::tr!("Économies de jetons", "Token savings"), t, l);
+        let mut short = !self.ws.settings.full_state;
+        row(
+            ui,
+            crate::tr!("Raccourcir l'état du projet", "Shorten the project state"),
+            crate::tr!(
+                "Une session autonome relit l'état du projet avant chaque tâche. Elle reçoit en entier la tâche à faire, et le début seulement des tâches suivantes et des décisions ; elle peut toujours demander un texte entier.",
+                "An autonomous session reads the project state again before each task. It gets the task to do in full, and only the beginning of the next tasks and of the decisions; it can always ask for a whole text."
+            ),
+            t,
+            |ui| {
+                if switch(ui, &mut short, l).changed() {
+                    self.ws.settings.full_state = !short;
+                    self.dirty_since.get_or_insert_with(Instant::now);
+                }
+            },
+        );
         self.rtk_tick(&ctx);
         let saved = self.rtk_lines();
         if !saved.is_empty() {
-            section(ui, crate::tr!("Économies RTK", "RTK savings"), t, l);
             for line in saved {
                 ui.label(RichText::new(line).size(13.0).color(t.text));
             }

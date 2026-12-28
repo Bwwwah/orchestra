@@ -27,8 +27,9 @@ pub struct Ais {
     /// The providers OpenCode uses on a subscription, read with `usage`.
     pub through_opencode: Vec<String>,
     pub tracking: bool,
-    /// What RTK saved over 7 days for each AI, computed in the background (see `rtk_tick`).
-    pub rtk_week: Arc<Mutex<Vec<(crate::auto::Agent, crate::rtk_stats::WeekSaving)>>>,
+    /// What RTK and the shortened state of play saved over 7 days for each AI, computed in the
+    /// background (see `rtk_tick`).
+    pub rtk_week: Arc<Mutex<Vec<(crate::auto::Agent, crate::rtk_stats::Week)>>>,
     pub rtk_read: Option<Instant>,
     /// An install started from the settings (built-in terminal): the AI, when it started,
     /// and the last check of whether it is there yet. Plugged in as soon as it is.
@@ -414,8 +415,8 @@ impl NotesApp {
         self.ais.usage_read = None;
     }
 
-    /// Every minute while the settings show it, in the background: what RTK saved this week
-    /// for each AI.
+    /// Every minute while the settings show it, in the background: what RTK and the shortened
+    /// state of play saved this week for each AI.
     pub(super) fn rtk_tick(&mut self, ctx: &egui::Context) {
         if self.ais.rtk_read.is_some_and(|t| t.elapsed().as_secs() < 60) {
             return;
@@ -431,11 +432,16 @@ impl NotesApp {
         });
     }
 
-    /// The line « ≈ X % déjà économisé avec RTK… » of each AI that has one, after its name.
+    /// The lines « ≈ X % déjà économisés avec RTK… » and « … sur l'état du projet… » of each AI
+    /// that has them, after its name.
     pub(super) fn rtk_lines(&self) -> Vec<String> {
+        use crate::rtk_stats::{saving_line, state_line};
         let all = self.ais.rtk_week.lock_or_recover();
         all.iter()
-            .filter_map(|(a, w)| Some(format!("{} : {}", a.label(), crate::rtk_stats::saving_line(w)?)))
+            .flat_map(|(a, w)| {
+                let lines = [saving_line(&w.rtk), state_line(&w.state)];
+                lines.into_iter().flatten().map(|line| format!("{} : {line}", a.label()))
+            })
             .collect()
     }
 }
@@ -488,12 +494,12 @@ mod figures_tests {
     }
 }
 
-/// How the RTK estimate is calculated (Settings › AI).
+/// How the estimates of the tokens saved are calculated (Settings › AI).
 pub(super) fn rtk_explanation(ui: &mut egui::Ui, t: &Tone) {
     ui.label(
         RichText::new(crate::tr!(
-            "Estimation RTK sur 7 jours glissants : RTK raccourcit les sorties des commandes que l'IA lance dans les sessions autonomes d'Orchestra. Chaque sortie raccourcie est comptée autant de fois qu'elle aurait été renvoyée au modèle. Le pourcentage est « jetons économisés ÷ (jetons consommés, cache compris + jetons économisés) », calculé séparément pour chaque IA. Ce sont des jetons, pas un pourcentage de votre abonnement : une lecture en cache pèse moins que les jetons neufs, et RTK estime lui-même ses économies. Il se masque sous 1 % ou sans session RTK dans la semaine.",
-            "RTK estimate over a rolling 7 days: RTK shortens the outputs of the commands the AI runs in Orchestra's autonomous sessions. Each shortened output is counted as many times as it would have been sent back to the model. The share is \"tokens saved ÷ (tokens consumed, cache included + tokens saved)\", worked out for each AI separately. These are tokens, not a share of your subscription: a cache read weighs less than new tokens, and RTK itself estimates its savings. It is hidden under 1 % or without an RTK session in the week."
+            "Estimations sur 7 jours glissants, dans les sessions autonomes d'Orchestra : RTK raccourcit les sorties des commandes que l'IA lance, et Orchestra l'état du projet qu'elle lit. Chaque texte raccourci est compté autant de fois qu'il aurait été renvoyé au modèle dans la même conversation. Le pourcentage est « jetons économisés ÷ (jetons consommés, cache compris + jetons économisés) », calculé séparément pour chaque IA. Ce sont des jetons, pas un pourcentage de votre abonnement : une lecture en cache pèse moins que les jetons neufs. RTK estime lui-même ses économies ; pour l'état du projet, les jetons sont estimés d'après les caractères retirés, sans déduire les textes que l'IA redemande. Une ligne se masque sous 1 %.",
+            "Estimates over a rolling 7 days, in Orchestra's autonomous sessions: RTK shortens the outputs of the commands the AI runs, and Orchestra the project state it reads. Each shortened text is counted as many times as it would have been sent back to the model in the same conversation. The share is \"tokens saved ÷ (tokens consumed, cache included + tokens saved)\", worked out for each AI separately. These are tokens, not a share of your subscription: a cache read weighs less than new tokens. RTK itself estimates its savings; for the project state, the tokens are estimated from the characters left out, without taking off the texts the AI asks for again. A line is hidden under 1 %."
         ))
         .size(12.0)
         .color(t.tertiary),

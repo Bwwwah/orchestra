@@ -48,6 +48,20 @@ pub fn repeated_savings(savings: &[Saving], requests_ms: &[u64]) -> u64 {
         .sum()
 }
 
+/// `repeated_savings`, each saving counting only for the requests of the conversation it was
+/// made in: the one whose last request before it is the latest. A copy has several, a session
+/// often starting a new one at each step.
+fn savings_by_conversation(savings: &[Saving], conversations: &[Vec<u64>]) -> u64 {
+    savings
+        .iter()
+        .map(|s| {
+            let before = |c: &&Vec<u64>| c.iter().filter(|&&t| t <= s.at_ms).max().copied();
+            let own = conversations.iter().max_by_key(before);
+            repeated_savings(std::slice::from_ref(s), own.map_or(&[], Vec::as_slice))
+        })
+        .sum()
+}
+
 /// When the model was called in the conversation file `path` (ms since 1970, sorted): one
 /// per distinct Claude Code assistant message, one per Codex `token_count` event.
 pub fn request_times(path: &Path, tool: crate::sessions::Tool) -> Vec<u64> {
@@ -83,13 +97,20 @@ pub fn request_times(path: &Path, tool: crate::sessions::Tool) -> Vec<u64> {
     out
 }
 
-/// What RTK saved over a week for one AI and what that AI consumed, in tokens.
+/// What was saved over a week for one AI and what that AI consumed, in tokens.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct WeekSaving {
     pub saved: u64,
     pub consumed: u64,
-    /// Copies of the week that ran with RTK (a database with savings).
-    pub rtk_sessions: u32,
+    /// Copies of the week where something was saved.
+    pub copies: u32,
+}
+
+/// A week of one AI: what RTK saved, and what the shortened state of play did (state_cut.rs).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Week {
+    pub rtk: WeekSaving,
+    pub state: WeekSaving,
 }
 
 impl WeekSaving {
@@ -102,35 +123,40 @@ impl WeekSaving {
 }
 
 /// The rolling 7 days up to `now_ms` for the sessions of `tool`, run by `agent` in the copies
-/// `folders`: the savings of each copy's RTK database (counted for every later request of
-/// the copy's sessions), against the consumption of the sessions of the week.
+/// `folders`: the savings noted for each copy (counted for every later request of their
+/// conversation), against the consumption of the sessions of the week.
 pub fn week_saving(
     sessions: &[crate::sessions::SessionInfo],
     tool: crate::sessions::Tool,
     agent: crate::auto::Agent,
     folders: &[std::path::PathBuf],
     now_ms: u64,
-) -> WeekSaving {
+) -> Week {
     let since = now_ms.saturating_sub(7 * 24 * 3600 * 1000);
-    let mut w = WeekSaving::default();
+    let mut week = Week::default();
     for folder in folders {
-        let savings: Vec<Saving> =
-            read_savings(&agent.rtk_db(folder)).into_iter().filter(|s| s.at_ms >= since).collect();
-        let mut requests = Vec::new();
-        for s in sessions.iter().filter(|s| {
-            s.tool == tool && s.last_activity >= since && Path::new(&s.cwd).starts_with(folder)
-        }) {
-            requests.extend(request_times(&s.path, tool).into_iter().filter(|t| *t >= since));
-        }
-        if !savings.is_empty() {
-            w.rtk_sessions += 1;
-        }
-        w.saved += repeated_savings(&savings, &requests);
+        let conversations: Vec<Vec<u64>> = sessions
+            .iter()
+            .filter(|s| {
+                s.tool == tool && s.last_activity >= since && Path::new(&s.cwd).starts_with(folder)
+            })
+            .map(|s| request_times(&s.path, tool).into_iter().filter(|t| *t >= since).collect())
+            .collect();
         // The savings are counted at every resend, cached or not: so is the consumption.
         let used = crate::sessions::consumption(sessions, tool, folder, since);
-        w.consumed += used.billed + used.cached;
+        for (w, mut savings) in [
+            (&mut week.rtk, read_savings(&agent.rtk_db(folder))),
+            (&mut week.state, crate::state_cut::savings(agent, folder)),
+        ] {
+            savings.retain(|s| s.at_ms >= since);
+            if !savings.is_empty() {
+                w.copies += 1;
+            }
+            w.saved += savings_by_conversation(&savings, &conversations);
+            w.consumed += used.billed + used.cached;
+        }
     }
-    w
+    week
 }
 
 /// The conversation files an agent leaves, when Orchestra reads them (Claude Code, Codex).
@@ -148,7 +174,7 @@ pub fn tool_of(agent: crate::auto::Agent) -> Option<crate::sessions::Tool> {
 pub fn week_savings_all(
     sessions: &[crate::sessions::SessionInfo],
     now_ms: u64,
-) -> Vec<(crate::auto::Agent, WeekSaving)> {
+) -> Vec<(crate::auto::Agent, Week)> {
     let copies: Vec<std::path::PathBuf> =
         std::fs::read_dir(crate::store::data_dir().join("worktrees"))
             .into_iter()
@@ -167,14 +193,28 @@ pub fn week_savings_all(
 /// Under this share of consumption saved, an AI's tile shows no line.
 const MIN_SHOWN_PERCENT: f64 = 1.0;
 
+/// The share to show; None without any saving in the week, and under 1 % (too small to be
+/// worth a line).
+fn shown_percent(w: &WeekSaving) -> Option<String> {
+    let pct = w.percent().filter(|p| w.copies > 0 && *p >= MIN_SHOWN_PERCENT)?;
+    Some(format!("{pct:.0}"))
+}
+
 /// « ≈ 12 % déjà économisé avec RTK (7 jours, estimation) ».
 pub fn saving_line(w: &WeekSaving) -> Option<String> {
-    // Hidden without any RTK session in the week, and under 1 % (too small to be worth a line).
-    let pct = w.percent().filter(|p| w.rtk_sessions > 0 && *p >= MIN_SHOWN_PERCENT)?;
+    let pct = shown_percent(w)?;
     Some(crate::trf!(
-        "≈ {} % de jetons déjà économisés avec RTK (7 jours, estimation)",
-        "≈ {} % of tokens already saved with RTK (7 days, estimate)",
-        format!("{pct:.0}")
+        "≈ {pct} % de jetons déjà économisés avec RTK (7 jours, estimation)",
+        "≈ {pct} % of tokens already saved with RTK (7 days, estimate)"
+    ))
+}
+
+/// The same for the state of play the sessions read shortened.
+pub fn state_line(w: &WeekSaving) -> Option<String> {
+    let pct = shown_percent(w)?;
+    Some(crate::trf!(
+        "≈ {pct} % de jetons déjà économisés sur l'état du projet (7 jours, estimation)",
+        "≈ {pct} % of tokens already saved on the project state (7 days, estimate)"
     ))
 }
 
@@ -182,7 +222,7 @@ pub fn saving_line(w: &WeekSaving) -> Option<String> {
 mod tests {
     #[test]
     fn the_line_names_the_percentage() {
-        let w = super::WeekSaving { saved: 12, consumed: 88, rtk_sessions: 1 };
+        let w = super::WeekSaving { saved: 12, consumed: 88, copies: 1 };
         assert!(super::saving_line(&w).unwrap().contains("12 %"));
         assert!(super::saving_line(&super::WeekSaving::default()).is_none());
     }
@@ -191,18 +231,18 @@ mod tests {
 
     #[test]
     fn the_line_is_hidden_under_one_percent_or_without_rtk_session() {
-        let tiny = WeekSaving { saved: 9, consumed: 991, rtk_sessions: 1 };
+        let tiny = WeekSaving { saved: 9, consumed: 991, copies: 1 };
         assert!(saving_line(&tiny).is_none());
-        let one = WeekSaving { saved: 10, consumed: 990, rtk_sessions: 1 };
+        let one = WeekSaving { saved: 10, consumed: 990, copies: 1 };
         assert!(saving_line(&one).unwrap().contains("1 %"));
-        let none = WeekSaving { saved: 50, consumed: 50, rtk_sessions: 0 };
+        let none = WeekSaving { saved: 50, consumed: 50, copies: 0 };
         assert!(saving_line(&none).is_none());
     }
 
     #[test]
     fn percent_of_a_week() {
         assert_eq!(WeekSaving::default().percent(), None);
-        let w = WeekSaving { saved: 25, consumed: 75, rtk_sessions: 1 };
+        let w = WeekSaving { saved: 25, consumed: 75, copies: 1 };
         assert_eq!(w.percent(), Some(25.0));
     }
 
@@ -213,6 +253,23 @@ mod tests {
         assert_eq!(repeated_savings(&savings, &[50, 200, 400]), 10 * 3 + 5 * 2);
         assert_eq!(repeated_savings(&savings, &[]), 15);
         assert_eq!(repeated_savings(&[], &[1, 2]), 0);
+    }
+
+    #[test]
+    fn a_saving_stays_in_its_conversation() {
+        // Two conversations one after the other in the same copy, given in any order.
+        let conversations = [vec![500, 600, 700], vec![50, 200, 400]];
+        let savings = [Saving { at_ms: 100, saved: 10 }, Saving { at_ms: 650, saved: 1 }];
+        assert_eq!(savings_by_conversation(&savings, &conversations), 10 * 3 + 2);
+        assert_eq!(savings_by_conversation(&savings, &[]), 11);
+    }
+
+    #[test]
+    fn the_state_has_its_own_line() {
+        let w = WeekSaving { saved: 5, consumed: 95, copies: 1 };
+        let line = state_line(&w).unwrap();
+        assert!(line.contains("5 %") && !line.contains("RTK"), "{line}");
+        assert!(state_line(&WeekSaving::default()).is_none());
     }
 
     #[test]
@@ -348,16 +405,20 @@ mod tests {
             session(Tool::ClaudeCode, &root.join("elsewhere"), 5000),
         ];
         let now = 10 * 24 * 3600 * 1000;
-        let w = week_saving(&sessions, Tool::ClaudeCode, agent, std::slice::from_ref(&folder), now);
+        // 250 characters of the state of play spared, 100 tokens, before the last request.
+        crate::state_cut::record(agent, &folder, 432_000_000 + 15_000, 250);
+        let week = week_saving(&sessions, Tool::ClaudeCode, agent, std::slice::from_ref(&folder), now);
+        assert_eq!(week.state, WeekSaving { saved: 200, consumed: 680, copies: 1 });
+        let w = week.rtk;
         // 100 saved at 00:00:00 reaches the 2 requests after it (+ its own): 300; 10 saved at
         // 00:00:15 reaches the request at 00:00:20: 20.
-        assert_eq!(w, WeekSaving { saved: 320, consumed: 680, rtk_sessions: 1 });
+        assert_eq!(w, WeekSaving { saved: 320, consumed: 680, copies: 1 });
         assert_eq!(w.percent(), Some(32.0));
         assert!(saving_line(&w).unwrap().contains("32 %"));
         // A copy whose database has nothing in the week has no RTK session.
         let other = root.join("other");
-        let none = week_saving(&sessions, Tool::ClaudeCode, agent, &[other], now);
-        assert_eq!(none.rtk_sessions, 0);
+        let none = week_saving(&sessions, Tool::ClaudeCode, agent, &[other], now).rtk;
+        assert_eq!(none.copies, 0);
         assert_eq!(none.saved, 0);
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(agent.config_dir(&folder));

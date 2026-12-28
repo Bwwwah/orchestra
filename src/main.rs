@@ -73,6 +73,7 @@ mod shot;
 mod skills;
 mod space;
 mod start_asks;
+mod state_cut;
 mod store;
 mod sync;
 mod task_images;
