@@ -17,6 +17,7 @@ use super::link::Root;
 use super::picker::Picker;
 use super::signals::Signals;
 use super::{autonomous, cleanup, overlap};
+use crate::auto::Agent;
 use crate::model::Team;
 use crate::project::Step;
 use serde::{Deserialize, Serialize};
@@ -153,6 +154,12 @@ impl Offer {
         (!self.manual || given(found, team)).then_some(found)
     }
 
+    /// Those of `k` that a task of `team` can still have.
+    pub fn usable(&self, k: &TaskSkills, team: Option<&str>) -> Vec<Chosen> {
+        let still = |c: &&Chosen| self.allowed(&c.name, team).is_some();
+        k.list.iter().filter(still).cloned().collect()
+    }
+
     /// Of the skills `wanted` (name, why), the best first, those a task of `team` gets: the
     /// team's own before the others, never two that do the same work, `MAX` at most. A name
     /// that isn't offered is refused.
@@ -240,6 +247,52 @@ impl Offer {
             team: id.map(String::from),
         }
     }
+}
+
+/// The skills a session on the step `step` can use now, among those of `offer`: those kept with
+/// it, or chosen now when none are for its team (`choose` when it was taken had nothing to keep,
+/// or it changed team since). One switched off or refused meanwhile is no longer there.
+pub fn current(
+    step: &Step,
+    teams: &[Team],
+    offer: &Offer,
+    signals: impl FnOnce() -> Signals,
+) -> Vec<Chosen> {
+    let team = crate::team_ai::team_of(step, teams).map(|t| t.id.as_str());
+    match step.skills.as_ref().filter(|k| k.team.as_deref() == team) {
+        Some(k) => offer.usable(k, team),
+        None => choose(step, teams, offer, signals).map_or_else(Vec::new, |k| k.list),
+    }
+}
+
+/// Said to the AI that takes a step: its skills `list`, chosen among those of `offer`, each with
+/// why. Empty when the project has none, and for an AI that can't read them.
+pub fn note(agent: Agent, offer: &Offer, list: &[Chosen]) -> String {
+    if offer.is_empty() || !agent.reads_skills() {
+        return String::new();
+    }
+    if list.is_empty() {
+        return crate::tr!(
+            "\nSkills : aucun n'est retenu pour cette étape. Un skill lu plus tôt ne vaut pas pour elle.",
+            "\nSkills: none is chosen for this step. One read earlier doesn't hold for it."
+        )
+        .into();
+    }
+    let lines = lines(list);
+    crate::trf!(
+        "\nSkills retenus pour cette étape :\n{lines}\nCharge-les avec use_skill (outil d'Orchestra) avant de la faire, et suis-les. Aucun autre skill ne vaut pour elle, même lu plus tôt.",
+        "\nSkills chosen for this step:\n{lines}\nLoad them with use_skill (an Orchestra tool) before doing it, and follow them. No other skill holds for it, not even one read earlier."
+    )
+}
+
+/// One line per skill: its name, then why it was chosen.
+pub fn lines(list: &[Chosen]) -> String {
+    let line = |c: &Chosen| {
+        let name = crate::richtext::one_line(&c.name, SENT_NAME_MAX);
+        let why = crate::richtext::one_line(&c.why, WHY_MAX);
+        if why.is_empty() { format!("- {name}") } else { format!("- {name} : {why}") }
+    };
+    list.iter().map(line).collect::<Vec<_>>().join("\n")
 }
 
 /// The skills to keep with the step `step` as a session takes it, among those of `offer`. None:

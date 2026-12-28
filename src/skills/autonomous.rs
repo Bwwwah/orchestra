@@ -263,7 +263,7 @@ pub fn wide(rule: &str) -> bool {
 }
 
 /// The skill named `name` (its name or its folder's, case left aside) among `ready`.
-fn find<'a>(ready: &'a [Ready], name: &str) -> Option<&'a Ready> {
+pub fn find<'a>(ready: &'a [Ready], name: &str) -> Option<&'a Ready> {
     let name = name.trim();
     ready.iter().find(|r| {
         r.name.eq_ignore_ascii_case(name)
@@ -273,18 +273,22 @@ fn find<'a>(ready: &'a [Ready], name: &str) -> Option<&'a Ready> {
     })
 }
 
-/// What `use_skill` gives for the skill `name` of the store: with `file` empty, its
-/// `SKILL.md` and the list of its other files; otherwise that file of it (a path inside its
-/// folder, text only). Only a skill `ready` gives with `roots`, checked at each call.
-pub fn load(store: &Path, roots: &[Root], name: &str, file: &str) -> Result<String, String> {
-    let ready = ready(store, roots);
-    let Some(skill) = find(&ready, name) else {
+/// Whether `file`, as asked to `load`, is the skill itself rather than one of its other files.
+pub fn is_whole(file: &str) -> bool {
+    matches!(file.trim().trim_start_matches("./"), "" | "SKILL.md")
+}
+
+/// What `use_skill` gives for the skill `name`: with `file` empty, its `SKILL.md` and the list
+/// of its other files; otherwise that file of it (a path inside its folder, text only). Only a
+/// skill among `ready`: those of `self::ready` the session can use, read again at each call.
+pub fn load(ready: &[Ready], name: &str, file: &str) -> Result<String, String> {
+    let Some(skill) = find(ready, name) else {
         let names: Vec<&str> = ready.iter().map(|r| r.name.as_str()).collect();
         return Err(if names.is_empty() {
-            format!("« {name} » is not a skill usable in this session: none is.")
+            format!("« {name} » is not a skill usable now in this session: none is.")
         } else {
             format!(
-                "« {name} » is not a skill usable in this session. Usable: {}.",
+                "« {name} » is not a skill usable now in this session. Usable: {}.",
                 names.join(", ")
             )
         });
@@ -295,7 +299,7 @@ pub fn load(store: &Path, roots: &[Root], name: &str, file: &str) -> Result<Stri
         .map(|f| f.path)
         .collect();
     let file = file.trim().trim_start_matches("./");
-    if file.is_empty() || file == "SKILL.md" {
+    if is_whole(file) {
         let text = fs::read_to_string(skill.dir.join("SKILL.md")).map_err(|e| e.to_string())?;
         let others: Vec<&String> = files.iter().filter(|f| *f != "SKILL.md").collect();
         let why = if skill.validated {
@@ -394,7 +398,7 @@ mod tests {
     }
 
     fn load(store: &Path, name: &str, file: &str) -> Result<String, String> {
-        super::load(store, &[], name, file)
+        super::load(&ready(store), name, file)
     }
 
     fn unread(added: &[crate::skills::github::Added], roots: &[Root]) -> Vec<String> {
@@ -550,7 +554,7 @@ mod tests {
 
         fn usable(&self) -> bool {
             let (ready, unread, _) = self.session();
-            let loaded = super::load(self.store.path(), &open_roots(&self.pr), "demo", "");
+            let loaded = super::load(&ready, "demo", "");
             assert_eq!(ready.len() == 1, loaded.is_ok());
             assert_eq!(ready.is_empty(), unread == ["demo"], "said as not read");
             loaded.is_ok()
@@ -571,7 +575,7 @@ mod tests {
         let (ready, _, rules) = c.session();
         assert!(!ready[0].validated && ready[0].allowed_tools.is_empty());
         assert!(rules.is_empty(), "{rules:?}");
-        let text = super::load(c.store.path(), &open_roots(&c.pr), "demo", "").unwrap();
+        let text = super::load(&c.session().0, "demo", "").unwrap();
         assert!(text.contains("Do it.") && !text.contains("validated by the person"));
         set(&c.dir, true).unwrap();
         assert_eq!(c.session().2, ["Bash(git status:*)", "Read"]);
@@ -623,9 +627,9 @@ mod tests {
     fn files_changed_after_the_check_stop_it() {
         let c = Case::new(KNOWN, BODY);
         let open = open_roots(&c.pr);
-        assert!(super::load(c.store.path(), &open, "demo", "").is_ok());
+        assert!(super::load(&super::ready(c.store.path(), &open), "demo", "").is_ok());
         fs::write(c.dir.join("refs/notes.md"), "Other notes.").unwrap();
-        assert!(super::load(c.store.path(), &open, "demo", "").is_err());
+        assert!(super::load(&super::ready(c.store.path(), &open), "demo", "").is_err());
         // Listed, thus scanned again.
         assert!(!c.usable());
         assert_eq!(c.read().scan.unwrap().verdict(), Verdict::Clean);

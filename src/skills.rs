@@ -28,6 +28,7 @@ pub mod cleanup;
 pub mod github;
 pub mod lesson;
 pub mod link;
+pub mod loads;
 pub mod local;
 pub mod monthly;
 pub mod overlap;

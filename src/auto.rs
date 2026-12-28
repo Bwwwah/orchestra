@@ -194,6 +194,11 @@ impl Agent {
         wired && crate::usage::reports_usage(self)
     }
 
+    /// Its sessions get Orchestra's server, thus the skills of their task (`use_skill`).
+    pub fn reads_skills(self) -> bool {
+        self != Agent::Antigravity
+    }
+
     /// Its turns are separate runs of its headless mode rather than prompts typed into one
     /// interactive program: Mistral Vibe (`vibe -p`), which refuses by itself every tool call
     /// needing an approval (« needs approval, which a headless run cannot give »), where its
@@ -447,10 +452,30 @@ impl Agent {
         Some(id.trim().to_string()).filter(|id| !id.is_empty())
     }
 
-    /// Links resolved: a program is told its folder that way.
+    /// Keeps that the session in `cwd` is on the step `id` (None: on none yet), next to its
+    /// project: the skills it can use are that step's (`kept_task`).
+    pub fn keep_task(self, cwd: &Path, id: Option<&str>) -> Result<(), String> {
+        let file = self.session_file(cwd, "orchestra-task");
+        if let Some(d) = file.parent() {
+            std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(file, id.unwrap_or_default()).map_err(|e| e.to_string())
+    }
+
+    /// The step the session in `cwd` is on (`keep_task`).
+    pub fn kept_task(self, cwd: &Path) -> Option<String> {
+        let id = std::fs::read_to_string(self.session_file(cwd, "orchestra-task")).ok()?;
+        Some(id.trim().to_string()).filter(|id| !id.is_empty())
+    }
+
     fn project_file(self, cwd: &Path) -> PathBuf {
+        self.session_file(cwd, "orchestra-project")
+    }
+
+    /// Links resolved: a program is told its folder that way.
+    fn session_file(self, cwd: &Path, name: &str) -> PathBuf {
         let real = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
-        self.config_dir(&real).join("orchestra-project")
+        self.config_dir(&real).join(name)
     }
 
     /// RTK's database for the session in `cwd`: its savings are counted per session, apart from
@@ -1562,17 +1587,22 @@ mod tests {
         assert_eq!(Agent::ClaudeCode.kept_project(&copy), None);
         Agent::Codex.keep_project(&copy, "p2").unwrap();
         assert_eq!(Agent::Codex.kept_project(&copy).as_deref(), Some("p2"));
+        // And the step it is on.
+        assert_eq!(Agent::Codex.kept_task(&copy), None);
+        Agent::Codex.keep_task(&copy, Some("s1")).unwrap();
+        assert_eq!(Agent::Codex.kept_task(&copy.join("sub/..")).as_deref(), Some("s1"));
+        Agent::Codex.keep_task(&copy, None).unwrap();
+        assert_eq!(Agent::Codex.kept_task(&copy), None);
     }
 
-    /// Skills validated for autonomous sessions are named in the mission, with `use_skill`;
-    /// none, or Antigravity (no Orchestra server), adds nothing.
+    /// A session on the whole project is told that each step has its skills, read with
+    /// `use_skill`; without any, or for Antigravity (no Orchestra server), nothing.
     #[test]
-    fn validated_skills_are_named_in_the_mission() {
-        let names = vec!["pdf".to_string(), "tdd".to_string()];
-        let rule = skills_rule(Agent::ClaudeCode, &names);
-        assert!(rule.contains("use_skill") && rule.contains("pdf, tdd"), "{rule}");
-        assert!(skills_rule(Agent::Codex, &[]).is_empty());
-        assert!(skills_rule(Agent::Antigravity, &names).is_empty());
+    fn the_mission_says_each_step_has_its_skills() {
+        let rule = skills_rule(Agent::ClaudeCode, true);
+        assert!(rule.contains("use_skill") && rule.contains("update_step"), "{rule}");
+        assert!(skills_rule(Agent::Codex, false).is_empty());
+        assert!(skills_rule(Agent::Antigravity, true).is_empty());
     }
 
     #[test]

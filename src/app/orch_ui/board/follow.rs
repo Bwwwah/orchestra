@@ -93,6 +93,70 @@ struct Facts {
     checks: Checks,
     /// The active skills it doesn't read (`RunRecord::skills_unread`).
     skills_unread: Vec<String>,
+    /// Those of the step it is on.
+    skills: Vec<SkillRow>,
+}
+
+/// A skill of the step a session is on.
+#[derive(Clone, Debug, PartialEq)]
+struct SkillRow {
+    name: String,
+    /// Why it was chosen; may be empty.
+    why: String,
+    /// The AI really loaded it for this step (`skills::loads`).
+    read: bool,
+}
+
+/// The skills `chosen` for the step `step`, and those the session `run` read for it, even if
+/// they were taken off since.
+fn skill_rows(
+    chosen: &[crate::skills::assign::Chosen],
+    loads: &[crate::skills::loads::Load],
+    run: &str,
+    step: &str,
+) -> Vec<SkillRow> {
+    let read: Vec<&str> = loads
+        .iter()
+        .filter(|l| l.run == run && l.step == step)
+        .map(|l| l.skill.as_str())
+        .collect();
+    let mut rows: Vec<SkillRow> = chosen
+        .iter()
+        .map(|c| SkillRow {
+            name: c.name.clone(),
+            why: c.why.clone(),
+            read: read.iter().any(|r| r.eq_ignore_ascii_case(&c.name)),
+        })
+        .collect();
+    for r in read {
+        if !rows.iter().any(|x| x.name.eq_ignore_ascii_case(r)) {
+            rows.push(SkillRow { name: r.into(), why: String::new(), read: true });
+        }
+    }
+    rows
+}
+
+/// The rows of the « Skills » card: each skill, and whether the AI loaded it.
+fn skills_view(ui: &mut egui::Ui, rows: &[SkillRow]) {
+    for r in rows {
+        let (state, color) = if r.read {
+            (crate::tr!("chargé", "loaded"), palette::DONE)
+        } else {
+            (crate::tr!("pas encore chargé", "not loaded yet"), palette::TEXT_FAINT)
+        };
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.label(
+                RichText::new(&r.name)
+                    .font(typo::text(typo::TEXT))
+                    .color(palette::TEXT),
+            );
+            caption(ui, state, color);
+        });
+        if !r.why.is_empty() {
+            caption(ui, &r.why, palette::TEXT_FAINT);
+        }
+    }
 }
 
 /// What a click on the screen asks for.
@@ -621,11 +685,17 @@ impl NotesApp {
         });
         let write = r.can_write();
         let rec = self.ws.runs.iter().find(|x| x.id == r.id);
+        let on_step = steps.iter().find(|s| Some(&s.id) == on.as_ref());
+        let skills = on_step.map(|s| {
+            let chosen = s.skills.as_ref().map_or(&[][..], |k| &k.list);
+            skill_rows(chosen, &crate::skills::loads::all(), &r.id, &s.id)
+        });
         Facts {
             file: tool_of(r.agent).zip(r.reader.file().map(Path::to_path_buf)),
             worktree: r.worktree.clone(),
             branch: rec.map(|x| x.branch.clone()).unwrap_or_default(),
             skills_unread: rec.map(|x| x.skills_unread.clone()).unwrap_or_default(),
+            skills: skills.unwrap_or_default(),
             base: r.base.clone(),
             write,
             steps: open,
@@ -925,6 +995,13 @@ impl NotesApp {
                         plan_row(ui, item);
                     }
                 });
+                // The skills of its step.
+                if !f.skills.is_empty() {
+                    let read = f.skills.iter().filter(|r| r.read).count();
+                    let count = format!("{read}/{}", f.skills.len());
+                    let title = crate::tr!("Skills de la tâche", "The task's skills");
+                    side_card(ui, title, Some(count), |ui| skills_view(ui, &f.skills));
+                }
                 // The mockup its step follows.
                 let pr = self.ws.page(&f.project).and_then(|p| p.project.as_ref());
                 let on = pr.and_then(|pr| pr.steps.iter().find(|s| Some(&s.id) == f.on.as_ref()));
@@ -1488,6 +1565,45 @@ mod tests {
         assert_eq!(send("", Ok(())).0, None);
         // Paused: the button does nothing.
         assert_eq!(send("Bonjour", Err("En pause".into())).0, None);
+    }
+
+    /// Only what this session read for this very step counts as loaded.
+    #[test]
+    fn the_skills_of_the_task_say_whether_they_were_loaded() {
+        use crate::skills::assign::Chosen;
+        use crate::skills::loads::Load;
+        let chosen = |name: &str| Chosen { name: name.into(), why: format!("Pour {name}.") };
+        let load = |run: &str, step: &str, skill: &str| Load {
+            run: run.into(),
+            step: step.into(),
+            skill: skill.into(),
+            ..Default::default()
+        };
+        let loads = [
+            load("r1", "s1", "TDD"),
+            load("r1", "s0", "pdf"),
+            load("r2", "s1", "pdf"),
+            load("r1", "s1", "retiré"),
+        ];
+        let rows = skill_rows(&[chosen("tdd"), chosen("pdf")], &loads, "r1", "s1");
+        let got: Vec<(&str, bool)> = rows.iter().map(|r| (r.name.as_str(), r.read)).collect();
+        assert_eq!(got, [("tdd", true), ("pdf", false), ("retiré", true)]);
+
+        let mut h = Harness::builder().with_size([SIDE_W, 240.0]).build_ui_state(
+            move |ui, ready: &mut bool| {
+                if !*ready {
+                    crate::app::setup_fonts(ui.ctx());
+                    *ready = true;
+                    return;
+                }
+                skills_view(ui, &rows);
+            },
+            false,
+        );
+        h.run();
+        h.get_by_label("Pour tdd.");
+        h.get_by_label("pas encore chargé");
+        assert_eq!(h.get_all_by_label("chargé").count(), 2);
     }
 
     #[test]

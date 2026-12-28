@@ -318,15 +318,15 @@ fn the_ai_of_the_space_is_given_no_model() {
 fn the_prompt_only_has_the_rules_of_this_session() {
     let pr = project(&["A"]);
     let ws = crate::model::Workspace::default();
-    let plain = start(launch(Agent::ClaudeCode), &pr, "dev").prompt(&ws, "MISSION");
-    assert!(plain.contains("MISSION"));
+    let plain = start(launch(Agent::ClaudeCode), &pr, "dev").prompt(&ws, "MISSION", "SKILLS");
+    assert!(plain.contains("MISSION") && plain.contains("SKILLS"));
     assert!(!plain.contains(&auto::ships_rule()) && !plain.contains("MODE SANS FIN"));
     let l = Launch {
         person_ships: true,
         endless: Some(Default::default()),
         ..launch(Agent::ClaudeCode)
     };
-    let full = start(l, &pr, "dev").prompt(&ws, "MISSION");
+    let full = start(l, &pr, "dev").prompt(&ws, "MISSION", "");
     assert!(full.contains(&auto::ships_rule()) && full.contains("MODE SANS FIN"));
 }
 
@@ -341,7 +341,7 @@ fn a_design_step_asks_for_mockups() {
         let l = Launch { step, ..launch(Agent::ClaudeCode) };
         let mut s = start(l, &pr, "b");
         s.team = Some(team.clone());
-        s.prompt(&Default::default(), "M")
+        s.prompt(&Default::default(), "M", "")
     };
     let given = said(&design, Some("s1"));
     assert!(given.contains("2 maquettes") && given.contains("propose_mockups"), "{given}");
@@ -356,7 +356,7 @@ fn the_tests_are_told_to_compare_the_screen_with_the_mockup() {
     let (pr, [_, dev, tests]) = crate::project::compared_tests::project();
     let said = |step: &str| {
         let l = Launch { step: Some(step), ..launch(Agent::ClaudeCode) };
-        start(l, &pr, "b").prompt(&Default::default(), "M")
+        start(l, &pr, "b").prompt(&Default::default(), "M", "")
     };
     let given = said(&tests);
     assert!(given.contains("Maquette à suivre") && given.contains("compare_mockup"), "{given}");
@@ -374,7 +374,7 @@ fn a_sub_task_gets_the_mockup_chosen_before_it() {
     assert!(pr.set_step_group(&dev, Some(&group), std::slice::from_ref(&design)));
     let said = |pr: &Project| {
         let l = Launch { step: Some(&dev), ..launch(Agent::ClaudeCode) };
-        start(l, pr, "b").prompt(&Default::default(), "M")
+        start(l, pr, "b").prompt(&Default::default(), "M", "")
     };
     let before = said(&pr);
     assert!(!before.contains("Maquette à suivre"));

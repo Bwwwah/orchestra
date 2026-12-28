@@ -144,18 +144,16 @@ pub fn craft_off_rule(module_on: bool) -> &'static str {
     )
 }
 
-/// Added to the mission of a session when skills are usable in it (`names`, see
-/// `skills::autonomous`): they are read with Orchestra's `use_skill`,
-/// and no other skill is there. Empty without any, and for Antigravity, whose sessions don't
-/// get Orchestra's server.
-pub fn skills_rule(agent: Agent, names: &[String]) -> String {
-    if names.is_empty() || agent == Agent::Antigravity {
-        return String::new();
+/// Added to the mission of a session on the whole project when it has usable skills (`any`, see
+/// `skills::autonomous`): those of each step are told when the AI takes it
+/// (`skills::assign::note`), and no other is there. Empty for an AI that can't read them.
+pub fn skills_rule(agent: Agent, any: bool) -> &'static str {
+    if !any || !agent.reads_skills() {
+        return "";
     }
-    let names = names.join(", ");
-    crate::trf!(
-        "\nSkills : ces skills sont utilisables dans cette session : {names}. Quand une étape correspond à l'un d'eux, charge-le avec use_skill (outil d'Orchestra) et suis-le. Aucun autre skill n'est disponible ici.",
-        "\nSkills: these skills are usable in this session: {names}. When a step matches one of them, load it with use_skill (an Orchestra tool) and follow it. No other skill is available here."
+    crate::tr!(
+        "\nSkills : quand tu passes une étape « doing », update_step te dit lesquels sont retenus pour elle ; charge-les alors avec use_skill (outil d'Orchestra) et suis-les. use_skill sans nom redonne la liste du moment. Aucun autre skill n'est disponible ici.",
+        "\nSkills: when you set a step « doing », update_step tells you which ones are chosen for it; load them then with use_skill (an Orchestra tool) and follow them. use_skill without a name gives the current list again. No other skill is available here."
     )
 }
 

@@ -9,6 +9,7 @@ use crate::app::parts::kit;
 use crate::app::parts::kit::menu::{self, Item, Menu};
 use crate::app::style::{palette, typo};
 use crate::skills::Origin;
+use crate::skills::loads::Load;
 use crate::skills::overlap::Active;
 use crate::skills::picker::Picker;
 use std::collections::HashMap;
@@ -156,26 +157,36 @@ fn first_sentence(text: &str) -> String {
 /// How many times each skill (by its name in lower case) was used in the sessions of a project:
 /// (in `month`, « 2026-12 », in all of them). A project's sessions work in one of its
 /// `folders`, its own and Orchestra's copies of it; no folder: every session. A session counts
-/// for the month of its last activity.
+/// for the month of its last activity. `loads`: those read through Orchestra, by the
+/// autonomous sessions, which `sessions` doesn't count.
 fn tally(
     sessions: &[crate::sessions::SessionInfo],
+    loads: &[Load],
     folders: &[PathBuf],
     month: &str,
 ) -> HashMap<String, (u32, u32)> {
     let mut out: HashMap<String, (u32, u32)> = HashMap::new();
-    for s in sessions.iter().filter(|s| !s.skills.is_empty()) {
-        let cwd = std::path::Path::new(&s.cwd);
-        if !folders.is_empty() && !folders.iter().any(|f| cwd.starts_with(f)) {
-            continue;
-        }
-        let now = crate::dates::local_day(s.last_activity).starts_with(month);
+    let mut add = |name: &str, n: u32, at: u64| {
+        let e = out.entry(name.to_lowercase()).or_default();
+        e.0 += if crate::dates::local_day(at).starts_with(month) { n } else { 0 };
+        e.1 += n;
+    };
+    let here = |cwd: &str| folders.is_empty() || within(cwd, folders);
+    for s in sessions.iter().filter(|s| !s.skills.is_empty() && here(&s.cwd)) {
         for (name, n) in &s.skills {
-            let e = out.entry(name.clone()).or_default();
-            e.0 += if now { *n } else { 0 };
-            e.1 += n;
+            add(name, *n, s.last_activity);
         }
     }
+    for l in loads.iter().filter(|l| here(&l.copy)) {
+        add(&l.skill, 1, l.at_ms);
+    }
     out
+}
+
+/// Whether a session working in `cwd` works in one of `folders`.
+fn within(cwd: &str, folders: &[PathBuf]) -> bool {
+    let cwd = std::path::Path::new(cwd);
+    folders.iter().any(|f| cwd.starts_with(f))
 }
 
 /// The uses of the skill known by `names` in a `tally`.
@@ -207,14 +218,11 @@ pub(super) fn work_folders(
 /// None: no such session was read, so nothing can be said to be unused there.
 pub(super) fn uses_in(
     sessions: &[crate::sessions::SessionInfo],
+    loads: &[Load],
     folders: &[PathBuf],
 ) -> Option<impl Fn(&[String]) -> u32 + use<>> {
-    let here = |cwd: &str| {
-        let cwd = std::path::Path::new(cwd);
-        folders.iter().any(|f| cwd.starts_with(f))
-    };
-    let some = sessions.iter().any(|s| here(&s.cwd));
-    let tally = some.then(|| tally(sessions, folders, ""))?;
+    let some = sessions.iter().any(|s| within(&s.cwd, folders));
+    let tally = some.then(|| tally(sessions, loads, folders, ""))?;
     Some(move |names: &[String]| uses_of(&tally, names).1)
 }
 
@@ -1039,8 +1047,9 @@ impl NotesApp {
         let folders = folders.unwrap_or_default();
         let today = crate::dates::local_day(crate::model::now_ms());
         let sessions = self.watcher.as_ref().map(|w| w.sessions());
-        let uses = sessions.as_ref().and_then(|all| uses_in(all, &folders));
-        let tally = sessions.map(|all| tally(&all, &folders, &today[..7]));
+        let loads = crate::skills::loads::all();
+        let uses = sessions.as_ref().and_then(|all| uses_in(all, &loads, &folders));
+        let tally = sessions.map(|all| tally(&all, &loads, &folders, &today[..7]));
         let (mut skills, provided) = cards(s, installed, id, &self.ws.teams, tally.as_ref());
         let uses = uses.as_ref().map(|f| f as &dyn Fn(&[String]) -> u32);
         let tidy = self.tidy(id, uses);
@@ -1265,7 +1274,10 @@ impl NotesApp {
         let sessions = self.watcher.as_ref().map(|w| w.sessions());
         let used = sessions.map(|all| {
             let names: Vec<&str> = names.iter().map(String::as_str).collect();
-            crate::sessions::skill_uses(&all, &names, None)
+            let loads = crate::skills::loads::all();
+            let read = |l: &&Load| names.iter().any(|n| n.eq_ignore_ascii_case(&l.skill));
+            let read = loads.iter().filter(read).count() as u32;
+            crate::sessions::skill_uses(&all, &names, None) + read
         });
         let mut close = false;
         let resp = crate::app::style::modal("skill-detail-window", l).show(ctx, |ui| {
@@ -1364,12 +1376,29 @@ mod tests {
             session("/w/other", now, &[("tdd", 9)]),
         ];
         let folders = [PathBuf::from("/w/site"), PathBuf::from("/copies/site-1")];
-        let got = tally(&all, &folders, month);
+        let got = tally(&all, &[], &folders, month);
         assert_eq!(uses_of(&got, &["TDD".into(), "tdd".into()]), (3, 8));
         assert_eq!(uses_of(&got, &["pdf".into()]), (1, 1));
         assert_eq!(uses_of(&got, &["review".into()]), (0, 0));
         // No project: every session.
-        assert_eq!(uses_of(&tally(&all, &[], month), &["tdd".into()]).1, 17);
+        assert_eq!(uses_of(&tally(&all, &[], &[], month), &["tdd".into()]).1, 17);
+        // Those autonomous sessions read through Orchestra count too, each in its own month.
+        let load = |copy: &str, at_ms: u64, skill: &str| Load {
+            copy: copy.into(),
+            at_ms,
+            skill: skill.into(),
+            ..Default::default()
+        };
+        let loads = [
+            load("/copies/site-1", now, "TDD"),
+            load("/copies/site-1", now - 40 * DAY, "tdd"),
+            load("/copies/other", now, "tdd"),
+            load("/copies/site-1", now, "review"),
+        ];
+        let got = tally(&all, &loads, &folders, month);
+        assert_eq!(uses_of(&got, &["tdd".into()]), (4, 10));
+        let uses = uses_in(&all, &loads, &folders).unwrap();
+        assert_eq!(uses(&["review".into()]), 1, "not proposed as unused");
     }
 
     #[test]

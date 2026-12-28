@@ -148,8 +148,9 @@ fn handle(msg: &Value) -> Option<Value> {
                 let roots = open_roots(&store::load());
                 let ready =
                     crate::skills::autonomous::ready(&crate::skills::github::store_dir(), &roots);
+                // Whatever the step: the next one may have some.
                 if !ready.is_empty() {
-                    list.push(use_skill_tool(&ready));
+                    list.push(use_skill_tool());
                 }
             }
             Ok(json!({"tools": list}))
@@ -441,7 +442,7 @@ pub fn tool_names() -> Vec<String> {
         .chain(std::iter::once(&propose_mockups_tool()))
         .chain(std::iter::once(&capture_page_tool()))
         .chain(std::iter::once(&compare_mockup_tool()))
-        .chain(std::iter::once(&use_skill_tool(&[])))
+        .chain(std::iter::once(&use_skill_tool()))
         .filter_map(|t| t["name"].as_str().map(str::to_string))
         .collect()
 }
@@ -450,52 +451,113 @@ pub fn tool_names() -> Vec<String> {
 /// autonomous session only, when there is one.
 const USE_SKILL: &str = "use_skill";
 
-/// `skills::autonomous::open_roots` of the project the session this server works for was
-/// started on, read again at each call; none when it isn't known.
-fn open_roots(ws: &Workspace) -> Vec<crate::skills::link::Root> {
-    let id = session_agent().and_then(|a| a.kept_project(&std::env::current_dir().ok()?));
-    let page = id.and_then(|id| ws.page(&id)).filter(|p| !p.trashed);
-    let project = page.and_then(|p| p.project.as_ref());
-    project.map(crate::skills::autonomous::open_roots).unwrap_or_default()
+/// The project (its page's id) the session this server works for was started on, read again at
+/// each call; None when it isn't known.
+fn session_project(ws: &Workspace) -> Option<(&str, &project::Project)> {
+    let id = session_agent()?.kept_project(&std::env::current_dir().ok()?)?;
+    let page = ws.page(&id).filter(|p| !p.trashed)?;
+    Some((page.id.as_str(), page.project.as_ref()?))
 }
 
-/// `use_skill`, its description naming the skills `ready` gives (name and description).
-fn use_skill_tool(ready: &[crate::skills::autonomous::Ready]) -> Value {
-    let list: Vec<String> = ready
-        .iter()
-        .map(|r| {
-            let d: String = r
-                .description
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ");
-            let d: String = d.chars().take(300).collect();
-            format!("- {}: {d}", r.name)
-        })
-        .collect();
+/// `skills::autonomous::open_roots` of `session_project`.
+fn open_roots(ws: &Workspace) -> Vec<crate::skills::link::Root> {
+    let project = session_project(ws);
+    project.map(|(_, pr)| crate::skills::autonomous::open_roots(pr)).unwrap_or_default()
+}
+
+/// What `use_skill` can give now.
+struct SkillsNow {
+    ready: Vec<crate::skills::autonomous::Ready>,
+    /// Those chosen for the step the session is on, with why; None: it took none yet, and every
+    /// skill usable in the project is there.
+    chosen: Option<Vec<crate::skills::assign::Chosen>>,
+    step: String,
+}
+
+/// The skills of the step the session last took (`Agent::kept_task`). Everything is read again
+/// at each call: another step, a skill taken off or switched off change it at once.
+fn skills_now(ws: &Workspace) -> SkillsNow {
+    use crate::skills::assign::{self, Offer};
+    let store = crate::skills::github::store_dir();
+    let mut ready = crate::skills::autonomous::ready(&store, &open_roots(ws));
+    let task = || session_agent()?.kept_task(&std::env::current_dir().ok()?);
+    let on = session_project(ws).zip(task()).and_then(|((_, pr), id)| {
+        Some((pr, pr.steps.iter().find(|x| x.id == id)?))
+    });
+    let Some((pr, step)) = on else {
+        return SkillsNow { ready, chosen: None, step: String::new() };
+    };
+    let names = ready.iter().map(|r| (r.name.clone(), r.description.clone()));
+    let offer = Offer::new(names, pr.skills_picked_by(), &ws.teams);
+    let signals = || crate::skills::signals::detect(&pr.folder, pr.template);
+    let chosen = assign::current(step, &ws.teams, &offer, signals);
+    ready.retain(|r| chosen.iter().any(|c| c.name.eq_ignore_ascii_case(&r.name)));
+    SkillsNow { ready, chosen: Some(chosen), step: step.id.clone() }
+}
+
+impl SkillsNow {
+    /// One line per skill: its name, why it was chosen, what it says of itself.
+    fn list(&self) -> String {
+        let of_step = self.chosen.is_some();
+        if self.ready.is_empty() {
+            let none = "No skill is usable now";
+            return format!("{none}{}.", if of_step { ": none is chosen for the step you are on" } else { "" });
+        }
+        let why = |name: &str| {
+            let chosen = self.chosen.iter().flatten().find(|c| c.name.eq_ignore_ascii_case(name));
+            chosen.map_or("", |c| c.why.as_str())
+        };
+        let line = |r: &crate::skills::autonomous::Ready| {
+            let said = [why(&r.name), &r.description].map(|t| crate::richtext::one_line(t, 300));
+            let said: Vec<String> = said.into_iter().filter(|t| !t.is_empty()).collect();
+            format!("- {}: {}", r.name, said.join(" "))
+        };
+        let lines: Vec<String> = self.ready.iter().map(line).collect();
+        let head = if of_step { "Skills chosen for the step you are on" } else { "Skills usable now" };
+        format!("{head}:\n{}", lines.join("\n"))
+    }
+}
+
+/// `use_skill`. Its description names no skill: they change with the step, and an AI reads the
+/// tools once, at its start.
+fn use_skill_tool() -> Value {
     tool(
         USE_SKILL,
-        &format!(
-            "Load a skill usable in this session: its instructions (SKILL.md) and the list of its other files, or one of those files with `file`. Use one when the step matches its description, then follow it. These are the only skills available here:\n{}",
-            list.join("\n")
-        ),
+        "Load a skill chosen for the step you are on: its instructions (SKILL.md) and the list of its other files, or one of those files with `file`; then follow it. Without `name`: the list of the skills usable now, with why each was chosen. The list changes when you take another step; no other skill is available here.",
         json!({
-            "name":{"type":"string","description":"The skill's name"},
+            "name":{"type":"string","description":"The skill's name (empty: list those usable now)"},
             "file":{"type":"string","description":"One of its other files, as listed by the first call (empty: its SKILL.md)"}
         }),
-        &["name"],
+        &[],
     )
 }
 
-/// The `use_skill` tool's result: checked again at each call (still usable in the project,
-/// files unchanged).
+/// The `use_skill` tool's result. A skill given is noted, for the counts of its uses.
 fn use_skill(args: &Value) -> Value {
-    let got = crate::skills::autonomous::load(
-        &crate::skills::github::store_dir(),
-        &open_roots(&store::load()),
-        s(args, "name").unwrap_or(""),
-        s(args, "file").unwrap_or(""),
-    );
+    use crate::skills::{autonomous, loads};
+    let ws = store::load();
+    let now = skills_now(&ws);
+    let name = s(args, "name").unwrap_or("").trim();
+    let file = s(args, "file").unwrap_or("");
+    let got = if name.is_empty() {
+        Ok(now.list())
+    } else {
+        autonomous::load(&now.ready, name, file)
+    };
+    if let (Ok(_), Some(skill)) = (&got, autonomous::find(&now.ready, name))
+        && !name.is_empty()
+        && autonomous::is_whole(file)
+    {
+        let run = session_project(&ws).and_then(|(id, _)| running(&ws, id, session_agent()?));
+        let copy = std::env::current_dir().unwrap_or_default();
+        loads::record(&loads::Load {
+            at_ms: crate::model::now_ms(),
+            run: run.map(|r| r.id.clone()).unwrap_or_default(),
+            step: now.step,
+            copy: run.map_or_else(|| copy.display().to_string(), |r| r.worktree.clone()),
+            skill: skill.name.clone(),
+        });
+    }
     let (text, failed) = match got {
         Ok(t) => (t, false),
         Err(e) => (e, true),
@@ -1737,10 +1799,11 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
     let who = assignee(args, pr)?;
     let mut handoff = None;
     let mut sent_back = None;
-    // What the AI that takes a team's step is told of the team's skills, and of the mockups to
-    // deliver when it is Design's.
+    // What the AI that takes a step is told of its skills, and of the mockups to deliver when it
+    // is Design's.
     let mut skills = String::new();
     let mut designs = false;
+    let mut taken = false;
     // Before the status: a step taken in the same call is taken for its new team.
     if let Some(team) = to_team {
         if s(args, "send_back").is_some() {
@@ -1832,8 +1895,7 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
                     return Err(ToolError::Failed(why));
                 }
                 if let Some(t) = crate::team_ai::team_of(x, &teams) {
-                    skills = crate::team_ai::skills_note(t, agent, &crate::team_ai::ready_skills(&roots));
-                    skills += &crate::mockups::note(t, agent);
+                    skills = crate::mockups::note(t, agent);
                     if t.id == crate::teams::DESIGN {
                         skills += &crate::mockups::again_note(&id, x);
                     }
@@ -1841,15 +1903,21 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
                 }
             }
             pr.claim_step_as(&sid, &me, person.as_deref())?;
-            // Its skills, unless the AI that sorted it chose them.
-            let step = pr.steps.iter().find(|x| x.id == sid).filter(|_| session.is_some());
-            let chosen = step.and_then(|x| {
-                let offer = crate::skills::assign::Offer::read(&roots, pr.skills_picked_by(), &teams);
-                let signals = || crate::skills::signals::detect(&pr.folder, pr.template);
-                crate::skills::assign::choose(x, &teams, &offer, signals)
-            });
-            if chosen.is_some() {
-                pr.set_step_skills(&sid, chosen);
+            // Its skills, unless the AI that sorted it chose them; told to the AI, first.
+            if let Some(agent) = session {
+                use crate::skills::assign::{self, Offer};
+                let offer = Offer::read(&roots, pr.skills_picked_by(), &teams);
+                let signals = |pr: &project::Project| crate::skills::signals::detect(&pr.folder, pr.template);
+                let step = pr.steps.iter().find(|x| x.id == sid);
+                let chosen = step.and_then(|x| assign::choose(x, &teams, &offer, || signals(pr)));
+                if chosen.is_some() {
+                    pr.set_step_skills(&sid, chosen);
+                }
+                if let Some(x) = pr.steps.iter().find(|x| x.id == sid) {
+                    let list = assign::current(x, &teams, &offer, || signals(pr));
+                    skills.insert_str(0, &assign::note(agent, &offer, &list));
+                }
+                taken = true;
             }
             // Its details, if the state of play this session read had cut them.
             if let Some(x) = pr.steps.iter().find(|x| x.id == sid)
@@ -1986,6 +2054,16 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
         crate::discussion::post(ws, msg)?;
     }
     save(&ws)?;
+    // From now on, `use_skill` gives the skills of this step. A failure to write leaves those of
+    // the one before: said, not hidden.
+    if taken
+        && let Some(agent) = session
+        && let Ok(cwd) = std::env::current_dir()
+        && agent.kept_project(&cwd).as_deref() == Some(id.as_str())
+        && let Err(e) = agent.keep_task(&cwd, Some(&sid))
+    {
+        skills += &format!("\n\nuse_skill still gives the skills of the step before ({e}).");
+    }
     let name = |id: &str| {
         teams
             .iter()
@@ -4166,14 +4244,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(agent.config_dir(&here));
     }
 
-    /// A task nobody chose skills for gets them when a session takes it, and only then.
-    #[test]
-    fn a_task_taken_by_a_session_gets_its_skills() {
-        let _g = fresh_workspace();
-        let pid = project_with_steps(&["Export : écrire les tests", "Café : en racheter"]);
-        let holder = |h: Option<&str>| HOLDER.with(|x| *x.borrow_mut() = h.map(String::from));
-        // A skill the person validated, in the tests' own data folder.
-        let name = "tdd-taken-by-a-session";
+    /// A skill the person validated, in the tests' own data folder; its folder.
+    fn validated_skill(name: &str) -> std::path::PathBuf {
         let dir = crate::skills::github::store_dir().join(name);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("SKILL.md"), format!("---\nname: {name}\ndescription: d\n---\nDo.\n")).unwrap();
@@ -4191,7 +4263,101 @@ mod tests {
         };
         std::fs::write(dir.with_extension("json"), serde_json::to_string(&f).unwrap()).unwrap();
         crate::skills::autonomous::set(&dir, true).unwrap();
+        dir
+    }
 
+    fn remove_skill(dir: &std::path::Path) {
+        std::fs::remove_dir_all(dir).unwrap();
+        std::fs::remove_file(dir.with_extension("json")).unwrap();
+    }
+
+    /// `use_skill` gives the skills of the session's step alone, in its project: they change
+    /// with the step, and one taken off meanwhile is refused at once. Only a skill really
+    /// given is counted, once per step.
+    #[test]
+    fn a_session_only_reads_the_skills_of_its_step() {
+        let _g = fresh_workspace();
+        let titles = ["Export : écrire les tests", "Accès : relire la sécurité", "Café : en racheter"];
+        let (one, two) = (project_with_steps(&titles), project_with_steps(&titles));
+        let mut ws = store::load();
+        assert!(crate::skills::picker::choose(&mut ws, &two, crate::skills::picker::Picker::Manual));
+        save(&ws).unwrap();
+        let (tdd, audit) = ("tdd-of-the-step", "security-audit-of-the-step");
+        let dirs = [validated_skill(tdd), validated_skill(audit)];
+        let agent = crate::auto::Agent::Vibe;
+        let here = std::env::current_dir().unwrap();
+        HOLDER.with(|x| *x.borrow_mut() = Some(agent.holder().to_string()));
+        agent.keep_project(&here, &one).unwrap();
+        agent.keep_task(&here, None).unwrap();
+
+        let ask = |name: &str| {
+            let got = use_skill(&json!({"name": name}));
+            let text = got["content"][0]["text"].as_str().unwrap().to_string();
+            (got["isError"] == json!(false), text)
+        };
+        let gives = |name: &str| ask(name).0;
+        let take = |pid: &str, i: usize| {
+            let id = steps(pid)[i].id.clone();
+            call("update_step", json!({"project": pid, "step": id, "status": "doing"})).unwrap()
+        };
+        // On no step yet: those of the project.
+        assert!(gives(tdd) && gives(audit));
+        // Each step its own, named with why when it is taken.
+        let said = take(&one, 0);
+        assert!(said.contains(tdd) && said.contains("La tâche parle de tests."), "{said}");
+        assert!(!said.contains(audit), "{said}");
+        assert!(gives(tdd) && gives(tdd) && !gives(audit));
+        let list = ask("").1;
+        assert!(list.contains(tdd) && list.contains("tests") && !list.contains(audit), "{list}");
+        let said = take(&one, 1);
+        assert!(said.contains(audit) && !said.contains(tdd), "{said}");
+        assert!(gives(audit) && !gives(tdd));
+        assert!(take(&one, 2).contains("aucun n'est retenu"));
+        assert!(!gives(audit) && !gives(tdd));
+
+        // Taken off the step by hand, then no longer allowed, while the session works.
+        take(&one, 0);
+        let first = steps(&one)[0].id.clone();
+        let mut ws = store::load();
+        let pr = ws.page_mut(&one).unwrap().project.as_mut().unwrap();
+        let kept = pr.steps[0].skills.clone();
+        pr.set_step_skills(&first, Some(Default::default()));
+        save(&ws).unwrap();
+        assert!(!gives(tdd));
+        let pr = ws.page_mut(&one).unwrap().project.as_mut().unwrap();
+        pr.set_step_skills(&first, kept);
+        save(&ws).unwrap();
+        assert!(gives(tdd));
+        crate::skills::autonomous::set(&dirs[0], false).unwrap();
+        assert!(!gives(tdd));
+        crate::skills::autonomous::set(&dirs[0], true).unwrap();
+
+        // The other project, on « Manuel », gave them to no team: same step, no skill.
+        agent.keep_project(&here, &two).unwrap();
+        take(&two, 0);
+        assert!(!gives(tdd) && !gives(audit));
+
+        let loads = crate::skills::loads::all();
+        let ids: Vec<String> = steps(&one).iter().map(|s| s.id.clone()).collect();
+        let of = |step: &str| {
+            let loads = loads.iter().filter(|l| l.step == step);
+            loads.map(|l| l.skill.clone()).collect::<Vec<_>>()
+        };
+        let counted = (of(&ids[0]), of(&ids[1]), of(&ids[2]));
+        HOLDER.with(|x| *x.borrow_mut() = None);
+        dirs.iter().for_each(|d| remove_skill(d));
+        let _ = std::fs::remove_dir_all(agent.config_dir(&here));
+        assert_eq!(counted, (vec![tdd.to_string()], vec![audit.to_string()], vec![]));
+    }
+
+    /// A task nobody chose skills for gets them when a session takes it, and only then.
+    #[test]
+    fn a_task_taken_by_a_session_gets_its_skills() {
+        let _g = fresh_workspace();
+        let pid = project_with_steps(&["Export : écrire les tests", "Café : en racheter"]);
+        let holder = |h: Option<&str>| HOLDER.with(|x| *x.borrow_mut() = h.map(String::from));
+        let name = "tdd-taken-by-a-session";
+        let dir = validated_skill(name);
         let take = |i: usize| {
             let id = steps(&pid)[i].id.clone();
             call("update_step", json!({"project": pid, "step": id, "status": "doing"})).unwrap();
@@ -4202,8 +4368,7 @@ mod tests {
         holder(Some(crate::auto::Agent::Vibe.holder()));
         let taken = (take(0), take(1));
         holder(None);
-        std::fs::remove_dir_all(&dir).unwrap();
-        std::fs::remove_file(dir.with_extension("json")).unwrap();
+        remove_skill(&dir);
         assert_eq!(taken, (Some(vec![name.to_string()]), Some(vec![])));
     }
 

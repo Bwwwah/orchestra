@@ -426,6 +426,7 @@ impl Start<'_> {
             &home,
         )?;
         self.agent.keep_project(cwd, self.l.project)?;
+        self.agent.keep_task(cwd, self.l.step)?;
         let off = self.agent.other_servers_off(cwd, &self.craft, &home)?;
         let cmd = self.agent.command_mode(
             cwd,
@@ -490,8 +491,9 @@ impl Start<'_> {
         Ok(term)
     }
 
-    /// The first prompt: the mission, then the rules of this session.
-    fn prompt(&self, ws: &crate::model::Workspace, mission: &str) -> String {
+    /// The first prompt: the mission, then the rules of this session. `skills`: what is said of
+    /// them.
+    fn prompt(&self, ws: &crate::model::Workspace, mission: &str, skills: &str) -> String {
         let (project, endless) = (self.l.project, self.l.endless.as_ref());
         let mut out = auto::mission_prompt(
             &self.title,
@@ -502,13 +504,11 @@ impl Start<'_> {
         );
         out += &auto::craft_copy_rule(self.agent, &self.craft);
         out += auto::craft_off_rule(self.pr.has_module(crate::project::Module::Craft));
-        let skills = crate::team_ai::ready_skills(&crate::skills::autonomous::open_roots(self.pr));
-        out += &auto::skills_rule(self.agent, &skills);
+        out += skills;
         // On the whole project, each step's team is said when the AI takes it (`update_step`).
         if self.l.step.is_some()
             && let Some(team) = &self.team
         {
-            out += &crate::team_ai::skills_note(team, self.agent, &skills);
             out += &crate::mockups::note(team, self.agent);
             let step = self.pr.steps.iter().find(|s| Some(s.id.as_str()) == self.l.step);
             if let Some(s) = step.filter(|_| team.id == crate::teams::DESIGN) {
@@ -735,21 +735,29 @@ impl NotesApp {
         let (asks, asks_kept) = crate::start_asks::look(project, pr, start.team.as_ref(), &ready);
         // The skills of the task, unless the AI that sorted it chose them.
         let task = step.and_then(|id| pr.steps.iter().find(|s| s.id == id));
-        let skills = task.and_then(|s| {
-            let offer = Offer::read(&open, pr.skills_picked_by(), &self.ws.teams);
-            let signals = || crate::skills::signals::detect(&pr.folder, pr.template);
-            crate::skills::assign::choose(s, &self.ws.teams, &offer, signals)
-        });
+        let (skills, said) = match task {
+            Some(s) => {
+                use crate::skills::assign;
+                let offer = Offer::read(&open, pr.skills_picked_by(), &self.ws.teams);
+                let signals = || crate::skills::signals::detect(&pr.folder, pr.template);
+                let chosen = assign::choose(s, &self.ws.teams, &offer, signals);
+                let of = crate::team_ai::team_of(s, &self.ws.teams).map(|t| t.id.as_str());
+                let kept = chosen.as_ref().or(s.skills.as_ref());
+                let list = kept.map(|k| offer.usable(k, of)).unwrap_or_default();
+                (chosen, assign::note(agent, &offer, &list))
+            }
+            None => (None, auto::skills_rule(agent, !ready.is_empty()).to_string()),
+        };
         let id = crate::model::new_id();
         let (kept, mission) = start.l.missions(pr);
-        let first_prompt = start.prompt(&self.ws, &mission);
+        let first_prompt = start.prompt(&self.ws, &mission, &said);
         // The AI is told to draw there; without it, it makes the folder itself.
         if step.is_some() && start.team.as_ref().is_some_and(|t| t.id == crate::teams::DESIGN) {
             let _ = crate::mockups::work_folder(Path::new(&start.copy.worktree));
         }
         let mut rec = start.record(&id, kept);
         // Antigravity reads no skill of Orchestra, validated or not.
-        if agent != Agent::Antigravity {
+        if agent.reads_skills() {
             let folder = crate::data_folder::expand(&folder);
             rec.skills_unread = crate::app::skills_ui::unread_in(&folder, &open);
         }

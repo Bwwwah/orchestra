@@ -137,6 +137,19 @@ change. Le choix est fait au lancement ou à l'ajout dans la file, qui garde ens
 Une session lancée sur tout le projet garde toutes les étapes de l'équipe de son IA : le choix
 n'est pas refait à chaque étape.
 
+## Les skills d'une étape
+
+Chaque étape a au plus 3 skills, choisis par l'IA qui trie la demande ou, à défaut, par des
+règles simples quand une session prend l'étape (`src/skills/assign.rs`). La session n'a que
+ceux-là : la consigne ou la réponse de `update_step` les nomme avec leur raison, et `use_skill`
+refuse les autres. La liste change quand la session passe à une autre étape, et un skill retiré
+ou éteint entre-temps est refusé aussitôt. Une session lancée sur tout le projet a tous les
+skills utilisables du projet tant qu'elle n'a pris aucune étape.
+
+Les skills vraiment chargés sont comptés, une fois par session et par étape : l'écran Skills
+les ajoute à ses « fois ce mois-ci », et « Session en direct » dit lesquels sont chargés. Une IA
+ouverte à la main (Antigravity…) ne reçoit pas `use_skill` : le détail de l'étape le dit.
+
 ## Les étapes : la matière première
 
 Le mode autonome ne fait que les étapes du projet : leur qualité décide de celle du travail.

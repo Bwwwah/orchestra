@@ -327,6 +327,19 @@ struct Ctx<'a> {
     no_split: Option<String>,
 }
 
+/// Said of a task with skills whose AI the person opens by hand (Antigravity…): such a
+/// conversation doesn't get `use_skill`, thus not the skills chosen. None: they are given.
+fn skills_not_given(s: &Step, teams: &[crate::model::Team]) -> Option<String> {
+    let list = &s.skills.as_ref().filter(|k| !k.list.is_empty())?.list;
+    let (agent, _) = crate::team_ai::by_hand(s, teams)?;
+    let names: Vec<String> = list.iter().map(|c| crate::richtext::one_line(&c.name, 80)).collect();
+    let (names, ai) = (names.join(", "), agent.label());
+    Some(crate::trf!(
+        "Skills choisis pour cette tâche : {names}. Orchestra ne peut pas les transmettre à {ai}.",
+        "Skills chosen for this task: {names}. Orchestra can't hand them over to {ai}."
+    ))
+}
+
 /// « Cette tâche attend Design. », for the teams `teams::waits_for` gives.
 fn waits_line(teams: &str) -> String {
     crate::trf!("Cette tâche attend {teams}.", "This task waits for {teams}.")
@@ -1590,6 +1603,9 @@ fn task_panel(
             if let Some(line) = c.planned_line(s) {
                 ui.add(egui::Label::new(RichText::new(line).size(12.0).color(t.tertiary)).wrap());
             }
+            if let Some(line) = skills_not_given(s, c.teams) {
+                ui.add(egui::Label::new(RichText::new(line).size(12.0).color(ORANGE)).wrap());
+            }
         }
         // The person responsible: only where there is someone to name, or a name to take off.
         let people = pr.members.iter().any(|m| m.ai.is_empty());
@@ -2321,6 +2337,24 @@ mod tests {
         let (mut pr, id) = waiting(Some(Role::Admin));
         apply(&mut pr, Change::Status(vec![id], StepStatus::Done), "autre", &teams);
         assert_ne!(pr.steps[0].status, StepStatus::Done);
+    }
+
+    /// Skills an AI can't get are said, never left to be thought of use.
+    #[test]
+    fn a_task_says_when_its_ai_gets_no_skill() {
+        use crate::auto::Agent;
+        use crate::skills::assign::{Chosen, TaskSkills};
+        let mut pr = Project::default();
+        let id = pr.add_step("Export : écrire les tests", "moi");
+        pr.set_step_agent(&id, Some(Agent::Antigravity));
+        let said = |pr: &Project| skills_not_given(&pr.steps[0], &[]);
+        assert_eq!(said(&pr), None, "no skill chosen");
+        let tdd = Chosen { name: "tdd".into(), why: String::new() };
+        pr.set_step_skills(&id, Some(TaskSkills { list: vec![tdd], ..Default::default() }));
+        let line = said(&pr).unwrap();
+        assert!(line.contains("tdd") && line.contains("Antigravity"), "{line}");
+        pr.set_step_agent(&id, Some(Agent::ClaudeCode));
+        assert_eq!(said(&pr), None);
     }
 
     #[test]

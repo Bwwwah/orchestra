@@ -40,6 +40,8 @@ struct Job {
     folders: Vec<PathBuf>,
     /// « Manuel »: only what is to be switched off is told.
     picker: Picker,
+    /// The skills read through Orchestra, in every project (`skills::loads`).
+    loads: Arc<Vec<crate::skills::loads::Load>>,
 }
 
 /// Today's local day, in days since 1970.
@@ -103,7 +105,7 @@ fn look(
     now: u64,
 ) -> Found {
     let active = active_skills(s, installed, &job.project.id);
-    let uses = uses_in(sessions, &job.folders);
+    let uses = uses_in(sessions, &job.loads, &job.folders);
     let uses = uses.as_ref().map(|f| f as &dyn Fn(&[String]) -> u32);
     let off = cleanup::propose(&candidates(s, &active, uses, teams), signals, &[], now);
     let add = match job.picker {
@@ -158,6 +160,7 @@ impl NotesApp {
                     template: pr.template,
                     folders: work_folders(&project.folder, &self.ws.runs, &project.id),
                     picker: pr.skills_picked_by(),
+                    loads: crate::skills::loads::all(),
                     project,
                 })
             })
@@ -223,6 +226,7 @@ mod tests {
             template: None,
             folders: vec!["/w/site".into()],
             picker: Picker::Auto,
+            loads: Default::default(),
         }
     }
 
