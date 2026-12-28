@@ -398,6 +398,14 @@ pub struct Step {
         deserialize_with = "crate::lenient::or_default"
     )]
     pub images: StepImages,
+    /// The skills chosen for it (`skills::assign`; None: not chosen yet). On this computer only,
+    /// like the AI: each has its own skills. Unreadable: none.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::lenient::or_default"
+    )]
+    pub skills: Option<crate::skills::assign::TaskSkills>,
 }
 
 /// A step sent back by the Security team before the merge, or a sub-task by Security or
@@ -1163,6 +1171,10 @@ impl Project {
         for s in &mut self.steps {
             s.model.clear();
             s.agent = None;
+            s.skills = None;
+        }
+        for plan in self.groups.iter_mut().filter_map(|g| g.plan.as_mut()) {
+            plan.subtasks.iter_mut().for_each(|s| s.skills = None);
         }
         self.sessions.clear();
         self.sessions_cleared = 0;
@@ -1323,9 +1335,10 @@ impl Project {
                     if !is_day(&s.due) {
                         s.due.clear();
                     }
-                    // Decided on each computer: another's AIs and models aren't ours.
+                    // Decided on each computer: another's AIs, models and skills aren't ours.
                     s.model.clear();
                     s.agent = None;
+                    s.skills = None;
                     self.steps.push(s);
                     changed = true;
                 }
@@ -1487,6 +1500,7 @@ impl Project {
             mockups: None,
             compared: Vec::new(),
             images: StepImages::default(),
+            skills: None,
         };
         let id = s.id.clone();
         self.steps.push(s);
@@ -1533,6 +1547,20 @@ impl Project {
             s.agent = agent;
             self.touch();
         }
+        true
+    }
+
+    /// Keep `skills` as those of step `id` (None: not chosen). On this computer only: not an
+    /// edit for the other copies. False: no such step.
+    pub fn set_step_skills(
+        &mut self,
+        id: &str,
+        skills: Option<crate::skills::assign::TaskSkills>,
+    ) -> bool {
+        let Some(s) = self.steps.iter_mut().find(|s| s.id == id) else {
+            return false;
+        };
+        s.skills = skills;
         true
     }
 

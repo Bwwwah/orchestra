@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::project::{Project, StepStatus};
+use crate::skills::assign::Offer;
 use std::borrow::Cow;
 use std::path::Path;
 
@@ -732,6 +733,13 @@ impl NotesApp {
         let open = crate::skills::autonomous::open_roots(pr);
         let ready = crate::team_ai::ready_skills(&open);
         let (asks, asks_kept) = crate::start_asks::look(project, pr, start.team.as_ref(), &ready);
+        // The skills of the task, unless the AI that sorted it chose them.
+        let task = step.and_then(|id| pr.steps.iter().find(|s| s.id == id));
+        let skills = task.and_then(|s| {
+            let offer = Offer::read(&open, pr.skills_picked_by(), &self.ws.teams);
+            let signals = || crate::skills::signals::detect(&pr.folder, pr.template);
+            crate::skills::assign::choose(s, &self.ws.teams, &offer, signals)
+        });
         let id = crate::model::new_id();
         let (kept, mission) = start.l.missions(pr);
         let first_prompt = start.prompt(&self.ws, &mission);
@@ -771,6 +779,9 @@ impl NotesApp {
         if let Some(id) = step
             && let Some(pr) = self.ws.page_mut(project).and_then(|p| p.project.as_mut())
         {
+            if skills.is_some() {
+                pr.set_step_skills(id, skills);
+            }
             pr.start_step(id, &holder_of(agent, &crate::store::computer_id()));
         }
         Ok(())

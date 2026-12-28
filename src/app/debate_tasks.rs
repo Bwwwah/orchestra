@@ -72,13 +72,14 @@ fn settle_debated(
             p.subtasks = subtasks;
             p.skipped = skipped;
         }
-        Some(Split::Simple { team }) => {
+        Some(Split::Simple { team, skills }) => {
             let title = p.title.clone();
             p.skipped.clear();
             p.subtasks = vec![Subtask {
                 title,
                 team,
                 after: vec![],
+                skills,
             }];
         }
         // Several requests aren't asked for here (`About::several`).
@@ -226,6 +227,7 @@ mod tests {
             title: title.into(),
             team: Some(team.into()),
             after: after.to_vec(),
+            skills: None,
         }
     }
 
@@ -322,6 +324,7 @@ mod tests {
             (
                 Some(Ok(Split::Simple {
                     team: Some("dev".into()),
+                    skills: None,
                 })),
                 vec!["dev", "security"],
             ),

@@ -1841,6 +1841,16 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
                 }
             }
             pr.claim_step_as(&sid, &me, person.as_deref())?;
+            // Its skills, unless the AI that sorted it chose them.
+            let step = pr.steps.iter().find(|x| x.id == sid).filter(|_| session.is_some());
+            let chosen = step.and_then(|x| {
+                let offer = crate::skills::assign::Offer::read(&roots, pr.skills_picked_by(), &teams);
+                let signals = || crate::skills::signals::detect(&pr.folder, pr.template);
+                crate::skills::assign::choose(x, &teams, &offer, signals)
+            });
+            if chosen.is_some() {
+                pr.set_step_skills(&sid, chosen);
+            }
             // Its details, if the state of play this session read had cut them.
             if let Some(x) = pr.steps.iter().find(|x| x.id == sid)
                 && crate::state_cut::was_cut(&sid)
@@ -4154,6 +4164,47 @@ mod tests {
         assert!(!open());
         holder(None);
         let _ = std::fs::remove_dir_all(agent.config_dir(&here));
+    }
+
+    /// A task nobody chose skills for gets them when a session takes it, and only then.
+    #[test]
+    fn a_task_taken_by_a_session_gets_its_skills() {
+        let _g = fresh_workspace();
+        let pid = project_with_steps(&["Export : écrire les tests", "Café : en racheter"]);
+        let holder = |h: Option<&str>| HOLDER.with(|x| *x.borrow_mut() = h.map(String::from));
+        // A skill the person validated, in the tests' own data folder.
+        let name = "tdd-taken-by-a-session";
+        let dir = crate::skills::github::store_dir().join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("SKILL.md"), format!("---\nname: {name}\ndescription: d\n---\nDo.\n")).unwrap();
+        let f = crate::skills::github::Fetched {
+            name: name.into(),
+            repo: "o/r".into(),
+            path: String::new(),
+            commit: "0".repeat(40),
+            reference: String::new(),
+            added_at: 0,
+            folder: String::new(),
+            scan: Some(crate::skills::scan::scan(&dir)),
+            autonomous: None,
+            facts: Default::default(),
+        };
+        std::fs::write(dir.with_extension("json"), serde_json::to_string(&f).unwrap()).unwrap();
+        crate::skills::autonomous::set(&dir, true).unwrap();
+
+        let take = |i: usize| {
+            let id = steps(&pid)[i].id.clone();
+            call("update_step", json!({"project": pid, "step": id, "status": "doing"})).unwrap();
+            let skills = steps(&pid)[i].skills.clone();
+            skills.map(|k| k.list.into_iter().map(|c| c.name).collect::<Vec<_>>())
+        };
+        assert_eq!(take(0), None, "not a session of Orchestra");
+        holder(Some(crate::auto::Agent::Vibe.holder()));
+        let taken = (take(0), take(1));
+        holder(None);
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_file(dir.with_extension("json")).unwrap();
+        assert_eq!(taken, (Some(vec![name.to_string()]), Some(vec![])));
     }
 
     #[test]

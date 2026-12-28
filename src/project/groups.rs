@@ -57,6 +57,8 @@ impl GroupPlan {
         for s in &mut self.subtasks {
             s.title = crate::richtext::step_title(&s.title, RECEIVED_STEP_MAX);
             s.team = s.team.take().filter(|id| valid_id(id));
+            // Chosen on each computer (`Step::skills`).
+            s.skills = None;
         }
         self.skipped.truncate(AFTER_MAX);
         self.skipped.retain(|s| valid_id(&s.team));
@@ -707,6 +709,7 @@ mod tests {
             title: title.into(),
             team: Some(team.into()),
             after: after.to_vec(),
+            skills: None,
         };
         let plan = GroupPlan {
             text: "Un export PDF\navec les images".into(),

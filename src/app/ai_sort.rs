@@ -21,6 +21,7 @@ use crate::project::{
 };
 use crate::sessions::Tool;
 use crate::setup::Ai;
+use crate::skills::assign::Offer;
 use crate::sync::openai::OpenAi;
 use crate::sync::split::{self, Skipped, Split, Subtask};
 
@@ -229,6 +230,7 @@ impl Proposal {
             title,
             team: Some(team.id.clone()),
             after: before,
+            skills: None,
         };
         self.subtasks.insert(at, new);
         at
@@ -252,6 +254,7 @@ impl Proposal {
             let wish = Wish { text: s.title.clone(), images: self.images.clone() };
             let id = add_task(pr, &wish, s.team.as_deref(), teams);
             pr.set_step_description(&id, self.parts.get(i).unwrap_or(&whole));
+            pr.set_step_skills(&id, s.skills.clone());
             if group.is_some() {
                 let after: Vec<String> =
                     s.after.iter().filter_map(|i| steps.get(*i).cloned()).collect();
@@ -284,7 +287,8 @@ impl Proposal {
             s.after.retain(|n| *n < i);
         }
         if subtasks.is_empty() {
-            subtasks.push(Subtask { title: g.title.clone(), team: None, after: vec![] });
+            let title = g.title.clone();
+            subtasks.push(Subtask { title, team: None, after: vec![], skills: None });
         }
         Some(Proposal {
             text: plan.text,
@@ -598,6 +602,7 @@ fn separate_tasks(Wish { text, images }: Wish, parts: Vec<split::Part>) -> Propo
         title: p.title.clone(),
         team: p.team.clone(),
         after: vec![],
+        skills: p.skills.clone(),
     };
     Proposal {
         title: crate::richtext::step_title(&text, NOTE_NAME_MAX),
@@ -638,8 +643,9 @@ fn settle(
             parts: vec![],
         }),
         Ok(Split::Several(parts)) => Settled::Proposed(separate_tasks(wish, parts)),
-        Ok(Split::Simple { team }) => {
+        Ok(Split::Simple { team, skills }) => {
             let id = add_task(pr, &wish, team.as_deref(), teams);
+            pr.set_step_skills(&id, skills);
             let said = match teams.iter().find(|t| Some(&t.id) == team.as_ref()) {
                 Some(t) => crate::trf!("L'IA l'a rangée dans {}", "The AI put it in {}", t.name),
                 None => added_said(None),
@@ -762,10 +768,10 @@ impl NotesApp {
             return;
         }
         let Some(pr) = self.ws.page(&page_id).and_then(|p| p.project.as_ref()) else {
-            return self.sorted(ctx, page_id, wish, Ok(Split::Simple { team: None }));
+            return self.sorted(ctx, page_id, wish, Ok(Split::Simple { team: None, skills: None }));
         };
         if pr.new_tasks == NewTasks::Manual {
-            return self.sorted(ctx, page_id, wish, Ok(Split::Simple { team: None }));
+            return self.sorted(ctx, page_id, wish, Ok(Split::Simple { team: None, skills: None }));
         }
         self.ask_split(ctx, page_id, wish, Target::New, String::new(), prefer);
     }
@@ -783,7 +789,7 @@ impl NotesApp {
         let Some(pr) = self.ws.page(&page_id).and_then(|p| p.project.as_ref()) else {
             return;
         };
-        let about = split::About {
+        let mut about = split::About {
             folder: pr.folder.clone(),
             code: pr.code,
             teams: self.ws.teams.clone(),
@@ -801,13 +807,17 @@ impl NotesApp {
                 .iter()
                 .map(|p| p.display().to_string())
                 .collect(),
+            skills: Default::default(),
         };
+        let roots = crate::skills::autonomous::open_roots(pr);
+        let picker = pr.skills_picked_by();
         let (prefer, use_model) = self.ws.settings.split_route(prefer);
         let choice = self.ws.settings.text_model.clone();
         let asked = wish.text.clone();
         let slot = spawn(ctx, move || {
             // Made here: reading its key may take a moment.
             let model = if use_model { OpenAi::chosen(&choice) } else { None };
+            about.skills = Offer::read(&roots, picker, &about.teams).sent();
             split::ask(&asked, &about, prefer, model.as_ref())
         });
         self.ai.sorting.push(Sorting {
@@ -954,7 +964,7 @@ mod tests {
         assert!(jobs.take_sorted(start + Duration::from_secs(19)).is_empty());
 
         // The second one asked can be answered first.
-        let simple = Split::Simple { team: Some("tests".into()) };
+        let simple = Split::Simple { team: Some("tests".into()), skills: None };
         *b.lock_or_recover() = Some(Ok(simple.clone()));
         let done = jobs.take_sorted(start + Duration::from_secs(19));
         assert_eq!(done, [("p".to_string(), "B".into(), Target::New, Ok(simple.clone()))]);
@@ -1019,6 +1029,7 @@ mod tests {
             title: title.into(),
             team: Some(team.into()),
             text: text.into(),
+            skills: None,
         };
         let parts = vec![
             part("Export : réparer le bouton", "dev", "- le bouton Exporter ne fait rien"),
@@ -1100,6 +1111,36 @@ mod tests {
         StepImages::of([1, 2].map(|n| format!("{n:032x}.png")).to_vec())
     }
 
+    /// The skills the AI chose go with the task, or with each sub-task, a debate included.
+    #[test]
+    fn the_skills_chosen_follow_each_task() {
+        use crate::skills::assign::{By, Chosen, TaskSkills};
+        let teams = crate::teams::defaults();
+        let skills = |name: &str, team: &str| {
+            let list = vec![Chosen { name: name.into(), why: "utile".into() }];
+            Some(TaskSkills { list, by: By::Ai, team: Some(team.into()) })
+        };
+        let mut ws = Workspace::default();
+        let site = ws.create_project("Site", "");
+        let pr = ws.page_mut(&site).unwrap().project.as_mut().unwrap();
+        let simple = Split::Simple { team: Some("dev".into()), skills: skills("pdf", "dev") };
+        settle(pr, &teams, "Un export PDF".into(), Ok(simple));
+        assert_eq!(pr.steps[0].skills, skills("pdf", "dev"));
+        let mut p = proposal(&[("dev", &[]), ("tests", &[0])]);
+        p.subtasks[1].skills = skills("tdd", "tests");
+        p.add_to(pr, &teams);
+        assert_eq!((&pr.steps[1].skills, &pr.steps[2].skills), (&None, &skills("tdd", "tests")));
+
+        debate_task(&mut ws, &site, &p).unwrap();
+        // Read again from the file.
+        let json = serde_json::to_string(&ws).unwrap();
+        let mut ws: Workspace = serde_json::from_str(&json).unwrap();
+        let pr = ws.page_mut(&site).unwrap().project.as_mut().unwrap();
+        let kept = Proposal::of_group(pr.debated().next().unwrap()).unwrap();
+        kept.add_to_group(pr, &teams).unwrap();
+        assert_eq!(pr.steps.last().unwrap().skills, skills("tdd", "tests"));
+    }
+
     /// A simple task, a feature, one that is debated then goes to its teams, one that is split:
     /// the pictures are never left behind.
     #[test]
@@ -1109,7 +1150,7 @@ mod tests {
         let mut ws = Workspace::default();
         let site = ws.create_project("Site", "");
         let pr = ws.page_mut(&site).unwrap().project.as_mut().unwrap();
-        for answer in [Ok(Split::Simple { team: None }), Err("aucune IA".into())] {
+        for answer in [Ok(Split::Simple { team: None, skills: None }), Err("aucune IA".into())] {
             assert!(matches!(settle(pr, &teams, wish(), answer), Settled::Added(..)));
         }
         let parts = proposal(&[("dev", &[]), ("tests", &[0])]);
@@ -1149,6 +1190,7 @@ mod tests {
             title: format!("Export : {team}"),
             team: Some(team.to_string()),
             after: after.to_vec(),
+            skills: None,
         };
         Proposal {
             text: "Un export PDF, avec les images".into(),
@@ -1265,7 +1307,7 @@ mod tests {
         };
         let settle = |answer| settle_split(&pr, id.clone(), "x".into(), answer);
         assert_eq!(settle(Ok(feature)).unwrap().step, Some(id.clone()));
-        let simple = settle(Ok(Split::Simple { team: None })).unwrap_err();
+        let simple = settle(Ok(Split::Simple { team: None, skills: None })).unwrap_err();
         assert_eq!(
             simple,
             "L'IA ne découpe pas « Export : écrire le PDF » : une seule équipe suffit."
@@ -1361,7 +1403,7 @@ mod tests {
             Settled::Proposed(_) => panic!("a single task is proposed"),
         };
         let team = Some("tests".to_string());
-        let simple = one(Ok(Split::Simple { team: team.clone() }));
+        let simple = one(Ok(Split::Simple { team: team.clone(), skills: None }));
         assert_eq!(simple, (team, "L'IA l'a rangée dans Tests".to_string()));
         let failed = one(Err("aucune IA".into()));
         assert_eq!(failed, (None, "Tâche ajoutée sans équipe : aucune IA".to_string()));

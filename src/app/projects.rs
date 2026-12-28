@@ -3989,6 +3989,7 @@ mod new_step_field_tests {
             title: title.into(),
             team: Some(team.into()),
             after: after.to_vec(),
+            skills: None,
         };
         let p = super::super::ai_sort::Proposal {
             text: "Un export PDF".into(),
