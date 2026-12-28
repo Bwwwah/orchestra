@@ -2640,128 +2640,6 @@ fn todo_box(ui: &mut egui::Ui, checked: &mut bool, t: &Tone) {
     }
 }
 
-/// Selecting whole blocks with the mouse, as in Notion: each block is its own text field, so
-/// a press in one block dragged into another selects every block in between (and the text
-/// field lets go). ⌘C copies them as Markdown, ⌘X too and removes them, ⌫ removes them,
-/// Échap or a click elsewhere lets go; ⌘A in a block whose text is all selected takes the
-/// whole page. Works in a locked page too, except removing. `rows`: this frame's block
-/// rects, in the order of `page.blocks`; `moving`: a block is being moved by its handle.
-/// Returns the ids of the blocks to remove.
-fn block_selection(
-    ui: &mut egui::Ui,
-    page: &Page,
-    rows: &[egui::Rect],
-    titles: &HashMap<String, String>,
-    moving: bool,
-    select_all: bool,
-) -> Option<Vec<String>> {
-    let key = egui::Id::unique(("block-sel", &page.id));
-    let anchor_key = key.with("anchor");
-    let mut sel: Option<(String, String)> = ui.data(|d| d.get_temp(key));
-    let (pressed, origin, down, pos) = ui.input(|i| {
-        (
-            i.pointer.primary_pressed(),
-            i.pointer.press_origin(),
-            i.pointer.primary_down(),
-            i.pointer.interact_pos(),
-        )
-    });
-    let release_focus = |ui: &egui::Ui| {
-        ui.memory_mut(|m| {
-            if let Some(f) = m.focused() {
-                m.surrender_focus(f)
-            }
-        })
-    };
-    if pressed {
-        sel = None;
-        let anchor = origin
-            .and_then(|p| rows.iter().position(|r| r.contains(p)))
-            .and_then(|k| page.blocks.get(k))
-            .map(|b| b.id.clone());
-        ui.data_mut(|d| match anchor {
-            Some(a) => {
-                d.insert_temp(anchor_key, a);
-            }
-            None => d.remove::<String>(anchor_key),
-        });
-    }
-    let anchor: Option<String> = ui.data(|d| d.get_temp(anchor_key));
-    if down
-        && !moving
-        && !rows.is_empty()
-        && let (Some(a), Some(p)) = (&anchor, pos)
-        && let Some(from) = page.blocks.iter().position(|b| &b.id == a)
-    {
-        // The block under the pointer, the first or last one beyond the page's text.
-        let to = rows
-            .iter()
-            .take_while(|r| r.top() <= p.y)
-            .count()
-            .saturating_sub(1)
-            .min(page.blocks.len() - 1);
-        if sel.is_some() || to != from {
-            sel = Some((a.clone(), page.blocks[to].id.clone()));
-            release_focus(ui);
-        }
-    }
-    if !down {
-        ui.data_mut(|d| d.remove::<String>(anchor_key));
-    }
-    if select_all && let (Some(f), Some(l)) = (page.blocks.first(), page.blocks.last()) {
-        sel = Some((f.id.clone(), l.id.clone()));
-        release_focus(ui);
-    }
-    let at = |id: &str| page.blocks.iter().position(|b| b.id == id);
-    let range = sel
-        .as_ref()
-        .and_then(|(a, z)| Some((at(a)?, at(z)?)))
-        .map(|(a, z)| a.min(z)..=a.max(z))
-        .filter(|r| *r.end() < rows.len());
-    let mut delete = None;
-    if let Some(r) = range.clone() {
-        let area = rows[*r.start()].union(rows[*r.end()]).expand2(egui::vec2(2.0, 2.0));
-        // Notion's selection blue, light over the text.
-        let blue = Color32::from_rgba_unmultiplied(ACCENT[0], ACCENT[1], ACCENT[2], 38);
-        ui.painter().rect_filled(area, 4.0, blue);
-        if ui.memory(|m| m.focused().is_none()) {
-            let (copy, cut, erase, esc) = ui.input(|i| {
-                (
-                    i.events.iter().any(|e| matches!(e, egui::Event::Copy)),
-                    i.events.iter().any(|e| matches!(e, egui::Event::Cut)),
-                    i.key_pressed(Key::Backspace) || i.key_pressed(Key::Delete),
-                    i.key_pressed(Key::Escape),
-                )
-            });
-            if copy || cut {
-                // Pasted as text: without the tags a page's export writes for its colours.
-                let taken: Vec<Block> =
-                    page.blocks[r.clone()].iter().map(Block::without_colour).collect();
-                let md = crate::store::blocks_to_markdown(&taken, &|id| {
-                    titles.get(id).cloned()
-                });
-                ui.ctx().copy_text(md.trim_end().to_string());
-            }
-            if (cut || erase) && ui.is_enabled() {
-                delete = Some(page.blocks[r].iter().map(|b| b.id.clone()).collect());
-                sel = None;
-            }
-            if esc {
-                sel = None;
-            }
-        }
-    } else {
-        sel = None;
-    }
-    ui.data_mut(|d| match sel {
-        Some(s) => {
-            d.insert_temp(key, s);
-        }
-        None => d.remove::<(String, String)>(key),
-    });
-    delete
-}
-
 /// What the "/" menu does with the chosen entry.
 fn apply_item(
     b: &mut Block,
@@ -3745,8 +3623,8 @@ mod tests {
         assert!(rect.height() > 4.0 * 16.0, "wrapped: {rect:?}");
     }
 
-    /// A press in the text of a block, dragged into another: the blocks in between are
-    /// selected whole and copied as Markdown; ⌫ removes them.
+    /// A press at the start of a block's text, dragged past the end of another's: all that is
+    /// in between is selected and copied as Markdown; ⌫ removes it.
     #[test]
     fn dragging_across_blocks_selects_them_to_copy_or_remove() {
         let mut h = harness();
@@ -3754,7 +3632,7 @@ mod tests {
         let a = row_rect(&h, &h.state().blocks[0].id.clone());
         let b = row_rect(&h, &h.state().blocks[1].id.clone());
         // In the text (right of the gutter), from Alpha down to Beta.
-        drag(&mut h, egui::pos2(a.left() + 90.0, a.center().y), egui::pos2(b.left() + 90.0, b.center().y));
+        drag(&mut h, egui::pos2(a.left() + BLOCK_GUTTER + 1.0, a.center().y), egui::pos2(b.left() + 190.0, b.center().y));
         assert_eq!(copied(&mut h), ["Alpha\n\nBeta"]);
         h.key_press(egui::Key::Backspace);
         h.run_steps(2);

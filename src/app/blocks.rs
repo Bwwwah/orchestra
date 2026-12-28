@@ -8,6 +8,9 @@ use crate::highlight::{self, Passage};
 use egui::text_edit::TextEditOutput;
 use std::ops::Range;
 
+mod selection;
+use selection::{Ask, Colours, Row, Span};
+
 /// Draw the blocks of a page. Returns a block to focus next frame and whether the asked focus was used.
 /// `aside`: the live blocks left out, as a project page shows their cards in its tabs. The
 /// others show their name only. `gutter`: the room left of the blocks' text, for their "+"
@@ -28,6 +31,8 @@ pub(super) fn blocks_view(
     let faces = Faces::OURS;
     let own_styles = faces.apply(ui);
     let drag_key = egui::Id::unique(("block-drag", &page.id));
+    let behind = selection::behind(ui, page);
+    let selected = selection::current(ui, page);
     let mut ed = Editor {
         page_id: page.id.clone(),
         count: page.blocks.len(),
@@ -50,8 +55,12 @@ pub(super) fn blocks_view(
         remove: None,
         insert: None,
         select_all: false,
+        selected,
+        colours: selected.map(|s| s.colours(&page.blocks)),
+        on_handle: None,
+        ask: None,
     };
-    let mut rows: Vec<egui::Rect> = Vec::with_capacity(ed.count);
+    let mut rows: Vec<Row> = Vec::with_capacity(ed.count);
     let mut number = 0;
     ui.spacing_mut().item_spacing.y = 6.0;
     for i in 0..ed.count {
@@ -61,15 +70,15 @@ pub(super) fn blocks_view(
         } else {
             0
         };
-        if b.kind == BlockKind::PageLink && trashed_pages.contains(&b.extra) {
-            continue;
-        }
-        if b.live().is_some_and(|k| aside.contains(&k)) {
+        let in_trash = b.kind == BlockKind::PageLink && trashed_pages.contains(&b.extra);
+        if in_trash || b.live().is_some_and(|k| aside.contains(&k)) {
             // `rows` goes by the blocks' places: an empty row, where the block would be.
-            rows.push(egui::Rect::from_min_size(
-                ui.cursor().min,
-                egui::vec2(ui.available_width(), 0.0),
-            ));
+            let size = egui::vec2(ui.available_width(), 0.0);
+            rows.push(Row {
+                rect: egui::Rect::from_min_size(ui.cursor().min, size),
+                shown: false,
+                text: None,
+            });
             continue;
         }
         let at = Place::of(&page.blocks, i, number);
@@ -77,15 +86,20 @@ pub(super) fn blocks_view(
     }
     faces::restore(ui, own_styles);
 
-    let delete = block_selection(
-        ui,
-        page,
-        &rows,
+    let frame = selection::Frame {
+        rows: &rows,
         titles,
-        ed.dragging.is_some(),
-        ed.select_all,
-    );
-    if let Some((from, target)) = ed.drop_place(ui, page, &rows) {
+        behind: &behind,
+        moving: ed.dragging.is_some(),
+        on_handle: ed.on_handle,
+        select_all: ed.select_all,
+        ask: ed.ask,
+    };
+    let caret = selection::follow(ui, page, frame);
+    if page.blocks.len() != ed.count || caret.is_some() {
+        // The selection was removed: the blocks are no longer where they were drawn.
+        ed.new_focus = caret;
+    } else if let Some((from, target)) = ed.drop_place(ui, page, &rows) {
         move_group(&mut page.blocks, from, target);
     } else {
         if let Some(r) = ed.remove
@@ -98,11 +112,12 @@ pub(super) fn blocks_view(
             page.blocks.insert(at, b);
         }
     }
-    if let Some(ids) = delete {
-        page.blocks.retain(|b| !ids.contains(&b.id));
-    }
     if page.blocks.is_empty() && page.database.is_none() {
-        page.blocks.push(Block::new(BlockKind::Paragraph, ""));
+        let b = Block::new(BlockKind::Paragraph, "");
+        if ed.count > 0 {
+            ed.new_focus = Some((b.id.clone(), None));
+        }
+        page.blocks.push(b);
     }
     (ed.new_focus, ed.focus_used)
 }
@@ -137,6 +152,13 @@ struct Editor<'a> {
     insert: Option<(usize, Block)>,
     /// ⌘A in a block whose text was already all selected.
     select_all: bool,
+    /// What the mouse selected over several blocks, and its colours.
+    selected: Option<Span>,
+    colours: Option<Colours>,
+    /// The block whose handle is pressed.
+    on_handle: Option<usize>,
+    /// What the menu of a selected block asks of the selection.
+    ask: Option<Ask>,
 }
 
 /// Where a block is among those of its page.
@@ -179,6 +201,8 @@ struct Drawn {
     /// Where a quote's bar goes.
     quote_x: Option<f32>,
     slash: Option<SlashMenu>,
+    /// Its text and where it is.
+    text: Option<(egui::Pos2, std::sync::Arc<egui::Galley>)>,
 }
 
 /// A text block's line as the keys find it: before this frame's typing, and the caret after.
@@ -190,8 +214,8 @@ struct Typing {
 }
 
 impl Editor<'_> {
-    /// One block: its "+" and handle, its content, then what opens under it. Returns its rect.
-    fn row(&mut self, ui: &mut egui::Ui, b: &mut Block, at: &Place) -> egui::Rect {
+    /// One block: its "+" and handle, its content, then what opens under it. Returns where it is.
+    fn row(&mut self, ui: &mut egui::Ui, b: &mut Block, at: &Place) -> Row {
         let row_key = edit_id(b).with("row");
         let last_rect: Option<egui::Rect> = ui.data(|d| d.get_temp(row_key));
         let hovered = matches!((last_rect, self.pointer), (Some(r), Some(p)) if r.expand2(egui::vec2(0.0, 1.0)).contains(p));
@@ -220,6 +244,11 @@ impl Editor<'_> {
                 egui::Stroke::new(3.0, self.t.text),
             );
         }
+        if !has_text(b.kind) && self.selected.is_some_and(|s| s.contains(at.i)) {
+            let mut content = rect;
+            content.min.x += self.gutter + b.indent as f32 * 26.0;
+            selection::paint_block(ui, content);
+        }
         if is_dragged {
             // The block being moved is dimmed in place.
             ui.painter()
@@ -239,7 +268,11 @@ impl Editor<'_> {
         if let Some(menu) = &row.inner.slash {
             self.slash_popup(ui, b, at.i, menu);
         }
-        rect
+        Row {
+            rect,
+            shown: true,
+            text: row.inner.text,
+        }
     }
 
     /// What a click on the "+" or the handle does, and the start and end of a move.
@@ -264,7 +297,14 @@ impl Editor<'_> {
         if handle.drag_stopped() {
             self.drag_stopped = true;
         }
-        let picked = picked_text(ui, b, handle);
+        if handle.is_pointer_button_down_on() {
+            self.on_handle = Some(i);
+        }
+        let selected = self.colours.filter(|_| self.selected.is_some_and(|s| s.contains(i)));
+        let picked = match selected {
+            Some(colours) => Picked::Across(colours),
+            None => picked_text(ui, b, handle).map_or(Picked::Block, Picked::Chars),
+        };
         menu::show(handle, |m| match block_rows(m, b, picked) {
             Some(BlockAsk::Comment) => comments_ui::start(ui.ctx(), &self.page_id, &b.id),
             Some(BlockAsk::Duplicate) => {
@@ -273,6 +313,7 @@ impl Editor<'_> {
                 self.insert = Some((i + 1, c));
             }
             Some(BlockAsk::Remove) => self.remove = Some(i),
+            Some(BlockAsk::Selection(ask)) => self.ask = Some(ask),
             None => {}
         });
     }
@@ -335,8 +376,8 @@ impl Editor<'_> {
             BlockKind::Quote => quote_x = Some(marker(ui, 14.0, line).left() + 1.5),
             _ => {}
         }
-        let slash = self.text(ui, b, at, line);
-        Drawn { quote_x, slash }
+        let (slash, text) = self.text(ui, b, at, line);
+        Drawn { quote_x, slash, text: Some(text) }
     }
 
     fn page_link(&mut self, ui: &mut egui::Ui, b: &Block) {
@@ -366,14 +407,15 @@ impl Editor<'_> {
         }
     }
 
-    /// The text of a block and what is typed in it. Returns the "/" menu when it is open.
+    /// The text of a block and what is typed in it. Returns the "/" menu when it is open, and
+    /// the text as drawn.
     fn text(
         &mut self,
         ui: &mut egui::Ui,
         b: &mut Block,
         at: &Place,
         line: f32,
-    ) -> Option<SlashMenu> {
+    ) -> (Option<SlashMenu>, (egui::Pos2, std::sync::Arc<egui::Galley>)) {
         let edit_id = edit_id(b);
         let (was_empty, was_code) = (b.text.is_empty(), b.kind == BlockKind::Code);
         let focused = ui.memory(|m| m.has_focus(edit_id));
@@ -389,7 +431,13 @@ impl Editor<'_> {
         // Only a text with coloured passages needs what it was, for them to follow it.
         let before = (!b.passages.is_empty() || ui.data(|d| d.get_temp::<Seen>(seen_key(edit_id)).is_some()))
             .then(|| b.text.clone());
-        let out = text_field(ui, b, edit_id, focused, self.dark, self.faces, &self.t);
+        let len = b.text.chars().count();
+        let chars = self.selected.and_then(|s| s.chars(at.i, len));
+        let out = text_field(ui, b, edit_id, focused, chars.as_ref(), self.dark, self.faces, &self.t);
+        let on = self.selected.is_some_and(|s| s.goes_on(at.i));
+        if chars.is_some() && (on || len == 0) {
+            selection::paint_line_end(ui, &out, line);
+        }
         if let Some(before) = before.filter(|t| *t != b.text) {
             let caret = out.cursor_range.map(|r| r.primary.index.0);
             follow_typing(ui, b, before, caret, edit_id);
@@ -430,7 +478,7 @@ impl Editor<'_> {
             };
             self.keys(ui, b, at, slash.as_ref(), &typing);
         }
-        slash
+        (slash, (out.galley_pos, out.galley))
     }
 
     /// A team space: tells the others where this person writes, and shows where they write.
@@ -592,7 +640,7 @@ impl Editor<'_> {
         &self,
         ui: &mut egui::Ui,
         page: &Page,
-        rows: &[egui::Rect],
+        rows: &[Row],
     ) -> Option<(usize, usize)> {
         let drag_id = self.dragging.as_ref()?;
         let let_go = |ui: &egui::Ui| ui.data_mut(|d| d.remove::<String>(self.drag_key));
@@ -603,7 +651,7 @@ impl Editor<'_> {
             let_go(ui);
             return None;
         };
-        let target = rows.iter().filter(|r| r.center().y < p.y).count();
+        let target = rows.iter().filter(|r| r.rect.center().y < p.y).count();
         let useful = target < from || target > from + group_len(&page.blocks, from);
         if useful {
             drop_line(ui, rows, target);
@@ -690,6 +738,19 @@ enum BlockAsk {
     Comment,
     Duplicate,
     Remove,
+    /// Of the selection the block is in.
+    Selection(Ask),
+}
+
+/// What the menu of a block colours.
+#[derive(Clone)]
+enum Picked {
+    /// Its whole text.
+    Block,
+    /// These characters of it.
+    Chars(Range<usize>),
+    /// The selection it is in, over several blocks.
+    Across(Colours),
 }
 
 /// Whether the text of a block of this kind can be highlighted.
@@ -764,9 +825,10 @@ fn follow_typing(
 }
 
 /// The rows of a block's menu. A live block shows Orchestra's content: it
-/// doesn't turn into a text line, and a copy would show it twice. `picked`: the characters
-/// selected in its text, the only ones « Surligner » then colours.
-fn block_rows(m: &mut Menu, b: &mut Block, picked: Option<Range<usize>>) -> Option<BlockAsk> {
+/// doesn't turn into a text line, and a copy would show it twice. `picked`: what is
+/// selected, the only thing « Surligner » then colours; a selection over several blocks is
+/// also what « Supprimer » removes.
+fn block_rows(m: &mut Menu, b: &mut Block, picked: Picked) -> Option<BlockAsk> {
     let mut ask = None;
     let live = b.kind == BlockKind::Live;
     if !live {
@@ -782,14 +844,18 @@ fn block_rows(m: &mut Menu, b: &mut Block, picked: Option<Range<usize>>) -> Opti
     if m.item(Item::new(crate::tr!("Commenter", "Comment")).icon(Icon::Compose)) {
         ask = Some(BlockAsk::Comment);
     }
-    if has_text(b.kind) {
+    let across = matches!(picked, Picked::Across(_));
+    if has_text(b.kind) || across {
         let none = crate::tr!("Aucune couleur", "No color");
-        let label = if picked.is_some() {
-            crate::tr!("Surligner la sélection", "Highlight the selection")
-        } else {
-            crate::tr!("Surligner", "Highlight")
+        let label = match picked {
+            Picked::Block => crate::tr!("Surligner", "Highlight"),
+            _ => crate::tr!("Surligner la sélection", "Highlight the selection"),
         };
-        let now = b.colour_of(picked.as_ref());
+        let (now, any) = match &picked {
+            Picked::Block => (b.colour_of(None), b.is_coloured(None)),
+            Picked::Chars(r) => (b.colour_of(Some(r)), b.is_coloured(Some(r))),
+            Picked::Across(c) => (c.same, c.any),
+        };
         let mut chosen = None;
         let row = Item::new(label).icon(Icon::Callout);
         m.sub(row.value(now.map_or("", HighlightColor::label)), |m| {
@@ -800,12 +866,16 @@ fn block_rows(m: &mut Menu, b: &mut Block, picked: Option<Range<usize>>) -> Opti
                 }
             }
             m.separator();
-            if m.choice(Item::new(none), !b.is_coloured(picked.as_ref())) {
+            if m.choice(Item::new(none), !any) {
                 chosen = Some(None);
             }
         });
         if let Some(color) = chosen {
-            b.colour(picked, color);
+            match picked {
+                Picked::Block => b.colour(None, color),
+                Picked::Chars(r) => b.colour(Some(r), color),
+                Picked::Across(_) => ask = Some(BlockAsk::Selection(Ask::Colour(color))),
+            }
             // What ⌘Z knew of the colours is out of date.
             m.ctx().data_mut(|d| d.remove::<Seen>(seen_key(edit_id(b))));
         }
@@ -814,9 +884,14 @@ fn block_rows(m: &mut Menu, b: &mut Block, picked: Option<Range<usize>>) -> Opti
         ask = Some(BlockAsk::Duplicate);
     }
     m.separator();
-    let remove = Item::new(crate::tr!("Supprimer", "Delete")).icon(Icon::Trash);
-    if m.item(remove.danger()) {
-        ask = Some(BlockAsk::Remove);
+    let (label, removed) = if across {
+        let label = crate::tr!("Supprimer la sélection", "Delete the selection");
+        (label, BlockAsk::Selection(Ask::Remove))
+    } else {
+        (crate::tr!("Supprimer", "Delete"), BlockAsk::Remove)
+    };
+    if m.item(Item::new(label).icon(Icon::Trash).danger()) {
+        ask = Some(removed);
     }
     ask
 }
@@ -1064,12 +1139,15 @@ fn colour_text(job: &mut egui::text::LayoutJob, passages: &[Passage], dark: bool
     job.sections = out;
 }
 
-/// The text of a block, in its frame for a callout or code.
+/// The text of a block, in its frame for a callout or code. `selected`: its characters in a
+/// selection over several blocks.
+#[allow(clippy::too_many_arguments)]
 fn text_field(
     ui: &mut egui::Ui,
     b: &mut Block,
     edit_id: egui::Id,
     focused: bool,
+    selected: Option<&Range<usize>>,
     dark: bool,
     faces: Faces,
     t: &Tone,
@@ -1091,7 +1169,11 @@ fn text_field(
             colour_text(&mut job, &highlight::shown(&moved, whole, len), dark);
         }
         job.wrap.max_width = wrap;
-        ui.fonts_mut(|f| f.layout_job(job))
+        let mut galley = ui.fonts_mut(|f| f.layout_job(job));
+        if let Some(chars) = selected {
+            selection::paint(ui, &mut galley, chars);
+        }
+        galley
     };
     let mut te = egui::TextEdit::multiline(&mut b.text)
         .id(edit_id)
@@ -1177,7 +1259,8 @@ fn move_group(blocks: &mut Vec<Block>, from: usize, target: usize) {
 }
 
 /// The blue line where the block being moved would land.
-fn drop_line(ui: &egui::Ui, rows: &[egui::Rect], target: usize) {
+fn drop_line(ui: &egui::Ui, rows: &[Row], target: usize) {
+    let rows: Vec<egui::Rect> = rows.iter().map(|r| r.rect).collect();
     let y = if target == 0 {
         rows[0].top() - 1.0
     } else if target >= rows.len() {
@@ -1212,7 +1295,7 @@ mod tests {
     use egui_kittest::kittest::Queryable;
 
     fn rows(m: &mut Menu, (b, asked): &mut (Block, Option<BlockAsk>)) {
-        if let Some(ask) = block_rows(m, b, None) {
+        if let Some(ask) = block_rows(m, b, Picked::Block) {
             *asked = Some(ask);
         }
     }
