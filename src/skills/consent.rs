@@ -256,8 +256,8 @@ fn ask_in(
     Ok((!new.is_empty()).then(|| Consent { task: step.title.clone(), team, skills: new }))
 }
 
-/// The skills waiting for a consent that the task `step` would have, chosen by the same rules as
-/// those it gets (`assign`).
+/// The skills waiting for a consent that the task `step` would have: those the person chose for
+/// it, else chosen by the same rules as those it gets (`assign`).
 fn wanted(
     store: &Path,
     step: &Step,
@@ -269,6 +269,10 @@ fn wanted(
     let mut waiting = shelf::waiting(store, open);
     if waiting.is_empty() {
         return Vec::new();
+    }
+    if let Some(k) = step.skills.as_ref().filter(|k| k.by_person()) {
+        waiting.retain(|(f, _)| k.list.iter().any(|c| c.name.eq_ignore_ascii_case(&f.name)));
+        return waiting.into_iter().map(|(f, _)| f).collect();
     }
     let ready = autonomous::ready(store, open).into_iter().map(|r| (r.name, r.description));
     let all = ready.chain(waiting.iter().map(|(f, says)| (f.name.clone(), says.clone())));
@@ -444,8 +448,19 @@ mod tests {
         }
 
         fn ask_for(&self, project: &str, title: &str) -> Vec<String> {
+            self.ask_with(project, title, None)
+        }
+
+        /// For a task that has these skills.
+        fn ask_with(
+            &self,
+            project: &str,
+            title: &str,
+            skills: Option<assign::TaskSkills>,
+        ) -> Vec<String> {
             let mut pr = Project::default();
-            pr.add_step(title, "moi");
+            let id = pr.add_step(title, "moi");
+            pr.set_step_skills(&id, skills);
             let (open, file) = (self.open_for(project, true), self.file());
             let teams: [Team; 0] = [];
             let signals = Signals::default;
@@ -495,6 +510,19 @@ mod tests {
         assert!(tmp.ask().is_empty(), "asked once, answered or not");
         assert!(tmp.usable(&tmp.open()).is_empty());
         assert_eq!(tmp.ask_for("q", "Export : écrire les tests").len(), 2);
+    }
+
+    /// Those the person chose for the task, and no other the rules would have.
+    #[test]
+    fn the_skills_the_person_chose_are_those_asked_about() {
+        let tmp = Tmp::new();
+        tmp.skill("vitest", "someone/skills", "Read.");
+        tmp.skill("pdf", "someone/skills", "Read.");
+        let title = "Export : écrire les tests";
+        let none = assign::TaskSkills::default().without("vitest");
+        assert!(tmp.ask_with("p", title, Some(none.clone())).is_empty());
+        assert_eq!(tmp.ask_with("p", title, Some(none.with("pdf"))), ["pdf"]);
+        assert_eq!(tmp.ask(), ["vitest"]);
     }
 
     #[test]

@@ -167,6 +167,8 @@ enum Change {
     Priority(Vec<String>, StepPriority),
     Due(String, String),
     Team(String, Option<String>),
+    /// Its skills, chosen by the person; None: the AI chooses them.
+    Skills(String, Option<crate::skills::assign::TaskSkills>),
     /// The Security team's veto, with why (`teams::send_back`).
     SendBack(String, String),
     Reorder(Vec<String>),
@@ -263,6 +265,9 @@ fn apply(pr: &mut Project, change: Change, me: &str, teams: &[crate::model::Team
                 && !pr.role_of(me).may_merge() => {}
         Change::Team(id, team) => {
             pr.set_step_team(&id, team.as_deref());
+        }
+        Change::Skills(id, skills) => {
+            pr.set_step_skills(&id, skills);
         }
         Change::SendBack(_, _) if !pr.role_of(me).may_veto() => {}
         Change::SendBack(id, why) => {
@@ -1726,7 +1731,13 @@ fn task_panel(
     }
     ui.add_space(10.0);
     let theirs = s.ai_reserved_from(c.me);
-    task_skills::card(ui, (c.page_id, s), c.teams, c.skills, theirs, t, actions);
+    match task_skills::card(ui, s, c.teams, c.skills, theirs, ro, t) {
+        Some(task_skills::Clicked::See { name, ask }) => {
+            actions.push(Action::ShowSkill { project: c.page_id.into(), name, ask });
+        }
+        Some(task_skills::Clicked::Keep(k)) => changes.push(Change::Skills(id.to_string(), k)),
+        None => {}
+    }
     // Where it comes from.
     let held = s.held_by_other_computer(&crate::store::computer_id(), crate::model::now_ms());
     let by = if s.source.is_empty() {

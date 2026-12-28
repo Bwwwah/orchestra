@@ -9,6 +9,9 @@
 //! In a project on « Manuel », only the skills given to the task's team can be chosen. A choice
 //! gives no right: the session still reads a skill only if `autonomous` lets it.
 //!
+//! The person can change the skills of a task in its details (`By::Person`): nothing chooses
+//! again after them, whatever team the task goes to, until they leave it to the AI.
+//!
 //! The descriptions come from strangers' files. The rules only file a skill by them
 //! (`category`): repeating the words of a task there doesn't get a skill chosen.
 
@@ -49,6 +52,8 @@ pub enum By {
     /// The rules of `choose`: chosen again each time a session takes the task.
     #[default]
     Rules,
+    /// The person, in the task's details: never chosen again without them.
+    Person,
 }
 
 /// The skills chosen for a task (`Step::skills`).
@@ -64,6 +69,32 @@ pub struct TaskSkills {
     pub team: Option<String>,
 }
 
+impl TaskSkills {
+    /// Whether they still hold for the task once it is `team`'s: chosen for it, or by the person.
+    pub fn holds_for(&self, team: Option<&str>) -> bool {
+        self.by_person() || self.team.as_deref() == team
+    }
+
+    pub fn by_person(&self) -> bool {
+        self.by == By::Person
+    }
+
+    /// The person takes the skill `name` off.
+    pub fn without(&self, name: &str) -> TaskSkills {
+        let left = self.list.iter().filter(|c| !c.name.eq_ignore_ascii_case(name));
+        TaskSkills { list: left.cloned().collect(), by: By::Person, team: None }
+    }
+
+    /// The person adds the skill `name`; nothing more once there are `MAX`.
+    pub fn with(&self, name: &str) -> TaskSkills {
+        let mut k = self.without(name);
+        if k.list.len() < MAX {
+            k.list.push(Chosen { name: name.into(), why: String::new() });
+        }
+        k
+    }
+}
+
 /// A skill that can be chosen.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Offered {
@@ -77,6 +108,8 @@ pub struct Offered {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Offer {
     skills: Vec<Offered>,
+    /// On « Manuel », those usable but given to no team: only the person chooses them.
+    others: Vec<String>,
     /// The project is on « Manuel »: a skill is only for the teams it is given to.
     manual: bool,
 }
@@ -98,6 +131,7 @@ impl Offer {
     ) -> Offer {
         let manual = picker == Picker::Manual;
         let mut skills: Vec<Offered> = Vec::new();
+        let mut others = Vec::new();
         for (name, description) in ready {
             if skills.iter().any(|s| s.name.eq_ignore_ascii_case(&name)) {
                 continue;
@@ -106,10 +140,12 @@ impl Offer {
             let teams: Vec<String> = teams.iter().filter(has).map(|t| t.id.clone()).collect();
             if !manual || !teams.is_empty() {
                 skills.push(Offered { name, description, teams });
+            } else {
+                others.push(name);
             }
         }
         skills.sort_by_key(|s| s.teams.is_empty());
-        Offer { skills, manual }
+        Offer { skills, others, manual }
     }
 
     /// Only what the AI is told of: an answer is read against the same list.
@@ -152,9 +188,19 @@ impl Offer {
         (!self.manual || given(found, team)).then_some(found)
     }
 
-    /// Those of `k` that a task of `team` can still have.
+    /// Whether the skill `name` is usable in the project, whatever the team.
+    fn has(&self, name: &str) -> bool {
+        let mut all = self.skills.iter().map(|s| &s.name).chain(&self.others);
+        all.any(|n| n.eq_ignore_ascii_case(name.trim()))
+    }
+
+    /// Those of `k` that a task of `team` can still have. The person's choice isn't held to
+    /// the skills of the team.
     pub fn usable(&self, k: &TaskSkills, team: Option<&str>) -> Vec<Chosen> {
-        let still = |c: &&Chosen| self.allowed(&c.name, team).is_some();
+        let still = |c: &&Chosen| match k.by {
+            By::Person => self.has(&c.name),
+            By::Ai | By::Rules => self.allowed(&c.name, team).is_some(),
+        };
         k.list.iter().filter(still).cloned().collect()
     }
 
@@ -257,16 +303,16 @@ pub fn current(
     signals: impl FnOnce() -> Signals,
 ) -> Vec<Chosen> {
     let team = crate::team_ai::team_of(step, teams).map(|t| t.id.as_str());
-    match step.skills.as_ref().filter(|k| k.team.as_deref() == team) {
+    match step.skills.as_ref().filter(|k| k.holds_for(team)) {
         Some(k) => offer.usable(k, team),
         None => choose(step, teams, offer, signals).map_or_else(Vec::new, |k| k.list),
     }
 }
 
 /// Said to the AI that takes a step: its skills `list`, chosen among those of `offer`, each with
-/// why. Empty when the project has none, and for an AI that can't read them.
+/// why. Empty when there is nothing to choose from, and for an AI that can't read them.
 pub fn note(agent: Agent, offer: &Offer, list: &[Chosen]) -> String {
-    if offer.is_empty() || !agent.reads_skills() {
+    if (offer.is_empty() && list.is_empty()) || !agent.reads_skills() {
         return String::new();
     }
     if list.is_empty() {
@@ -294,8 +340,8 @@ pub fn lines(list: &[Chosen]) -> String {
 }
 
 /// The skills to keep with the step `step` as a session takes it, among those of `offer`. None:
-/// what it has stays, the AI's choice for its team, or there is nothing to choose from.
-/// `signals` is only read when the rules choose.
+/// what it has stays (the person's choice, or the AI's for its team), or there is nothing to
+/// choose from. `signals` is only read when the rules choose.
 pub fn choose(
     step: &Step,
     teams: &[Team],
@@ -307,9 +353,13 @@ pub fn choose(
     }
     let team = crate::team_ai::team_of(step, teams);
     let id = team.map(|t| t.id.as_str());
-    let holds = |k: &TaskSkills| {
-        let usable = k.list.iter().any(|c| offer.allowed(&c.name, id).is_some());
-        k.by == By::Ai && k.team.as_deref() == id && (k.list.is_empty() || usable)
+    let holds = |k: &TaskSkills| match k.by {
+        By::Person => true,
+        By::Ai => {
+            let usable = k.list.iter().any(|c| offer.allowed(&c.name, id).is_some());
+            k.holds_for(id) && (k.list.is_empty() || usable)
+        }
+        By::Rules => false,
     };
     if step.skills.as_ref().is_some_and(holds) {
         return None;
@@ -610,6 +660,80 @@ mod tests {
         assert_eq!(names(&now(&pr, &o).unwrap()), ["security-audit"]);
         // Nothing to choose from: nothing is written.
         assert_eq!(now(&pr, &Offer::default()), None);
+    }
+
+    /// What the person chose stays through a new sort, another team and a project on « Manuel »,
+    /// even with nothing left of it; only what is usable is given.
+    #[test]
+    fn the_persons_choice_is_never_replaced() {
+        let teams = teams(&[("tests", &["tdd"])]);
+        let all = ["tdd", "security-audit", "pdf"];
+        let mut pr = Project::default();
+        let id = pr.add_step("Export : essayer un document vide", "moi");
+        let mine = TaskSkills::default().with("pdf");
+        pr.set_step_skills(&id, Some(mine.clone()));
+        let unread = || -> Signals { panic!("read") };
+        for team in [Some("tests"), Some("security"), None] {
+            pr.set_step_team(&id, team);
+            for picker in [Picker::Auto, Picker::Manual] {
+                let o = offer(&all, picker, &teams);
+                assert_eq!(choose(&pr.steps[0], &teams, &o, unread), None);
+                assert_eq!(current(&pr.steps[0], &teams, &o, unread), mine.list);
+            }
+            // Switched off since: not given, and nothing in its place.
+            let o = offer(&["tdd"], Picker::Auto, &teams);
+            assert_eq!(choose(&pr.steps[0], &teams, &o, unread), None);
+            assert_eq!(current(&pr.steps[0], &teams, &o, unread), []);
+        }
+        // On « Manuel » where no team has a skill, the AI is still told of it.
+        let o = offer(&["pdf"], Picker::Manual, &[]);
+        assert!(o.is_empty() && note(Agent::ClaudeCode, &o, &mine.list).contains("- pdf"));
+        assert_eq!(note(Agent::ClaudeCode, &o, &[]), "");
+        // « None » is a choice too; left to the AI, the rules choose again.
+        let o = offer(&all, Picker::Auto, &teams);
+        pr.set_step_team(&id, Some("tests"));
+        pr.set_step_skills(&id, Some(mine.without("PDF")));
+        assert_eq!(choose(&pr.steps[0], &teams, &o, unread), None);
+        assert_eq!(current(&pr.steps[0], &teams, &o, unread), []);
+        pr.set_step_skills(&id, None);
+        assert_eq!(names(&choose(&pr.steps[0], &teams, &o, rust).unwrap()), ["tdd"]);
+    }
+
+    #[test]
+    fn the_person_changes_the_skills_of_a_task() {
+        let ai = TaskSkills { list: said(&["tdd", "pdf"]), by: By::Ai, team: Some("dev".into()) };
+        let less = ai.without("TDD");
+        assert_eq!((names(&less), less.by, &less.team), (vec!["pdf"], By::Person, &None));
+        // Its reason stays; one added twice is there once; three at most.
+        assert_eq!(less.list[0].why, "pour pdf");
+        let more = less.with("a").with("a").with("b").with("c");
+        assert_eq!(names(&more), ["pdf", "a", "b"]);
+        let json = serde_json::to_string(&more).unwrap();
+        assert!(json.contains(r#""by":"person""#), "{json}");
+        assert_eq!(serde_json::from_str::<TaskSkills>(&json).unwrap(), more);
+    }
+
+    /// A session takes the step, and writes its own choice, just before the window saves what
+    /// the person chose or left to the AI.
+    #[test]
+    fn a_session_does_not_undo_what_the_person_just_changed() {
+        let mut ours = Project::default();
+        let id = ours.add_step("A", "moi");
+        let ai = TaskSkills { list: said(&["tdd"]), by: By::Ai, team: None };
+        let mine = TaskSkills::default().with("pdf");
+        let merged = |ours: Option<&TaskSkills>, disk: &TaskSkills, mut pr: Project| {
+            let mut there = pr.clone();
+            there.steps[0].updated += 10;
+            there.set_step_skills(&id, Some(disk.clone()));
+            pr.set_step_skills(&id, ours.cloned());
+            let window = pr.clone();
+            pr.merge_disk(Some(&window), &there);
+            pr.steps.remove(0).skills
+        };
+        assert_eq!(merged(Some(&mine), &ai, ours.clone()), Some(mine.clone()));
+        assert_eq!(merged(None, &mine, ours.clone()), None);
+        // Neither is the person's: the latest, as for the rest of the step.
+        assert_eq!(merged(None, &ai, ours), Some(ai));
     }
 
     /// Kept with the task on this computer, absent from older files and from what is shared.

@@ -1383,7 +1383,13 @@ impl Project {
             match self.steps.iter_mut().find(|s| s.id == ds.id) {
                 Some(s) => {
                     if takes_theirs(s, ds) {
-                        *s = ds.clone();
+                        let ours = std::mem::replace(s, ds.clone()).skills;
+                        // Only the person, in the window, chooses skills by hand or leaves them
+                        // to the AI again: a session taking the step meanwhile doesn't undo it.
+                        let by_hand = |k: &crate::skills::assign::TaskSkills| k.by_person();
+                        if ours.as_ref().is_some_and(by_hand) || s.skills.as_ref().is_some_and(by_hand) {
+                            s.skills = ours;
+                        }
                     }
                 }
                 None => self.steps.push(ds.clone()),

@@ -102,6 +102,16 @@ impl Shelf {
         k.list.iter().map(|c| (c.clone(), stand(c))).collect()
     }
 
+    /// The skills of the project that the person can add to a task having `k`: those its
+    /// sessions can read, and those that only wait for their consent.
+    pub fn to_add(&self, k: Option<&TaskSkills>) -> Vec<&OnShelf> {
+        let has = |s: &OnShelf| {
+            k.is_some_and(|k| k.list.iter().any(|c| c.name.eq_ignore_ascii_case(&s.name)))
+        };
+        let can = |s: &&OnShelf| matches!(s.stand, Stand::Usable | Stand::Waiting(_));
+        self.skills.iter().filter(can).filter(|s| !has(s)).collect()
+    }
+
     /// Where the skill `name` stands.
     pub fn stand(&self, name: &str) -> Stand {
         let name = name.trim();
@@ -294,6 +304,35 @@ mod tests {
         assert_eq!(stands(Picker::Auto, None), [Stand::Usable, Stand::Usable]);
         assert_eq!(stands(Picker::Manual, Some("dev")), [Stand::Usable, Stand::NotGiven]);
         assert_eq!(stands(Picker::Manual, Some("tests")), [Stand::NotGiven, Stand::NotGiven]);
+        // Chosen by the person: given whatever the team has.
+        let shelf = Shelf::of(vec![skill("tdd"), skill("pdf")], Picker::Manual, &teams);
+        let mine = TaskSkills::default().with("pdf");
+        assert_eq!(shelf.chosen(&mine, Some("tests"))[0].1, Stand::Usable);
+    }
+
+    /// Never one that is unsafe, off or refused, nor one the task has already.
+    #[test]
+    fn only_the_skills_of_the_project_can_be_added() {
+        let skill = |(name, stand): (&str, Stand)| OnShelf {
+            name: name.into(),
+            description: String::new(),
+            stand,
+        };
+        let all = [
+            ("tdd", Stand::Usable),
+            ("pdf", Stand::Usable),
+            ("ask", Stand::Waiting(Ask::Author)),
+            ("bad", Stand::Danger(Rule::RemoteScript)),
+            ("changed", Stand::Unchecked),
+            ("no", Stand::Refused),
+            ("off", Stand::Off),
+        ];
+        let shelf = Shelf::of(all.map(skill).to_vec(), Picker::Auto, &[]);
+        let names = |k: Option<&TaskSkills>| {
+            shelf.to_add(k).into_iter().map(|s| s.name.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(names(None), ["ask", "pdf", "tdd"]);
+        assert_eq!(names(Some(&TaskSkills::default().with("PDF"))), ["ask", "tdd"]);
     }
 
     /// Files changed since the scan are unsafe; once read again, a yes given before no longer

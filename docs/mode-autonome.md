@@ -146,6 +146,11 @@ refuse les autres. La liste change quand la session passe à une autre étape, e
 ou éteint entre-temps est refusé aussitôt. Une session lancée sur tout le projet a tous les
 skills utilisables du projet tant qu'elle n'a pris aucune étape.
 
+Dans le détail d'une tâche, la carte « Skills » permet d'en retirer ou d'en ajouter, parmi ceux du
+projet. Le choix de la personne n'est alors plus jamais refait, même si la tâche change d'équipe ou
+si le projet est en Manuel, jusqu'à « Laisser l'IA choisir ». Il ne donne aucun droit : un skill
+qui attend un accord reste refusé tant que la personne ne l'a pas donné.
+
 Les skills vraiment chargés sont comptés, une fois par session et par étape : l'écran Skills
 les ajoute à ses « fois ce mois-ci », et « Session en direct » dit lesquels sont chargés. Une IA
 ouverte à la main (Antigravity…) ne reçoit pas `use_skill` : le détail de l'étape le dit.
