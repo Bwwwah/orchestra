@@ -126,6 +126,7 @@ static GRANTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// started by hand (on the person's subscription) has none.
 pub fn grant_session(space: &str) -> String {
     let _g = GRANTS.lock().unwrap_or_else(|e| e.into_inner());
+    let _lock = crate::store::lock_file(&grants_path());
     let token = crate::identity::random_hex(16);
     let now = crate::model::now_ms();
     let mut all: std::collections::BTreeMap<String, SessionGrant> =
@@ -548,6 +549,22 @@ pub fn load() -> Spaces {
     s
 }
 
+/// Changes the list as it is on the disk now: several windows (windows.rs) and the team
+/// servers' answers change it. Gives what `change` gives.
+pub fn edit<R>(change: impl FnOnce(&mut Spaces) -> R) -> std::io::Result<R> {
+    let _lock = crate::store::lock_file(&list_path());
+    // Read again: two writes may be too close for the file's time to tell.
+    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    let before = load();
+    let mut list = before.clone();
+    let out = change(&mut list);
+    if list != before {
+        save(&list)?;
+    }
+    Ok(out)
+}
+
+/// Writes the whole list; to change it, `edit`.
 pub fn save(spaces: &Spaces) -> std::io::Result<()> {
     std::fs::create_dir_all(crate::store::data_dir())?;
     let tidy = spaces.clone().tidy();
@@ -567,6 +584,33 @@ pub fn dir_of(id: &str) -> PathBuf {
         return root;
     }
     root.join("espaces").join(crate::store::safe_name(id))
+}
+
+/// The autonomous sessions of every space but the one shown, those taken off the list too
+/// (their files stay). None when one can't be read: nobody knows then what it needs.
+pub fn other_runs() -> Option<Vec<crate::model::RunRecord>> {
+    other_runs_in(&crate::store::data_dir(), &crate::store::workspace_path())
+}
+
+fn other_runs_in(
+    data: &std::path::Path,
+    shown: &std::path::Path,
+) -> Option<Vec<crate::model::RunRecord>> {
+    let mut files = vec![data.join("workspace.json")];
+    match std::fs::read_dir(data.join("espaces")) {
+        Ok(dirs) => {
+            for d in dirs {
+                files.push(d.ok()?.path().join("workspace.json"));
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return None,
+    }
+    let mut runs = vec![];
+    for f in files.iter().filter(|f| *f != shown && f.exists()) {
+        runs.extend(crate::store::runs_in(f).ok()?);
+    }
+    Some(runs)
 }
 
 /// Delete the folder of space `id` from this computer, for good: its pages, projects and
@@ -618,6 +662,57 @@ mod tests {
         assert!(s.spaces[0].allows_own_ai("claude"));
         assert_eq!(s.active, LOCAL);
         assert_eq!(s.spaces[1].name, "Boîte");
+    }
+
+    /// Two windows changing the list at once: neither drops what the other added.
+    #[test]
+    fn changes_made_at_once_to_the_list_are_all_kept() {
+        crate::store::test_data_dir();
+        let ids: Vec<String> = std::thread::scope(|s| {
+            let windows: Vec<_> = (0..4)
+                .map(|w| {
+                    s.spawn(move || {
+                        let add = |n| edit(|l| l.add(&format!("F{w}-{n}"), SpaceKind::Local));
+                        (0..10).map(|n| add(n).unwrap()).collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            windows.into_iter().flat_map(|w| w.join().unwrap()).collect()
+        });
+        let list = load();
+        assert!(ids.iter().all(|id| list.get(id).is_some()));
+        edit(|l| ids.iter().for_each(|id| drop(l.remove(id)))).unwrap();
+    }
+
+    /// The sessions of the other spaces, one off the list too; unknown if one can't be read.
+    #[test]
+    fn the_sessions_of_the_other_spaces_are_found() {
+        let data = std::env::temp_dir().join(format!("orchestra-runs-{}", crate::model::new_id()));
+        let write = |file: &str, run: &str| {
+            let mut ws = crate::model::Workspace::default();
+            ws.runs.push(crate::model::RunRecord {
+                id: run.into(),
+                ..Default::default()
+            });
+            let path = data.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, serde_json::to_string(&ws).unwrap()).unwrap();
+            path
+        };
+        let shown = write("workspace.json", "here");
+        let a = write("espaces/a/workspace.json", "ra");
+        write("espaces/b/workspace.json", "rb");
+        std::fs::create_dir_all(data.join("espaces/never-opened")).unwrap();
+        let ids = |shown| {
+            let mut ids: Vec<String> = other_runs_in(&data, shown)?.into_iter().map(|r| r.id).collect();
+            ids.sort();
+            Some(ids)
+        };
+        assert_eq!(ids(&shown).unwrap(), ["ra", "rb"]);
+        assert_eq!(ids(&a).unwrap(), ["here", "rb"]);
+        std::fs::write(&a, "{").unwrap();
+        assert_eq!(ids(&shown), None);
+        std::fs::remove_dir_all(&data).unwrap();
     }
 
     #[test]

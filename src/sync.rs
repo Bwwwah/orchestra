@@ -1091,7 +1091,8 @@ const CODEX_FILE_FEATURES: [&str; 5] = ["shell_tool", "unified_exec", "view_imag
 /// with low (light) or high (strong) reasoning effort on Codex; without one the agent keeps
 /// its default. A conversation is carried on with `claude -p <reply> --resume <id>` or
 /// `codex exec resume <id> <reply>`. None for a conversation id unsafe on a command line.
-/// A request that may open no file (`Request::no_files`) leaves the agent without any tool.
+/// A request that may open no file (`Request::no_files`) leaves the agent without any tool,
+/// but what it needs to look at the images.
 pub(crate) fn cli_args(tool: Tool, request: &Request, model: Option<&str>) -> Option<Vec<String>> {
     let Request {
         prompt,
@@ -1128,16 +1129,17 @@ pub(crate) fn cli_args(tool: Tool, request: &Request, model: Option<&str>) -> Op
                 "--allowedTools".into(),
                 tools.into(),
             ]);
+            // It has no other way to see the images: `Read` alone is left then, which, not being
+            // in `tools`, only opens the folder it runs in and theirs (`--add-dir` below).
+            let look = no_files && !images.is_empty();
             // No skill is loaded: its `allowed-tools` would widen `tools` (`auto::SKILL_TOOL`).
-            a.push("--disallowedTools".into());
-            a.push(if denied_tools.is_empty() {
-                crate::auto::SKILL_TOOL.to_string()
-            } else {
-                format!("{denied_tools},{}", crate::auto::SKILL_TOOL)
-            });
-            // No built-in tool, nor any MCP server of the person's.
+            let denied = denied_tools.split(',').filter(|t| !t.is_empty() && !(look && *t == "Read"));
+            let denied: Vec<&str> = denied.chain([crate::auto::SKILL_TOOL]).collect();
+            a.extend(["--disallowedTools".into(), denied.join(",")]);
+            // No other built-in tool, nor any MCP server of the person's.
             if no_files {
-                a.extend(["--tools".into(), String::new(), "--strict-mcp-config".into()]);
+                let left = if look { "Read" } else { "" };
+                a.extend(["--tools".into(), left.into(), "--strict-mcp-config".into()]);
             }
             if let Some(m) = model {
                 a.push("--model".into());
@@ -2207,6 +2209,21 @@ mod tests {
         assert!(has(&a, &["--disabled-tools", "*"]) && !a.iter().any(|x| x == "--enabled-tools"), "{a:?}");
         let a = args(Tool::Copilot, page::DENIED, None);
         assert!(a.iter().any(|x| x == "--available-tools="), "{a:?}");
+        // With images, Claude Code can open them, and still nothing else.
+        let images = ["/images/a.png".to_string()];
+        let look = Request {
+            denied_tools: page::DENIED,
+            images: &images,
+            ..Request::new("/x", "bonjour")
+        };
+        let a = cli_args(Tool::ClaudeCode, &look, None).unwrap();
+        assert!(has(&a, &["--tools", "Read", "--strict-mcp-config"]), "{a:?}");
+        assert!(has(&a, &["--allowedTools", ""]) && has(&a, &["--add-dir", "/images"]), "{a:?}");
+        let denied = &a[a.iter().position(|x| x == "--disallowedTools").unwrap() + 1];
+        assert!(denied.starts_with("Glob,Grep,Bash,"), "{denied}");
+        let a = cli_args(Tool::Codex, &look, None).unwrap();
+        assert!(has(&a, &["--disable", "view_image"]), "{a:?}");
+        assert!(a.iter().any(|x| x == "--image=/images/a.png"), "{a:?}");
         // Elsewhere, as before.
         assert!(!has(&args(Tool::ClaudeCode, "", None), &["--tools", ""]));
         assert!(!args(Tool::Codex, "", None).iter().any(|x| x == "--disable"));

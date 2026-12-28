@@ -45,16 +45,32 @@ impl NotesApp {
     /// The AI that would do `task` now: its own, its team's (`planned` when it is one of
     /// them), `planned` while it is here, else the one the project's settings give.
     fn queue_agent(&self, id: &str, task: &str, planned: Option<Agent>) -> Option<Agent> {
+        Some(self.queue_pick(id, task, planned)?.0)
+    }
+
+    /// `queue_agent`, with why when the team of `task` chose it by itself. An AI already
+    /// `planned` stays, whatever is left of its subscription since: the queue waits for it.
+    fn queue_pick(
+        &self,
+        id: &str,
+        task: &str,
+        planned: Option<Agent>,
+    ) -> Option<(Agent, Option<String>)> {
         let mut aim = self.ws.page(id)?.project.as_ref()?.clone();
         aim.steps.retain(|s| s.id == task);
         aim.steps.iter_mut().for_each(|s| s.held_by.clear());
         let own = aim.steps.first()?.agent;
-        if own.is_some() {
-            return own;
+        if let Some(own) = own {
+            return Some((own, None));
         }
         let here = self.agents_here();
         let d = self.queue_draft(id)?;
         let planned = planned.filter(|a| here.contains(a));
+        let team = crate::team_ai::team_of(aim.steps.first()?, &self.ws.teams);
+        let stays = planned.is_some_and(|a| team.is_some_and(|t| t.has_ai(a.ai().key())));
+        if !stays && let Some((_, pick)) = self.team_picks(id, Some(task)).pop() {
+            return Some((pick.agent, Some(pick.why)));
+        }
         let prefer = planned.unwrap_or(d.agent);
         let team = crate::team_ai::entrusted(
             std::borrow::Cow::Borrowed(&aim),
@@ -63,12 +79,12 @@ impl NotesApp {
             &here,
         );
         let team = team.steps.first().and_then(|s| s.agent);
-        team.or(planned)
-            .or_else(|| Some(self.pick_agent(id, &d, Some(&aim)).0))
+        let agent = team.or(planned);
+        Some((agent.unwrap_or_else(|| self.pick_agent(id, &d, Some(&aim)).0), None))
     }
 
     /// The project's launch settings, as its page would start a session with.
-    fn queue_draft(&self, id: &str) -> Option<Draft> {
+    pub(super) fn queue_draft(&self, id: &str) -> Option<Draft> {
         let pr = self.ws.page(id)?.project.as_ref()?;
         let commits = self.ws.settings.orch.allow_commits;
         let kept = self.orch.drafts.get(id).cloned();
@@ -164,7 +180,7 @@ impl NotesApp {
         figures: Option<&mut HashMap<Meter, Figures>>,
     ) -> Option<Plan> {
         let pr = self.ws.page(id)?.project.as_ref()?;
-        let agent = self.queue_agent(id, &s.id, None)?;
+        let (agent, why) = self.queue_pick(id, &s.id, None)?;
         let plugged = self.ais.plugged();
         let can_launch = plugged.contains(&crate::setup::Ai::ClaudeCode);
         let mut block = crate::app::projects::task_block(pr, s, &self.ws.teams, can_launch);
@@ -179,7 +195,7 @@ impl NotesApp {
         let team = first_team(&self.ws, agent, id, Some(&s.id));
         let account = match crate::team_ai::account(agent, id, team) {
             Ok(account) => account,
-            Err(why) => return Some(Plan { agent, block: block.or(Some(why)), using: None }),
+            Err(no) => return Some(Plan { agent, why, block: block.or(Some(no)), using: None }),
         };
         let using = figures.and_then(|seen| {
             let fig = *seen
@@ -203,7 +219,7 @@ impl NotesApp {
                 alone: stop(ceiling_choice(want, fig.five, o.default_limit, global)),
             })
         });
-        Some(Plan { agent, block, using })
+        Some(Plan { agent, why, block, using })
     }
 
     /// A click on the line of the project `id`.

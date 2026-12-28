@@ -64,8 +64,12 @@ pub(super) struct BotCheck {
 }
 
 impl NotesApp {
-    /// The bot's rounds: send what waits for it, and read the person's replies.
+    /// The bot's rounds: send what waits for it, and read the person's replies. The main
+    /// window's alone: read twice, a reply would be lost for one of them.
     pub(super) fn messaging_tick(&mut self) {
+        if !self.windows.main() {
+            return;
+        }
         self.bot_send_tick();
         self.bot_read_tick();
     }
@@ -356,7 +360,7 @@ impl NotesApp {
         section(ui, crate::tr!("Activation", "Switching on"), t, l);
         let mut on = self.ws.settings.messaging.active();
         let can = kept && chat_ok;
-        let desc = if can {
+        let mut desc = if can {
             crate::tr!(
                 "Désactivé par défaut. Une fois activé, le bot vous envoie les questions des IA qui vous attendent et les fins de session, dès leur arrivée dans la boîte de réception (pas celles déjà lues ni les plus anciennes). Répondez au message d'une question depuis votre compte relié (ci-dessous) : votre réponse va à l'IA comme si vous l'aviez écrite dans Orchestra. Rien ne passe par le bot tant que c'est désactivé.",
                 "Off by default. Once on, the bot sends you the AIs' questions that wait for you and the ends of sessions, as they come to the inbox (not those already read nor older ones). Reply to a question's message from your linked account (below): your answer goes to the AI as if you had written it in Orchestra. Nothing goes through the bot while it is off."
@@ -371,7 +375,15 @@ impl NotesApp {
                 "Enregistrez d'abord le jeton du bot.",
                 "Save the bot's token first."
             )
-        };
+        }
+        .to_string();
+        if !self.windows.main() {
+            desc.push(' ');
+            desc.push_str(crate::tr!(
+                "Le bot suit l'espace de la première fenêtre d'Orchestra ouverte, pas celui de cette fenêtre.",
+                "The bot follows the space of the first Orchestra window opened, not this window's."
+            ));
+        }
         row(
             ui,
             crate::trf!(
@@ -380,7 +392,7 @@ impl NotesApp {
                 service.label()
             )
             .as_str(),
-            desc,
+            &desc,
             t,
             |ui| {
                 ui.add_enabled_ui(can, |ui| {

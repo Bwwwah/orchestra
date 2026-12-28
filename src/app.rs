@@ -137,6 +137,10 @@ enum Action {
     /// « Ouvrir la discussion » in a project's Activity block: the side panel, on the team's
     /// discussion.
     OpenDiscussion,
+    /// « Parcourir… » in the head of a project whose folder isn't on this computer.
+    PickFolder(String),
+    /// The folder typed there (project id, folder).
+    SetFolder(String, String),
 }
 
 pub struct NotesApp {
@@ -231,6 +235,8 @@ pub struct NotesApp {
     launch_settings: Option<String>,
     /// « Réglages du projet », a panel (see projects/settings_panel.rs).
     project_settings: projects::SettingsPanel,
+    /// The folder being picked for a project (see projects/folder.rs).
+    folder_change: projects::folder::FolderChange,
     /// The points of the security message shown in the inbox.
     security_look: Option<orch_ui::SecurityLook>,
     /// The skills of the message shown in the inbox that asks to allow some.
@@ -315,6 +321,8 @@ pub struct NotesApp {
     /// Space taken this frame by the side panel (right) and the terminal dock (bottom).
     side_w: f32,
     dock_h: f32,
+    /// This window among the others, each on its own space (windows_ui.rs).
+    windows: Windows,
 }
 
 impl NotesApp {
@@ -332,23 +340,27 @@ impl NotesApp {
         inbox_badges_visible(view, elapsed)
     }
 
-    pub fn new(cc: &eframe::CreationContext<'_>, open: Option<String>) -> Self {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        open: Option<String>,
+        mut windows: Windows,
+    ) -> Self {
         // The system's language first (for a brand-new workspace), then the chosen one.
         crate::i18n::set("auto");
         // A workspace file that already exists belongs to someone who has used the app: the
         // tutorial must not start by itself after an update (older files lack `tutorial_seen`).
-        // The space shown last time; the settings are the person's own, whatever the space.
-        let spaces = crate::space::load();
-        store::use_space(&spaces.active);
+        // The settings are the person's own, whatever the space.
+        store::use_space(&windows.shown);
         let had_workspace = store::workspace_path().exists();
         let mut ws = store::load();
         // A team space: every block gets its document before anyone edits it.
         crate::collab::give_documents(&mut ws, None, true);
-        if spaces.active != crate::space::LOCAL {
+        if windows.shown != crate::space::LOCAL {
             // The person's settings, with this space's own last screen.
             let own = std::mem::replace(&mut ws.settings, store::personal_settings());
             ws.settings.take_place(&own);
         }
+        windows.seen = ws.settings.clone();
         if had_workspace {
             ws.settings.tutorial_seen = true;
         }
@@ -423,6 +435,7 @@ impl NotesApp {
             new_project: None,
             launch_settings: None,
             project_settings: Default::default(),
+            folder_change: Default::default(),
             security_look: None,
             asks_look: None,
             design_team: Default::default(),
@@ -470,6 +483,7 @@ impl NotesApp {
             transcripts: HashMap::new(),
             side_w: 0.0,
             dock_h: 0.0,
+            windows,
         };
         // Reports of older versions, all projects mixed under each day: each to its project.
         if app.ws.sort_reports_by_project() > 0 {
@@ -482,9 +496,11 @@ impl NotesApp {
                 "The data folder didn't change: {e}"
             ));
         }
-        app.restore_terminals(&cc.egui_ctx);
+        if !app.windows.beside {
+            app.restore_terminals(&cc.egui_ctx);
+        }
         if std::env::var_os("ORCHESTRA_NO_SESSIONS").is_none() {
-            let plug = !app.ws.settings.no_auto_mcp;
+            let plug = !app.ws.settings.no_auto_mcp && app.windows.main();
             app.refresh_ais(&cc.egui_ctx, plug);
         }
         if std::env::var_os("ORCHESTRA_NO_SESSIONS").is_none() {
@@ -676,14 +692,8 @@ impl NotesApp {
                 _ => {}
             }
         }
-        // Real-time collaboration that was on last time starts again.
-        if app.ws.settings.collab.connector == ConnectorKind::Live && app.ws.settings.collab.live_on
-        {
-            app.start_live();
-        }
-        // The team space's server run from here, if it was on.
-        if app.ws.settings.collab.server_on {
-            app.start_server();
+        if app.windows.main() {
+            app.start_servers();
         }
         // A team space: its server.
         app.start_team();
@@ -702,7 +712,8 @@ impl NotesApp {
         app.screen_at_launch();
         app.take_snapshot();
         // What has been in the trash 30 days goes for good (after the snapshot: it is saved).
-        forget_versions(&app.ws.purge_trash(now_ms()));
+        app.delete_with(|ws| ws.purge_trash(now_ms()));
+        crate::task_images::sweep(&crate::task_images::dir(), &app.ws, std::time::SystemTime::now());
         setup_fonts(&cc.egui_ctx);
         setup_style(&cc.egui_ctx);
         // Apply the chosen theme before the first frame (not the system's).
@@ -710,6 +721,14 @@ impl NotesApp {
         cc.egui_ctx.set_theme(pref);
         app.applied_theme = Some(pref);
         app
+    }
+
+    /// Deletes for good with `delete`, which gives the pages gone: their versions go too, and
+    /// the pictures that no task has any more.
+    fn delete_with(&mut self, delete: impl FnOnce(&mut Workspace) -> Vec<String>) {
+        let images = crate::task_images::in_use(&self.ws);
+        forget_versions(&delete(&mut self.ws));
+        crate::task_images::forget(&crate::task_images::dir(), &images, &self.ws);
     }
 
     /// What, besides the pages, asks for a save when it changes: the settings, the pages
@@ -803,6 +822,12 @@ impl NotesApp {
                 self.warn_newer_data();
             }
             self.ws.merge_inbox(&disk.inbox, &self.inbox_removed);
+            // The settings another window, on another space, changed meanwhile (windows_ui.rs).
+            if store::space_id() == crate::space::LOCAL {
+                let ours = &self.ws.settings;
+                let now = store::merge_settings(&self.windows.seen, ours, &disk.settings);
+                self.take_settings(now);
+            }
             self.take_snapshot();
         }
         // The teams changed here go into their document before it is written (teams.rs).
@@ -811,6 +836,7 @@ impl NotesApp {
             Ok(()) => {
                 self.known_mtime = store::modified(&store::workspace_path());
                 self.dirty_since = None;
+                self.keep_settings();
             }
             Err(e) => self.fail(crate::trf!(
                 "Enregistrement impossible : {e}",
@@ -821,6 +847,7 @@ impl NotesApp {
 
     /// Pick up changes written by someone else (the MCP server, a sync).
     fn poll_file(&mut self) {
+        self.follow_settings(false);
         if self.last_poll.elapsed() < Duration::from_millis(1200) || self.dirty_since.is_some() {
             return;
         }
@@ -841,6 +868,10 @@ impl NotesApp {
             }
             // Newly written by a newer Orchestra: said once; the sidebar card stays.
             let newer = disk.newer_format() && !self.ws.newer_format();
+            if store::space_id() == crate::space::LOCAL {
+                self.windows.seen = disk.settings.clone();
+                self.take_settings(disk.settings.clone());
+            }
             self.ws = disk;
             if newer {
                 self.warn_newer_data();
@@ -1053,14 +1084,8 @@ impl NotesApp {
                     }
                     Err(e) => self.fail(e),
                 },
-                Action::DeleteTrashed(what) => {
-                    let gone = self.ws.delete_for_good(&what);
-                    forget_versions(&gone);
-                }
-                Action::EmptyTrash => {
-                    let gone = self.ws.empty_trash();
-                    forget_versions(&gone);
-                }
+                Action::DeleteTrashed(what) => self.delete_with(|ws| ws.delete_for_good(&what)),
+                Action::EmptyTrash => self.delete_with(Workspace::empty_trash),
                 Action::Duplicate(id) => {
                     if let Some(n) = self.ws.duplicate(&id) {
                         self.navigate(n);
@@ -1190,6 +1215,11 @@ impl NotesApp {
                     self.side_open = true;
                     self.side_tab = 0;
                 }
+                Action::PickFolder(id) => {
+                    let ctx = self.ctx.clone();
+                    self.pick_project_folder(&ctx, &id);
+                }
+                Action::SetFolder(id, folder) => self.set_project_folder(&id, folder),
                 Action::LocalCopy(id) => {
                     if let Some(n) = self.ws.local_copy(&id) {
                         self.info(crate::tr!("Copie locale créée : elle reste privée et ne suit plus le projet partagé.", "Local copy created: it stays private and no longer follows the shared project."));
@@ -1370,6 +1400,7 @@ impl NotesApp {
                             .map(|pr| self.orch.step_sessions(&cur, &pr.steps, &self.ws.runs))
                             .unwrap_or_default();
                         let queue = self.queue_line(&cur);
+                        let planned = self.team_picks(&cur, None);
                         // And all its sessions at work, for its overview.
                         let run_sessions = self
                             .ws
@@ -1518,6 +1549,7 @@ impl NotesApp {
                             projects::Cx {
                                 team,
                                 teams: teams.clone(),
+                                planned,
                                 own_ais: own_ais.clone(),
                                 page_id: &page_id,
                                 pr,
@@ -1835,6 +1867,7 @@ impl eframe::App for NotesApp {
             ctx.set_theme(pref);
             self.applied_theme = Some(pref);
         }
+        self.main_tick();
         self.poll_file();
         self.messaging_tick();
         if let Some(w) = &self.watcher {
@@ -2023,6 +2056,7 @@ impl eframe::App for NotesApp {
         self.page_versions_window(&ctx);
         self.team_admin_window(&ctx);
         self.space_dialog_window(&ctx);
+        self.folder_change_window(&ctx);
         self.invite_card_window(&ctx);
         self.lan_tick();
         let had_actions = !actions.is_empty();
@@ -2083,7 +2117,9 @@ impl eframe::App for NotesApp {
                 self.notice(n);
             }
         }
-        self.remember_terminals();
+        if !self.windows.beside {
+            self.remember_terminals();
+        }
         self.remember_place();
 
         // Only events that can edit something: scrolling or moving the mouse never does, and
@@ -2131,8 +2167,12 @@ pub struct Shell(
 );
 
 impl Shell {
-    pub fn new(cc: &eframe::CreationContext<'_>, open: Option<String>) -> Self {
-        let shared = conductor::Shared::new(NotesApp::new(cc, open));
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        open: Option<String>,
+        windows: Windows,
+    ) -> Self {
+        let shared = conductor::Shared::new(NotesApp::new(cc, open, windows));
         let ctx = cc.egui_ctx.clone();
         shared.spawn(conductor::EVERY, conductor::STALE, move |app| {
             app.conductor_tick(&ctx)
@@ -2142,6 +2182,12 @@ impl Shell {
 }
 
 impl eframe::App for Shell {
+    /// Before each frame, and alone while the window is hidden or in the Dock. Not taken for a
+    /// frame: the conductor goes on.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.0.app().front_tick(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let place = {
             let mut app = self.0.frame();
@@ -2176,6 +2222,11 @@ impl NotesApp {
     /// comes: read what the AIs wrote (steps, answers), move the sessions along (and start
     /// again those a quota stopped), save.
     fn conductor_tick(&mut self, ctx: &egui::Context) {
+        // Asked to come to the front: only the window's thread can (`front_tick`).
+        if crate::windows::front_asked(&store::space_id()) {
+            ctx.request_repaint();
+        }
+        self.main_tick();
         self.poll_file();
         self.orch_tick(ctx, false);
         self.messaging_tick();
@@ -2200,6 +2251,7 @@ impl NotesApp {
     }
 
     fn save_on_exit(&mut self) {
+        self.keep_unsorted();
         self.detect_changes();
         self.history.flush(&crate::history::dir(), &self.ws);
         if self.dirty_since.is_some() {
@@ -2379,6 +2431,11 @@ fn block_job(
         ..Default::default()
     };
     let mut job = egui::text::LayoutJob::default();
+    if text.is_empty() {
+        // An empty line is as tall as a written one.
+        job.append("", 0.0, fmt(font, base_color));
+        return job;
+    }
     let plain = |job: &mut egui::text::LayoutJob, s: &str| {
         if s.is_empty() {
             return;
@@ -2634,125 +2691,6 @@ fn todo_box(ui: &mut egui::Ui, checked: &mut bool, t: &Tone) {
     }
 }
 
-/// Selecting whole blocks with the mouse, as in Notion: each block is its own text field, so
-/// a press in one block dragged into another selects every block in between (and the text
-/// field lets go). ⌘C copies them as Markdown, ⌘X too and removes them, ⌫ removes them,
-/// Échap or a click elsewhere lets go; ⌘A in a block whose text is all selected takes the
-/// whole page. Works in a locked page too, except removing. `rows`: this frame's block
-/// rects, in the order of `page.blocks`; `moving`: a block is being moved by its handle.
-/// Returns the ids of the blocks to remove.
-fn block_selection(
-    ui: &mut egui::Ui,
-    page: &Page,
-    rows: &[egui::Rect],
-    titles: &HashMap<String, String>,
-    moving: bool,
-    select_all: bool,
-) -> Option<Vec<String>> {
-    let key = egui::Id::unique(("block-sel", &page.id));
-    let anchor_key = key.with("anchor");
-    let mut sel: Option<(String, String)> = ui.data(|d| d.get_temp(key));
-    let (pressed, origin, down, pos) = ui.input(|i| {
-        (
-            i.pointer.primary_pressed(),
-            i.pointer.press_origin(),
-            i.pointer.primary_down(),
-            i.pointer.interact_pos(),
-        )
-    });
-    let release_focus = |ui: &egui::Ui| {
-        ui.memory_mut(|m| {
-            if let Some(f) = m.focused() {
-                m.surrender_focus(f)
-            }
-        })
-    };
-    if pressed {
-        sel = None;
-        let anchor = origin
-            .and_then(|p| rows.iter().position(|r| r.contains(p)))
-            .and_then(|k| page.blocks.get(k))
-            .map(|b| b.id.clone());
-        ui.data_mut(|d| match anchor {
-            Some(a) => {
-                d.insert_temp(anchor_key, a);
-            }
-            None => d.remove::<String>(anchor_key),
-        });
-    }
-    let anchor: Option<String> = ui.data(|d| d.get_temp(anchor_key));
-    if down
-        && !moving
-        && !rows.is_empty()
-        && let (Some(a), Some(p)) = (&anchor, pos)
-        && let Some(from) = page.blocks.iter().position(|b| &b.id == a)
-    {
-        // The block under the pointer, the first or last one beyond the page's text.
-        let to = rows
-            .iter()
-            .take_while(|r| r.top() <= p.y)
-            .count()
-            .saturating_sub(1)
-            .min(page.blocks.len() - 1);
-        if sel.is_some() || to != from {
-            sel = Some((a.clone(), page.blocks[to].id.clone()));
-            release_focus(ui);
-        }
-    }
-    if !down {
-        ui.data_mut(|d| d.remove::<String>(anchor_key));
-    }
-    if select_all && let (Some(f), Some(l)) = (page.blocks.first(), page.blocks.last()) {
-        sel = Some((f.id.clone(), l.id.clone()));
-        release_focus(ui);
-    }
-    let at = |id: &str| page.blocks.iter().position(|b| b.id == id);
-    let range = sel
-        .as_ref()
-        .and_then(|(a, z)| Some((at(a)?, at(z)?)))
-        .map(|(a, z)| a.min(z)..=a.max(z))
-        .filter(|r| *r.end() < rows.len());
-    let mut delete = None;
-    if let Some(r) = range.clone() {
-        let area = rows[*r.start()].union(rows[*r.end()]).expand2(egui::vec2(2.0, 2.0));
-        // Notion's selection blue, light over the text.
-        let blue = Color32::from_rgba_unmultiplied(ACCENT[0], ACCENT[1], ACCENT[2], 38);
-        ui.painter().rect_filled(area, 4.0, blue);
-        if ui.memory(|m| m.focused().is_none()) {
-            let (copy, cut, erase, esc) = ui.input(|i| {
-                (
-                    i.events.iter().any(|e| matches!(e, egui::Event::Copy)),
-                    i.events.iter().any(|e| matches!(e, egui::Event::Cut)),
-                    i.key_pressed(Key::Backspace) || i.key_pressed(Key::Delete),
-                    i.key_pressed(Key::Escape),
-                )
-            });
-            if copy || cut {
-                let md = crate::store::blocks_to_markdown(&page.blocks[r.clone()], &|id| {
-                    titles.get(id).cloned()
-                });
-                ui.ctx().copy_text(md.trim_end().to_string());
-            }
-            if (cut || erase) && ui.is_enabled() {
-                delete = Some(page.blocks[r].iter().map(|b| b.id.clone()).collect());
-                sel = None;
-            }
-            if esc {
-                sel = None;
-            }
-        }
-    } else {
-        sel = None;
-    }
-    ui.data_mut(|d| match sel {
-        Some(s) => {
-            d.insert_temp(key, s);
-        }
-        None => d.remove::<(String, String)>(key),
-    });
-    delete
-}
-
 /// What the "/" menu does with the chosen entry.
 fn apply_item(
     b: &mut Block,
@@ -2793,6 +2731,8 @@ fn apply_kind(
     match k {
         BlockKind::Table => {
             b.table = vec![vec![String::new(); 2]; 2];
+            b.table_widths.clear();
+            *new_focus = Some((b.id.clone(), Some(0)));
         }
         BlockKind::Database => {
             b.database = Some(Database::new_default());
@@ -2898,6 +2838,7 @@ mod space_rail;
 mod slash;
 mod spaces_ui;
 mod style;
+mod table_look;
 mod term_ui;
 mod trash_screen;
 mod team_talk;
@@ -2907,6 +2848,8 @@ mod update_ui;
 mod versions;
 mod watch;
 mod wiki;
+mod windows_ui;
+pub use windows_ui::Windows;
 use settings::SettingsTab;
 mod database;
 mod icons;
@@ -3736,8 +3679,8 @@ mod tests {
         assert!(rect.height() > 4.0 * 16.0, "wrapped: {rect:?}");
     }
 
-    /// A press in the text of a block, dragged into another: the blocks in between are
-    /// selected whole and copied as Markdown; ⌫ removes them.
+    /// A press at the start of a block's text, dragged past the end of another's: all that is
+    /// in between is selected and copied as Markdown; ⌫ removes it.
     #[test]
     fn dragging_across_blocks_selects_them_to_copy_or_remove() {
         let mut h = harness();
@@ -3745,7 +3688,7 @@ mod tests {
         let a = row_rect(&h, &h.state().blocks[0].id.clone());
         let b = row_rect(&h, &h.state().blocks[1].id.clone());
         // In the text (right of the gutter), from Alpha down to Beta.
-        drag(&mut h, egui::pos2(a.left() + 90.0, a.center().y), egui::pos2(b.left() + 90.0, b.center().y));
+        drag(&mut h, egui::pos2(a.left() + BLOCK_GUTTER + 1.0, a.center().y), egui::pos2(b.left() + 190.0, b.center().y));
         assert_eq!(copied(&mut h), ["Alpha\n\nBeta"]);
         h.key_press(egui::Key::Backspace);
         h.run_steps(2);
@@ -4214,6 +4157,95 @@ mod tests {
         assert_eq!(texts(&h), ["Alpha", "Beta"]);
         assert_eq!(kinds(&h), [BlockKind::Quote, BlockKind::Paragraph]);
         assert_eq!(h.state().blocks[0].highlight, Some(HighlightColor::Green));
+    }
+
+    /// Opens a block's menu from its handle, then clicks these rows.
+    fn from_the_handle(h: &mut Harness<Page>, block: usize, path: &[&str]) {
+        use egui_kittest::kittest::Queryable;
+        let handle = handle_of(row_rect(h, &h.state().blocks[block].id.clone()));
+        h.hover_at(handle);
+        h.run_steps(2);
+        h.drag_at(handle);
+        h.run_steps(1);
+        h.drop_at(handle);
+        h.run_steps(3);
+        for label in path {
+            h.get_by_label(label).click();
+            h.run_steps(24);
+        }
+    }
+
+    /// The characters each colour covers in a block.
+    fn coloured(h: &Harness<Page>, block: usize) -> Vec<(String, HighlightColor)> {
+        let b = &h.state().blocks[block];
+        let text = |a: usize, z: usize| b.text.chars().skip(a).take(z - a).collect();
+        b.colours().iter().map(|p| (text(p.start, p.end), p.color)).collect()
+    }
+
+    /// Only the selected word is coloured; the colour follows what is typed around it, and
+    /// comes back with the word when its deletion is undone.
+    #[test]
+    fn highlighting_a_selection_colours_these_letters_only() {
+        let mut h = writing(&["un deux trois", "Beta"], 3);
+        for _ in 0..4 {
+            h.key_press_modifiers(egui::Modifiers::SHIFT, Key::ArrowRight);
+            h.run_steps(2);
+        }
+        let green = HighlightColor::Green;
+        from_the_handle(&mut h, 0, &["Surligner la sélection", green.label()]);
+        assert_eq!(coloured(&h, 0), [("deux".to_string(), green)]);
+
+        // Back in the text, at its start: typed before the word.
+        let text = row_rect(&h, &h.state().blocks[0].id.clone());
+        let start = egui::pos2(text.left() + BLOCK_GUTTER + 6.0, text.center().y);
+        h.drag_at(start);
+        h.run_steps(1);
+        h.drop_at(start);
+        h.run_steps(3);
+        press(&mut h, Key::Home);
+        write(&mut h, "Eh, ");
+        assert_eq!(texts(&h)[0], "Eh, un deux trois");
+        assert_eq!(coloured(&h, 0), [("deux".to_string(), green)]);
+
+        // The whole text deleted, then brought back.
+        h.run_steps(120);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+        h.run_steps(2);
+        press(&mut h, Key::Delete);
+        assert_eq!((texts(&h)[0].as_str(), coloured(&h, 0).len()), ("", 0));
+        h.key_press_modifiers(egui::Modifiers::COMMAND, Key::Z);
+        h.run_steps(3);
+        assert_eq!(texts(&h)[0], "Eh, un deux trois");
+        assert_eq!(coloured(&h, 0), [("deux".to_string(), green)]);
+
+        // Enter in the middle of the word: each half keeps its colour.
+        press(&mut h, Key::Home);
+        for _ in 0..9 {
+            press(&mut h, Key::ArrowRight);
+        }
+        press(&mut h, Key::Enter);
+        assert_eq!(texts(&h)[..2], ["Eh, un de", "ux trois"]);
+        assert_eq!(coloured(&h, 0), [("de".to_string(), green)]);
+        assert_eq!(coloured(&h, 1), [("ux".to_string(), green)]);
+    }
+
+    /// A selection left in a text that is no longer being written doesn't count: the menu
+    /// then colours the whole text.
+    #[test]
+    fn an_old_selection_is_not_what_gets_highlighted() {
+        let mut h = writing(&["un deux", "Beta"], 0);
+        h.key_press_modifiers(egui::Modifiers::SHIFT, Key::ArrowRight);
+        h.run_steps(2);
+        let beta = row_rect(&h, &h.state().blocks[1].id.clone());
+        let p = egui::pos2(beta.left() + BLOCK_GUTTER + 6.0, beta.center().y);
+        h.drag_at(p);
+        h.run_steps(1);
+        h.drop_at(p);
+        h.run_steps(24);
+        let pink = HighlightColor::Pink;
+        from_the_handle(&mut h, 0, &["Surligner", pink.label()]);
+        assert_eq!(coloured(&h, 0), [("un deux".to_string(), pink)]);
+        assert_eq!(h.state().blocks[0].highlight, Some(pink));
     }
 
     #[test]

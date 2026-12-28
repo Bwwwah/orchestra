@@ -6,7 +6,7 @@
 //! Without an answer from the AI, or with « Je fais tout moi-même », the sub-tasks proposed
 //! before the debate are proposed again: the person is never left without a way on.
 
-use super::ai_sort::{Proposal, Target};
+use super::ai_sort::{Proposal, Target, Wish};
 use super::*;
 use crate::debate::{Status, TASK_KIND};
 use crate::model::Team;
@@ -81,7 +81,8 @@ fn settle_debated(
                 after: vec![],
             }];
         }
-        None => {}
+        // Several requests aren't asked for here (`About::several`).
+        Some(Split::Several(_)) | None => {}
     }
     let veto = teams.iter().find(|t| t.id == crate::teams::VETO);
     if let Some(team) = veto.filter(|_| security)
@@ -96,6 +97,7 @@ fn settle_debated(
             subtasks: p.subtasks.clone(),
             skipped: p.skipped.clone(),
             decided: p.decided.clone(),
+            images: p.images.clone(),
             received,
         };
         pr.set_group_plan(group, Some(plan));
@@ -151,10 +153,10 @@ impl NotesApp {
         if plan.decided == outcome || pr.new_tasks == NewTasks::Manual {
             return self.debated_sorted(ctx, page_id, group, None);
         }
-        let text = plan.text.clone();
+        let wish = Wish { text: plan.text.clone(), images: plan.images.clone() };
         let of = Target::Group(group.to_string());
         let prefer = self.working_on(page_id);
-        self.ask_split(ctx, page_id.to_string(), text, of, outcome, prefer);
+        self.ask_split(ctx, page_id.to_string(), wish, of, outcome, prefer);
     }
 
     /// The sub-tasks proposed for the debated `group` no longer hold: it is debated again.

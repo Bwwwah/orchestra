@@ -470,15 +470,14 @@ pub fn chosen<'a>(step: &crate::project::Step, kept: &'a [Kept]) -> Option<(&'a 
     (p.place < k.proposal.mockups.len()).then_some((k, p.place))
 }
 
-/// Copies `picture`, chosen for the step `step`, to the folder Git ignores in the session's
-/// copy `root`; its path from there. None: it couldn't, or Git would take it in a commit (the
-/// repository has files of its own under that name).
-fn put(root: &Path, step: &str, picture: &Path) -> Option<String> {
+/// Copies `picture` under `name` to the folder Git ignores in the session's copy `root`; its
+/// path from there. None: it couldn't, or Git would take it in a commit (the repository has
+/// files of its own under that name).
+pub fn put(root: &Path, name: &str, picture: &Path) -> Option<String> {
     work_folder(root).ok()?;
     let folder = root.join(WORK_DIR);
-    let name = format!("choisie-{}.png", crate::store::safe_name(step));
     let part = folder.join(format!("{}.part", crate::model::new_id()));
-    let file = folder.join(&name);
+    let file = folder.join(name);
     // Renamed over what is there: a link under that name is replaced, never followed.
     let copied = std::fs::copy(picture, &part).and_then(|_| std::fs::rename(&part, &file));
     if copied.is_err() {
@@ -486,7 +485,7 @@ fn put(root: &Path, step: &str, picture: &Path) -> Option<String> {
         return None;
     }
     let ignored = match crate::git::files(&folder) {
-        Ok(seen) => !seen.contains(&name),
+        Ok(seen) => !seen.iter().any(|f| f == name),
         // Without git, nothing is ever committed.
         Err(_) => !root.join(".git").exists(),
     };
@@ -511,7 +510,8 @@ pub fn hand_over(
         let Some(p) = x.picked() else { continue };
         let kept = kept(&dir(project, &x.id));
         let here = chosen(x, &kept);
-        let picture = here.zip(root).and_then(|((k, at), root)| put(root, &x.id, &k.picture(at)));
+        let name = format!("choisie-{}.png", crate::store::safe_name(&x.id));
+        let picture = here.zip(root).and_then(|((k, at), root)| put(root, &name, &k.picture(at)));
         out += &crate::trf!(
             "\nMaquette à suivre, choisie par la personne : « {} » (étape « {} »).",
             "\nMockup to follow, chosen by the person: « {} » (step « {} »).",

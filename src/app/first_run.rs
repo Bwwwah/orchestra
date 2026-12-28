@@ -4,8 +4,12 @@
 
 pub(super) mod wizard;
 
+use super::projects::{folder, folder_picker};
 use super::*;
 use crate::setup::AiState;
+
+/// The form the folder picker answers to.
+const REPO_PICKER: &str = "first-run-folder";
 
 impl NotesApp {
     /// Draw the first use's stages, if they are still open, or the small card left while they
@@ -36,6 +40,10 @@ impl NotesApp {
         }
         if w.stage == Stage::Teams && w.teams.is_none() {
             w.teams = Some(self.proposed_teams(states.as_deref().unwrap_or_default()));
+        }
+        if let Some(dir) = folder_picker::take(REPO_PICKER) {
+            let followed = self.followed_folders().contains(&dir);
+            w.add_folder(dir, followed);
         }
         // The AIs found after the teams were proposed go to those still without one.
         if let (Some(teams), Some(states)) = (w.teams.as_mut(), &states) {
@@ -74,6 +82,7 @@ impl NotesApp {
             Some(Ask::JoinSpace) => {
                 self.space_dialog = Some(super::spaces_ui::SpaceDialog::Join(Default::default()))
             }
+            Some(Ask::Browse) => folder::browse(ctx, REPO_PICKER, seen.code_dir),
             None => {}
         }
         self.first_run = Some(w);
@@ -84,15 +93,18 @@ impl NotesApp {
         let Some(home) = dirs::home_dir() else {
             return Vec::new();
         };
-        let followed: Vec<std::path::PathBuf> = self
-            .ws
+        wizard::repos_in(&home.join("Code"), &self.followed_folders())
+    }
+
+    /// The folders projects already have.
+    fn followed_folders(&self) -> Vec<std::path::PathBuf> {
+        self.ws
             .projects()
             .into_iter()
             .filter_map(|p| p.project.as_ref())
             .filter(|pr| !pr.folder.trim().is_empty())
             .map(|pr| crate::project::normalize_folder(&pr.folder))
-            .collect();
-        wizard::repos_in(&home.join("Code"), &followed)
+            .collect()
     }
 
     /// The four teams with the AI and the skills proposed for each, from the AIs installed

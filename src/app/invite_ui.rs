@@ -721,13 +721,10 @@ impl NotesApp {
             // Opened with its code before it comes here (`join_form`).
             Invitation::Sealed(_) => {}
             Invitation::Team { url, token } => {
-                let mut list = space::load();
-                let id = list.add(
-                    crate::tr!("Espace d'équipe", "Team space"),
-                    space::SpaceKind::Server { url, invite: token },
-                );
-                match space::save(&list) {
-                    Ok(()) => self.switch_space(&id),
+                let name = crate::tr!("Espace d'équipe", "Team space");
+                let kind = space::SpaceKind::Server { url, invite: token };
+                match space::edit(|l| l.add(name, kind)) {
+                    Ok(id) => self.switch_space(&id),
                     Err(e) => self.fail(crate::trf!(
                         "Espace non ajouté : {e}",
                         "Space not added: {e}"

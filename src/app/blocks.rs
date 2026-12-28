@@ -4,7 +4,13 @@ use super::faces::{self, Faces};
 use super::icons::Icon;
 use super::parts::kit::menu::{self, Item, Menu};
 use super::*;
+use crate::highlight::{self, Passage};
 use egui::text_edit::TextEditOutput;
+use std::ops::Range;
+
+mod selection;
+mod table;
+use selection::{Ask, Colours, Row, Span};
 
 /// Draw the blocks of a page. Returns a block to focus next frame and whether the asked focus was used.
 /// `aside`: the live blocks left out, as a project page shows their cards in its tabs. The
@@ -26,6 +32,8 @@ pub(super) fn blocks_view(
     let faces = Faces::OURS;
     let own_styles = faces.apply(ui);
     let drag_key = egui::Id::unique(("block-drag", &page.id));
+    let behind = selection::behind(ui, page);
+    let selected = selection::current(ui, page);
     let mut ed = Editor {
         page_id: page.id.clone(),
         count: page.blocks.len(),
@@ -48,8 +56,12 @@ pub(super) fn blocks_view(
         remove: None,
         insert: None,
         select_all: false,
+        selected,
+        colours: selected.map(|s| s.colours(&page.blocks)),
+        on_handle: None,
+        ask: None,
     };
-    let mut rows: Vec<egui::Rect> = Vec::with_capacity(ed.count);
+    let mut rows: Vec<Row> = Vec::with_capacity(ed.count);
     let mut number = 0;
     ui.spacing_mut().item_spacing.y = 6.0;
     for i in 0..ed.count {
@@ -59,15 +71,15 @@ pub(super) fn blocks_view(
         } else {
             0
         };
-        if b.kind == BlockKind::PageLink && trashed_pages.contains(&b.extra) {
-            continue;
-        }
-        if b.live().is_some_and(|k| aside.contains(&k)) {
+        let in_trash = b.kind == BlockKind::PageLink && trashed_pages.contains(&b.extra);
+        if in_trash || b.live().is_some_and(|k| aside.contains(&k)) {
             // `rows` goes by the blocks' places: an empty row, where the block would be.
-            rows.push(egui::Rect::from_min_size(
-                ui.cursor().min,
-                egui::vec2(ui.available_width(), 0.0),
-            ));
+            let size = egui::vec2(ui.available_width(), 0.0);
+            rows.push(Row {
+                rect: egui::Rect::from_min_size(ui.cursor().min, size),
+                shown: false,
+                text: None,
+            });
             continue;
         }
         let at = Place::of(&page.blocks, i, number);
@@ -75,15 +87,20 @@ pub(super) fn blocks_view(
     }
     faces::restore(ui, own_styles);
 
-    let delete = block_selection(
-        ui,
-        page,
-        &rows,
+    let frame = selection::Frame {
+        rows: &rows,
         titles,
-        ed.dragging.is_some(),
-        ed.select_all,
-    );
-    if let Some((from, target)) = ed.drop_place(ui, page, &rows) {
+        behind: &behind,
+        moving: ed.dragging.is_some(),
+        on_handle: ed.on_handle,
+        select_all: ed.select_all,
+        ask: ed.ask,
+    };
+    let caret = selection::follow(ui, page, frame);
+    if page.blocks.len() != ed.count || caret.is_some() {
+        // The selection was removed: the blocks are no longer where they were drawn.
+        ed.new_focus = caret;
+    } else if let Some((from, target)) = ed.drop_place(ui, page, &rows) {
         move_group(&mut page.blocks, from, target);
     } else {
         if let Some(r) = ed.remove
@@ -96,11 +113,12 @@ pub(super) fn blocks_view(
             page.blocks.insert(at, b);
         }
     }
-    if let Some(ids) = delete {
-        page.blocks.retain(|b| !ids.contains(&b.id));
-    }
     if page.blocks.is_empty() && page.database.is_none() {
-        page.blocks.push(Block::new(BlockKind::Paragraph, ""));
+        let b = Block::new(BlockKind::Paragraph, "");
+        if ed.count > 0 {
+            ed.new_focus = Some((b.id.clone(), None));
+        }
+        page.blocks.push(b);
     }
     (ed.new_focus, ed.focus_used)
 }
@@ -135,6 +153,13 @@ struct Editor<'a> {
     insert: Option<(usize, Block)>,
     /// ⌘A in a block whose text was already all selected.
     select_all: bool,
+    /// What the mouse selected over several blocks, and its colours.
+    selected: Option<Span>,
+    colours: Option<Colours>,
+    /// The block whose handle is pressed.
+    on_handle: Option<usize>,
+    /// What the menu of a selected block asks of the selection.
+    ask: Option<Ask>,
 }
 
 /// Where a block is among those of its page.
@@ -177,6 +202,8 @@ struct Drawn {
     /// Where a quote's bar goes.
     quote_x: Option<f32>,
     slash: Option<SlashMenu>,
+    /// Its text and where it is.
+    text: Option<(egui::Pos2, std::sync::Arc<egui::Galley>)>,
 }
 
 /// A text block's line as the keys find it: before this frame's typing, and the caret after.
@@ -188,8 +215,8 @@ struct Typing {
 }
 
 impl Editor<'_> {
-    /// One block: its "+" and handle, its content, then what opens under it. Returns its rect.
-    fn row(&mut self, ui: &mut egui::Ui, b: &mut Block, at: &Place) -> egui::Rect {
+    /// One block: its "+" and handle, its content, then what opens under it. Returns where it is.
+    fn row(&mut self, ui: &mut egui::Ui, b: &mut Block, at: &Place) -> Row {
         let row_key = edit_id(b).with("row");
         let last_rect: Option<egui::Rect> = ui.data(|d| d.get_temp(row_key));
         let hovered = matches!((last_rect, self.pointer), (Some(r), Some(p)) if r.expand2(egui::vec2(0.0, 1.0)).contains(p));
@@ -218,6 +245,11 @@ impl Editor<'_> {
                 egui::Stroke::new(3.0, self.t.text),
             );
         }
+        if !has_text(b.kind) && self.selected.is_some_and(|s| s.contains(at.i)) {
+            let mut content = rect;
+            content.min.x += self.gutter + b.indent as f32 * 26.0;
+            selection::paint_block(ui, content);
+        }
         if is_dragged {
             // The block being moved is dimmed in place.
             ui.painter()
@@ -232,12 +264,17 @@ impl Editor<'_> {
             d.insert_temp(middle_key, middle);
         });
         if b.kind == BlockKind::Toggle && b.checked {
-            toggle_content(ui, &mut b.extra, self.gutter, self.faces, &self.t);
+            let left = self.gutter + b.indent as f32 * 26.0;
+            toggle_content(ui, &mut b.extra, left, self.faces, &self.t);
         }
         if let Some(menu) = &row.inner.slash {
             self.slash_popup(ui, b, at.i, menu);
         }
-        rect
+        Row {
+            rect,
+            shown: true,
+            text: row.inner.text,
+        }
     }
 
     /// What a click on the "+" or the handle does, and the start and end of a move.
@@ -262,7 +299,15 @@ impl Editor<'_> {
         if handle.drag_stopped() {
             self.drag_stopped = true;
         }
-        menu::show(handle, |m| match block_rows(m, b) {
+        if handle.is_pointer_button_down_on() {
+            self.on_handle = Some(i);
+        }
+        let selected = self.colours.filter(|_| self.selected.is_some_and(|s| s.contains(i)));
+        let picked = match selected {
+            Some(colours) => Picked::Across(colours),
+            None => picked_text(ui, b, handle).map_or(Picked::Block, Picked::Chars),
+        };
+        menu::show(handle, |m| match block_rows(m, b, picked) {
             Some(BlockAsk::Comment) => comments_ui::start(ui.ctx(), &self.page_id, &b.id),
             Some(BlockAsk::Duplicate) => {
                 let mut c = b.clone();
@@ -270,6 +315,7 @@ impl Editor<'_> {
                 self.insert = Some((i + 1, c));
             }
             Some(BlockAsk::Remove) => self.remove = Some(i),
+            Some(BlockAsk::Selection(ask)) => self.ask = Some(ask),
             None => {}
         });
     }
@@ -289,7 +335,7 @@ impl Editor<'_> {
                 return Drawn::default();
             }
             BlockKind::Table => {
-                table(ui, b, self.faces, &self.t);
+                self.table(ui, b, at);
                 return Drawn::default();
             }
             BlockKind::Database => {
@@ -320,20 +366,19 @@ impl Editor<'_> {
             }
             BlockKind::Numbered => {
                 let r = marker(ui, 24.0, line);
-                ui.painter().text(
-                    r.center(),
-                    egui::Align2::CENTER_CENTER,
-                    format!("{}.", at.number),
-                    self.faces.block(b.kind),
-                    self.t.text,
-                );
+                // Laid out as the text beside it, to stand on the same line.
+                let number = format!("{}.", at.number);
+                let job = block_job(&number, b.kind, false, false, self.faces, &self.t);
+                let galley = ui.fonts_mut(|f| f.layout_job(job));
+                let left = r.center().x - galley.size().x / 2.0;
+                ui.painter().galley(egui::pos2(left, r.top()), galley, self.t.text);
             }
             BlockKind::Toggle => toggle_arrow(ui, &mut b.checked, line, &self.t),
             BlockKind::Quote => quote_x = Some(marker(ui, 14.0, line).left() + 1.5),
             _ => {}
         }
-        let slash = self.text(ui, b, at, line);
-        Drawn { quote_x, slash }
+        let (slash, text) = self.text(ui, b, at, line);
+        Drawn { quote_x, slash, text: Some(text) }
     }
 
     fn page_link(&mut self, ui: &mut egui::Ui, b: &Block) {
@@ -363,14 +408,15 @@ impl Editor<'_> {
         }
     }
 
-    /// The text of a block and what is typed in it. Returns the "/" menu when it is open.
+    /// The text of a block and what is typed in it. Returns the "/" menu when it is open, and
+    /// the text as drawn.
     fn text(
         &mut self,
         ui: &mut egui::Ui,
         b: &mut Block,
         at: &Place,
         line: f32,
-    ) -> Option<SlashMenu> {
+    ) -> (Option<SlashMenu>, (egui::Pos2, std::sync::Arc<egui::Galley>)) {
         let edit_id = edit_id(b);
         let (was_empty, was_code) = (b.text.is_empty(), b.kind == BlockKind::Code);
         let focused = ui.memory(|m| m.has_focus(edit_id));
@@ -383,7 +429,20 @@ impl Editor<'_> {
             }
         }
         let query_bg = ui.painter().add(egui::Shape::Noop);
-        let out = text_field(ui, b, edit_id, focused, self.dark, self.faces, &self.t);
+        // Only a text with coloured passages needs what it was, for them to follow it.
+        let before = (!b.passages.is_empty() || ui.data(|d| d.get_temp::<Seen>(seen_key(edit_id)).is_some()))
+            .then(|| b.text.clone());
+        let len = b.text.chars().count();
+        let chars = self.selected.and_then(|s| s.chars(at.i, len));
+        let out = text_field(ui, b, edit_id, focused, chars.as_ref(), self.dark, self.faces, &self.t);
+        let on = self.selected.is_some_and(|s| s.goes_on(at.i));
+        if chars.is_some() && (on || len == 0) {
+            selection::paint_line_end(ui, &out, line);
+        }
+        if let Some(before) = before.filter(|t| *t != b.text) {
+            let caret = out.cursor_range.map(|r| r.primary.index.0);
+            follow_typing(ui, b, before, caret, edit_id);
+        }
         note_first_line(ui, out.galley_pos.y + line / 2.0);
         if let Some(menu) = &mut slash {
             menu.anchor = egui::Rect::from_min_size(out.galley_pos, out.galley.size());
@@ -420,7 +479,7 @@ impl Editor<'_> {
             };
             self.keys(ui, b, at, slash.as_ref(), &typing);
         }
-        slash
+        (slash, (out.galley_pos, out.galley))
     }
 
     /// A team space: tells the others where this person writes, and shows where they write.
@@ -467,7 +526,7 @@ impl Editor<'_> {
             && let Some((k, len)) = markdown_shortcut(&b.text)
         {
             b.kind = k;
-            b.text = b.text[len..].to_string();
+            b.set_text(b.text[len..].to_string());
             if k == BlockKind::Divider {
                 b.text.clear();
                 self.insert_below(at.i, Block::new(BlockKind::Paragraph, ""), 0);
@@ -530,16 +589,9 @@ impl Editor<'_> {
         }
         let len = b.text.chars().count();
         let at = cursor.unwrap_or(len).min(len);
-        let byte = b
-            .text
-            .char_indices()
-            .nth(at)
-            .map(|(x, _)| x)
-            .unwrap_or(b.text.len());
-        let tail = b.text[byte..].to_string();
-        b.text.truncate(byte);
         let kind = if list { b.kind } else { BlockKind::Paragraph };
-        self.insert_below(i, Block::new(kind, tail), 0);
+        let after = b.split_off(at, kind);
+        self.insert_below(i, after, 0);
     }
 
     /// An entry of the "/" menu is chosen.
@@ -589,7 +641,7 @@ impl Editor<'_> {
         &self,
         ui: &mut egui::Ui,
         page: &Page,
-        rows: &[egui::Rect],
+        rows: &[Row],
     ) -> Option<(usize, usize)> {
         let drag_id = self.dragging.as_ref()?;
         let let_go = |ui: &egui::Ui| ui.data_mut(|d| d.remove::<String>(self.drag_key));
@@ -600,7 +652,7 @@ impl Editor<'_> {
             let_go(ui);
             return None;
         };
-        let target = rows.iter().filter(|r| r.center().y < p.y).count();
+        let target = rows.iter().filter(|r| r.rect.center().y < p.y).count();
         let useful = target < from || target > from + group_len(&page.blocks, from);
         if useful {
             drop_line(ui, rows, target);
@@ -687,6 +739,19 @@ enum BlockAsk {
     Comment,
     Duplicate,
     Remove,
+    /// Of the selection the block is in.
+    Selection(Ask),
+}
+
+/// What the menu of a block colours.
+#[derive(Clone)]
+enum Picked {
+    /// Its whole text.
+    Block,
+    /// These characters of it.
+    Chars(Range<usize>),
+    /// The selection it is in, over several blocks.
+    Across(Colours),
 }
 
 /// Whether the text of a block of this kind can be highlighted.
@@ -701,9 +766,70 @@ fn has_text(kind: BlockKind) -> bool {
     )
 }
 
+/// The characters selected in a block's text when its handle was pressed, for the menu it
+/// opens: the press takes the keyboard from the text, whose selection then shows no more. None
+/// when the text wasn't being written: an old selection, forgotten, must not come back.
+fn picked_text(ui: &egui::Ui, b: &Block, handle: &egui::Response) -> Option<Range<usize>> {
+    let key = edit_id(b).with("picked");
+    let (pressed, released) = ui.input(|i| (i.pointer.any_pressed(), i.pointer.any_released()));
+    // Pressed with the mouse, or opened with the keyboard.
+    if (pressed && handle.is_pointer_button_down_on()) || (handle.clicked() && !released) {
+        let range = Some(edit_id(b))
+            .filter(|id| ui.memory(|m| m.has_focus(*id)))
+            .and_then(|id| egui::TextEdit::load_state(ui.ctx(), id))
+            .and_then(|s| s.cursor.char_range())
+            .map(|r| (r.primary.index.0, r.secondary.index.0))
+            .map(|(a, z)| a.min(z)..a.max(z))
+            .filter(|r| !r.is_empty());
+        ui.data_mut(|d| d.insert_temp(key, range));
+    }
+    let len = b.text.chars().count();
+    ui.data(|d| d.get_temp::<Option<Range<usize>>>(key))
+        .flatten()
+        .filter(|r| r.end <= len)
+}
+
+/// The texts a coloured block went through while typed in, each with its passages: ⌘Z brings
+/// back a deleted word (egui keeps the texts only), and this its colour.
+type Seen = Vec<(String, Vec<Passage>)>;
+const SEEN_MAX: usize = 200;
+
+fn seen_key(edit_id: egui::Id) -> egui::Id {
+    edit_id.with("coloured-texts")
+}
+
+/// The block's text, `before` this frame, was typed in: its coloured passages follow.
+fn follow_typing(
+    ui: &egui::Ui,
+    b: &mut Block,
+    before: String,
+    caret: Option<usize>,
+    edit_id: egui::Id,
+) {
+    let undone = ui.input(|i| {
+        i.modifiers.command && (i.key_pressed(Key::Z) || i.key_pressed(Key::Y))
+    });
+    let mut seen: Seen = ui.data(|d| d.get_temp(seen_key(edit_id))).unwrap_or_default();
+    let was = std::mem::take(&mut b.passages);
+    let known = seen.iter().rev().find(|s| undone && s.0 == b.text);
+    b.passages = match known {
+        Some((_, passages)) => passages.clone(),
+        None => highlight::follow(&before, &was, &b.text, caret),
+    };
+    for state in [(before, was), (b.text.clone(), b.passages.clone())] {
+        seen.retain(|s| s.0 != state.0);
+        seen.push(state);
+    }
+    let extra = seen.len().saturating_sub(SEEN_MAX);
+    seen.drain(..extra);
+    ui.data_mut(|d| d.insert_temp(seen_key(edit_id), seen));
+}
+
 /// The rows of a block's menu. A live block shows Orchestra's content: it
-/// doesn't turn into a text line, and a copy would show it twice.
-fn block_rows(m: &mut Menu, b: &mut Block) -> Option<BlockAsk> {
+/// doesn't turn into a text line, and a copy would show it twice. `picked`: what is
+/// selected, the only thing « Surligner » then colours; a selection over several blocks is
+/// also what « Supprimer » removes.
+fn block_rows(m: &mut Menu, b: &mut Block, picked: Picked) -> Option<BlockAsk> {
     let mut ask = None;
     let live = b.kind == BlockKind::Live;
     if !live {
@@ -719,29 +845,54 @@ fn block_rows(m: &mut Menu, b: &mut Block) -> Option<BlockAsk> {
     if m.item(Item::new(crate::tr!("Commenter", "Comment")).icon(Icon::Compose)) {
         ask = Some(BlockAsk::Comment);
     }
-    if has_text(b.kind) {
+    let across = matches!(picked, Picked::Across(_));
+    if has_text(b.kind) || across {
         let none = crate::tr!("Aucune couleur", "No color");
-        let row = Item::new(crate::tr!("Surligner", "Highlight")).icon(Icon::Callout);
-        m.sub(row.value(b.highlight.map_or("", HighlightColor::label)), |m| {
+        let label = match picked {
+            Picked::Block => crate::tr!("Surligner", "Highlight"),
+            _ => crate::tr!("Surligner la sélection", "Highlight the selection"),
+        };
+        let (now, any) = match &picked {
+            Picked::Block => (b.colour_of(None), b.is_coloured(None)),
+            Picked::Chars(r) => (b.colour_of(Some(r)), b.is_coloured(Some(r))),
+            Picked::Across(c) => (c.same, c.any),
+        };
+        let mut chosen = None;
+        let row = Item::new(label).icon(Icon::Callout);
+        m.sub(row.value(now.map_or("", HighlightColor::label)), |m| {
             for color in HighlightColor::ALL {
                 let row = Item::new(color.label()).dot(highlight_fill(color, true));
-                if m.choice(row, b.highlight == Some(color)) {
-                    b.highlight = Some(color);
+                if m.choice(row, now == Some(color)) {
+                    chosen = Some(Some(color));
                 }
             }
             m.separator();
-            if m.choice(Item::new(none), b.highlight.is_none()) {
-                b.highlight = None;
+            if m.choice(Item::new(none), !any) {
+                chosen = Some(None);
             }
         });
+        if let Some(color) = chosen {
+            match picked {
+                Picked::Block => b.colour(None, color),
+                Picked::Chars(r) => b.colour(Some(r), color),
+                Picked::Across(_) => ask = Some(BlockAsk::Selection(Ask::Colour(color))),
+            }
+            // What ⌘Z knew of the colours is out of date.
+            m.ctx().data_mut(|d| d.remove::<Seen>(seen_key(edit_id(b))));
+        }
     }
     if !live && m.item(Item::new(crate::tr!("Dupliquer", "Duplicate")).icon(Icon::Plus)) {
         ask = Some(BlockAsk::Duplicate);
     }
     m.separator();
-    let remove = Item::new(crate::tr!("Supprimer", "Delete")).icon(Icon::Trash);
-    if m.item(remove.danger()) {
-        ask = Some(BlockAsk::Remove);
+    let (label, removed) = if across {
+        let label = crate::tr!("Supprimer la sélection", "Delete the selection");
+        (label, BlockAsk::Selection(Ask::Remove))
+    } else {
+        (crate::tr!("Supprimer", "Delete"), BlockAsk::Remove)
+    };
+    if m.item(Item::new(label).icon(Icon::Trash).danger()) {
+        ask = Some(removed);
     }
     ask
 }
@@ -757,56 +908,6 @@ fn divider(ui: &mut egui::Ui, t: &Tone) {
 fn marker(ui: &mut egui::Ui, width: f32, height: f32) -> egui::Rect {
     ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover())
         .0
-}
-
-fn table(ui: &mut egui::Ui, b: &mut Block, faces: Faces, t: &Tone) {
-    if b.table.is_empty() {
-        b.table = vec![vec![String::new(); 2]; 2];
-    }
-    let columns = b.table.iter().map(Vec::len).max().unwrap_or(1).max(1);
-    for row in &mut b.table {
-        row.resize(columns, String::new());
-    }
-    egui::Frame::new()
-        .stroke(egui::Stroke::new(1.0, t.border))
-        .corner_radius(6.0)
-        .inner_margin(6)
-        .show(ui, |ui| {
-            let cell_width = ((ui.available_width() - 12.0) / columns as f32).max(72.0);
-            egui::Grid::new(("page-table", &b.id))
-                .spacing([4.0, 4.0])
-                .show(ui, |ui| {
-                    for (row_index, row) in b.table.iter_mut().enumerate() {
-                        let font = if row_index == 0 {
-                            faces.strong(14.0)
-                        } else {
-                            faces.text(14.0)
-                        };
-                        for cell in row {
-                            let r = ui.add(
-                                egui::TextEdit::singleline(cell)
-                                    .font(font.clone())
-                                    .desired_width(cell_width),
-                            );
-                            note_first_line(ui, r.rect.center().y);
-                        }
-                        ui.end_row();
-                    }
-                });
-            ui.horizontal(|ui| {
-                if ui.small_button(crate::tr!("+ Ligne", "+ Row")).clicked() {
-                    b.table.push(vec![String::new(); columns]);
-                }
-                if ui
-                    .small_button(crate::tr!("+ Colonne", "+ Column"))
-                    .clicked()
-                {
-                    for row in &mut b.table {
-                        row.push(String::new());
-                    }
-                }
-            });
-        });
 }
 
 /// The triangle that opens a toggle list.
@@ -831,10 +932,11 @@ fn toggle_arrow(ui: &mut egui::Ui, open: &mut bool, line: f32, t: &Tone) {
     }
 }
 
-/// What an open toggle list holds.
-fn toggle_content(ui: &mut egui::Ui, text: &mut String, gutter: f32, faces: Faces, t: &Tone) {
+/// What an open toggle list holds, under its title. `left`: the room left of its arrow.
+fn toggle_content(ui: &mut egui::Ui, text: &mut String, left: f32, faces: Faces, t: &Tone) {
+    let font = faces.block(BlockKind::Paragraph);
     ui.horizontal(|ui| {
-        ui.add_space(gutter + 26.0);
+        ui.add_space(left + 26.0);
         ui.add(
             egui::TextEdit::multiline(text)
                 .hint_text(
@@ -842,10 +944,11 @@ fn toggle_content(ui: &mut egui::Ui, text: &mut String, gutter: f32, faces: Face
                         "Liste dépliante vide. Cliquez pour écrire.",
                         "Empty toggle list. Click to write."
                     ))
+                    .font(font.clone())
                     .color(t.tertiary),
                 )
                 .frame(egui::Frame::NONE)
-                .font(faces.block(BlockKind::Paragraph))
+                .font(font)
                 .desired_rows(1)
                 .desired_width(f32::INFINITY),
         );
@@ -946,24 +1049,88 @@ fn slash_keys(ui: &egui::Ui, text: &str, edit_id: egui::Id) -> Option<SlashMenu>
     })
 }
 
-/// The text of a block, in its frame for a callout or code.
+/// Paints the coloured passages behind their letters.
+fn colour_text(job: &mut egui::text::LayoutJob, passages: &[Passage], dark: bool) {
+    if job.text.is_empty() {
+        return;
+    }
+    // Where each passage starts and ends in the text, in bytes.
+    let mut starts = job.text.char_indices().map(|(i, _)| i).chain([job.text.len()]);
+    let mut at = 0;
+    let mut byte = |i: usize| {
+        let found = starts.nth(i - at);
+        at = i + 1;
+        found
+    };
+    let mut edges: Vec<(usize, Option<Color32>)> = vec![(0, None)];
+    for p in passages {
+        let fill = Some(highlight_fill(p.color, dark));
+        if edges.last().is_some_and(|e| e.0 == p.start) {
+            edges.pop();
+        }
+        edges.extend([(p.start, fill), (p.end, None)]);
+    }
+    let edges: Vec<(usize, Option<Color32>)> =
+        edges.into_iter().filter_map(|(i, fill)| Some((byte(i)?, fill))).collect();
+    let mut out = Vec::with_capacity(job.sections.len() + edges.len());
+    for section in std::mem::take(&mut job.sections) {
+        let (from, to) = (section.byte_range.start.0, section.byte_range.end.0);
+        for (k, (start, fill)) in edges.iter().enumerate() {
+            let end = edges.get(k + 1).map_or(job.text.len(), |e| e.0);
+            let (a, z) = (from.max(*start), to.min(end));
+            if a >= z {
+                continue;
+            }
+            let mut part = section.clone();
+            part.byte_range = egui::text::ByteIndex(a)..egui::text::ByteIndex(z);
+            if a > from {
+                part.leading_space = 0.0;
+            }
+            if let Some(fill) = fill {
+                part.format.background = *fill;
+            }
+            out.push(part);
+        }
+    }
+    job.sections = out;
+}
+
+/// The text of a block, in its frame for a callout or code. `selected`: its characters in a
+/// selection over several blocks.
+#[allow(clippy::too_many_arguments)]
 fn text_field(
     ui: &mut egui::Ui,
     b: &mut Block,
     edit_id: egui::Id,
     focused: bool,
+    selected: Option<&Range<usize>>,
     dark: bool,
     faces: Faces,
     t: &Tone,
 ) -> TextEditOutput {
     let kind = b.kind;
     let done = kind == BlockKind::Todo && b.checked;
+    let (whole, passages) = (b.highlight, b.passages.clone());
+    let before = (!passages.is_empty()).then(|| b.text.clone());
     let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
-        let mut job = block_job(buf.as_str(), kind, done, focused, faces, t);
+        let text = buf.as_str();
+        let mut job = block_job(text, kind, done, focused, faces, t);
+        if whole.is_some() || !passages.is_empty() {
+            // Typed in this very frame: the block's passages follow once it is drawn.
+            let moved = match &before {
+                Some(b) if b != text => highlight::follow(b, &passages, text, None),
+                _ => passages.clone(),
+            };
+            let len = text.chars().count();
+            colour_text(&mut job, &highlight::shown(&moved, whole, len), dark);
+        }
         job.wrap.max_width = wrap;
-        ui.fonts_mut(|f| f.layout_job(job))
+        let mut galley = ui.fonts_mut(|f| f.layout_job(job));
+        if let Some(chars) = selected {
+            selection::paint(ui, &mut galley, chars);
+        }
+        galley
     };
-    let highlight = b.highlight.map(|color| highlight_fill(color, dark));
     let mut te = egui::TextEdit::multiline(&mut b.text)
         .id(edit_id)
         .font(faces.block(kind))
@@ -973,9 +1140,6 @@ fn text_field(
         .lock_focus(true)
         .layouter(&mut layouter)
         .frame(egui::Frame::NONE);
-    if let Some(fill) = highlight {
-        te = te.frame(egui::Frame::NONE.fill(fill));
-    }
     if kind != BlockKind::Code {
         te = te.return_key(egui::KeyboardShortcut::new(
             egui::Modifiers::SHIFT,
@@ -983,14 +1147,16 @@ fn text_field(
         ));
     }
     if focused {
-        te = te.hint_text(RichText::new(hint(kind)).color(t.tertiary));
+        // Laid out as the text that will take its place: nothing moves at the first letter.
+        let grey = Tone { text: ui.visuals().weak_text_color(), ..*t };
+        te = te.hint_text(block_job(hint(kind), kind, false, false, faces, &grey));
     }
     // Callout and code: Notion's soft grey (dark #252525, light #F1F1EF; estimated).
-    let soft = highlight.unwrap_or(if dark {
+    let soft = if dark {
         Color32::from_rgb(37, 37, 37)
     } else {
         Color32::from_rgb(241, 241, 239)
-    });
+    };
     let frame = |left, right, y| {
         egui::Frame::new()
             .fill(soft)
@@ -1005,7 +1171,8 @@ fn text_field(
     match kind {
         BlockKind::Callout => {
             let row = |ui: &mut egui::Ui| {
-                ui.label(RichText::new("💡").size(18.0));
+                // As tall as a line, to be level with the first one.
+                ui.label(RichText::new("💡").size(18.0).line_height(Some(faces.line(kind))));
                 te.show(ui)
             };
             frame(12, 16, 14)
@@ -1051,7 +1218,8 @@ fn move_group(blocks: &mut Vec<Block>, from: usize, target: usize) {
 }
 
 /// The blue line where the block being moved would land.
-fn drop_line(ui: &egui::Ui, rows: &[egui::Rect], target: usize) {
+fn drop_line(ui: &egui::Ui, rows: &[Row], target: usize) {
+    let rows: Vec<egui::Rect> = rows.iter().map(|r| r.rect).collect();
     let y = if target == 0 {
         rows[0].top() - 1.0
     } else if target >= rows.len() {
@@ -1086,7 +1254,7 @@ mod tests {
     use egui_kittest::kittest::Queryable;
 
     fn rows(m: &mut Menu, (b, asked): &mut (Block, Option<BlockAsk>)) {
-        if let Some(ask) = block_rows(m, b) {
+        if let Some(ask) = block_rows(m, b, Picked::Block) {
             *asked = Some(ask);
         }
     }
@@ -1112,6 +1280,159 @@ mod tests {
         let color = HighlightColor::ALL[0];
         click(&mut h, color.label());
         assert_eq!(h.state().1.0.highlight, Some(color));
+    }
+
+    /// The colour is behind the letters of the passage only, whatever their style.
+    #[test]
+    fn a_passage_is_painted_behind_its_letters() {
+        let text = "été **gras** 🎉 fin";
+        let t = tone(true);
+        let mut job = block_job(text, BlockKind::Paragraph, false, false, Faces::OURS, &t);
+        let (yellow, green) = (HighlightColor::Yellow, HighlightColor::Green);
+        let passage = |start, end, color| Passage { start, end, color };
+        let passages = [passage(0, 3, yellow), passage(6, 14, green), passage(14, 18, yellow)];
+        colour_text(&mut job, &passages, true);
+        let painted = |color| -> String {
+            let fill = highlight_fill(color, true);
+            let of = job.sections.iter().filter(|s| s.format.background == fill);
+            of.map(|s| &job.text[s.byte_range.start.0..s.byte_range.end.0]).collect()
+        };
+        assert_eq!(painted(yellow), "été fin");
+        assert_eq!(painted(green), "gras** 🎉".chars().take(8).collect::<String>());
+        // Nothing lost: the sections still cover the text, in order.
+        let mut at = 0;
+        for s in &job.sections {
+            assert_eq!(s.byte_range.start.0, at);
+            at = s.byte_range.end.0;
+        }
+        assert_eq!((at, job.text.as_str()), (text.len(), text));
+    }
+
+    /// A page whose third block is being written, between two lines of text.
+    fn written(kind: BlockKind, indent: u8, text: &str) -> egui_kittest::Harness<'static, Page> {
+        let mut page = Page::new("Essai", None);
+        page.blocks.clear();
+        for (kind, indent, text) in [
+            (BlockKind::Bullet, 0, "Haut"),
+            (BlockKind::Bullet, 1, "Haut"),
+            (kind, indent, text),
+            (BlockKind::Paragraph, 0, "Bas"),
+        ] {
+            let mut b = Block::new(kind, text);
+            b.indent = indent;
+            page.blocks.push(b);
+        }
+        let mut focus = Some((page.blocks[2].id.clone(), None));
+        let mut new_col = (String::new(), ColumnKind::Text);
+        let mut h = egui_kittest::Harness::builder().with_size([900.0, 500.0]).build_ui_state(
+            move |ui, page: &mut Page| {
+                let tofu = egui::epaint::text::MissingGlyphPolicy::Tofu;
+                ui.ctx().set_missing_glyph_policy(tofu);
+                if !fonts_ready(ui) {
+                    return;
+                }
+                let (titles, trashed) = (HashMap::new(), HashSet::new());
+                let (asked, actions) = (focus.as_ref(), &mut vec![]);
+                let (_, used) = blocks_view(
+                    ui, page, &titles, &trashed, asked, &mut new_col, actions, &[], BLOCK_GUTTER,
+                );
+                if used {
+                    focus = None;
+                }
+            },
+            page,
+        );
+        h.run_steps(4);
+        h
+    }
+
+    /// Where each letter of `text` is drawn (the bottom left of the line it stands on), its font.
+    fn letters(h: &egui_kittest::Harness<Page>, text: &str) -> Vec<(egui::Pos2, FontId)> {
+        fn read(s: &egui::Shape, text: &str, out: &mut Vec<(egui::Pos2, FontId)>) {
+            match s {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| read(s, text, out)),
+                egui::Shape::Text(t) if t.galley.job.text == text => {
+                    let font = &t.galley.job.sections[0].format.font_id;
+                    for row in &t.galley.rows {
+                        let at = t.pos + row.pos.to_vec2();
+                        out.extend(row.glyphs.iter().map(|g| (at + g.pos.to_vec2(), font.clone())));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut out = vec![];
+        h.output().shapes.iter().for_each(|s| read(&s.shape, text, &mut out));
+        out
+    }
+
+    fn row_of(h: &egui_kittest::Harness<Page>, i: usize) -> egui::Rect {
+        let id = edit_id(&h.state().blocks[i]).with("row");
+        h.ctx.data(|d| d.get_temp(id)).expect("row drawn")
+    }
+
+    const WRITTEN: [BlockKind; 10] = [
+        BlockKind::Paragraph,
+        BlockKind::Heading1,
+        BlockKind::Heading2,
+        BlockKind::Heading3,
+        BlockKind::Todo,
+        BlockKind::Bullet,
+        BlockKind::Numbered,
+        BlockKind::Toggle,
+        BlockKind::Quote,
+        BlockKind::Callout,
+    ];
+
+    /// The grey words of an empty line are where the same words are once typed, and neither
+    /// this line nor the next moves at the first letter.
+    #[test]
+    fn a_hint_is_where_the_text_will_be() {
+        for kind in WRITTEN.into_iter().chain([BlockKind::Code]) {
+            for indent in 0..3 {
+                let words = hint(kind);
+                let (empty, typed) = (written(kind, indent, ""), written(kind, indent, words));
+                let grey = letters(&empty, words);
+                assert_eq!(grey.len(), words.chars().count(), "{kind:?}");
+                assert_eq!(grey, letters(&typed, words), "{kind:?}, level {indent}");
+                assert_eq!(row_of(&empty, 2), row_of(&typed, 2), "{kind:?}, level {indent}");
+                assert_eq!(row_of(&empty, 3), row_of(&typed, 3), "{kind:?}, level {indent}");
+            }
+        }
+    }
+
+    /// The same for what an open toggle list holds, under its title at every level.
+    #[test]
+    fn a_toggle_lists_content_is_under_its_title() {
+        let words = crate::tr!(
+            "Liste dépliante vide. Cliquez pour écrire.",
+            "Empty toggle list. Click to write."
+        );
+        for indent in 0..3 {
+            let open = |content: &str| {
+                let mut h = written(BlockKind::Toggle, indent, "Un titre");
+                h.state_mut().blocks[2].checked = true;
+                h.state_mut().blocks[2].extra = content.into();
+                h.run_steps(3);
+                h
+            };
+            let (empty, typed) = (open(""), open(words));
+            let grey = letters(&empty, words);
+            assert_eq!(grey, letters(&typed, words), "level {indent}");
+            assert_eq!(grey[0].0.x, letters(&empty, "Un titre")[0].0.x, "level {indent}");
+            assert_eq!(row_of(&empty, 3), row_of(&typed, 3), "level {indent}");
+        }
+    }
+
+    /// The number of a line stands on the same line as its text.
+    #[test]
+    fn a_number_stands_on_the_line_of_its_text() {
+        for indent in 0..3 {
+            let h = written(BlockKind::Numbered, indent, "Un point");
+            let (number, text) = (letters(&h, "1."), letters(&h, "Un point"));
+            assert_eq!(number[0].0.y, text[0].0.y, "level {indent}");
+            assert_eq!(number[0].1, text[0].1);
+        }
     }
 
     /// Its content is Orchestra's: it is only commented or taken off the page.

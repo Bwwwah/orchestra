@@ -153,29 +153,36 @@ pub fn lock_workspace() -> WorkspaceLock {
 
 /// The same, for space `id`.
 pub fn lock_workspace_in(id: &str) -> WorkspaceLock {
-    let path = crate::space::dir_of(id).join("workspace.json.lock");
-    let file = (|| {
-        if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir)?;
-        }
-        let mut o = fs::OpenOptions::new();
-        o.create(true).truncate(false).write(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            o.mode(0o600);
-        }
-        let f = o.open(&path)?;
-        f.lock()?;
-        Ok::<_, std::io::Error>(f)
-    })();
-    match file {
+    lock_file(&workspace_path_in(id))
+}
+
+/// Holds `file` for one read-then-write, through `<file>.lock` beside it: several windows
+/// (windows.rs) and MCP servers change the same small files.
+pub fn lock_file(file: &Path) -> WorkspaceLock {
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    let path = file.with_file_name(format!("{name}.lock"));
+    match open_lock(&path).and_then(|f| f.lock().map(|()| f)) {
         Ok(f) => WorkspaceLock(Some(f)),
         Err(e) => {
-            eprintln!("orchestra: workspace not locked ({e})");
+            eprintln!("orchestra: {name} not locked ({e})");
             WorkspaceLock(None)
         }
     }
+}
+
+/// The file `path`, made to be locked and never written.
+pub fn open_lock(path: &Path) -> std::io::Result<fs::File> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let mut o = fs::OpenOptions::new();
+    o.create(true).truncate(false).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600);
+    }
+    o.open(path)
 }
 
 pub fn modified(path: &Path) -> Option<SystemTime> {
@@ -205,35 +212,85 @@ pub fn personal_settings() -> crate::model::Settings {
     load_from(&workspace_path_in(crate::space::LOCAL)).settings
 }
 
-/// Settings changed while working in another space go back to "Mon espace", where they
-/// live; only when they changed since the last time.
-fn keep_personal(settings: &crate::model::Settings) -> std::io::Result<()> {
-    static LAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
-    // The last screen and its page are the shown space's: "Mon espace" keeps its own.
-    let mut personal = settings.clone();
-    personal.take_place(&Default::default());
-    let text = serde_json::to_string(&personal).unwrap_or_default();
-    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-    if *last == text {
-        return Ok(());
+/// The same, as they are on the disk now; None when they can't be read.
+pub fn read_personal() -> Option<crate::model::Settings> {
+    let ws = read_workspace(&workspace_path_in(crate::space::LOCAL)).ok()??;
+    Some(ws.settings)
+}
+
+/// `ours` with what another window changed meanwhile: `base` is what both started from,
+/// `theirs` what is on the disk. Setting by setting: ours when it was changed here, else
+/// theirs. What belongs to the space shown, and the live code (kept out of the file), stay ours.
+pub fn merge_settings(
+    base: &crate::model::Settings,
+    ours: &crate::model::Settings,
+    theirs: &crate::model::Settings,
+) -> crate::model::Settings {
+    use serde_json::Value;
+    /// None: the setting is at its default, which the file leaves out.
+    fn merge(base: Option<&Value>, ours: Option<&Value>, theirs: Option<&Value>) -> Option<Value> {
+        if ours == base {
+            return theirs.cloned();
+        }
+        let (Some(Value::Object(o)), Some(Value::Object(t))) = (ours, theirs) else {
+            return ours.cloned();
+        };
+        let b = base.and_then(Value::as_object);
+        let keys: std::collections::BTreeSet<&String> = o.keys().chain(t.keys()).collect();
+        let merged = keys.into_iter().filter_map(|k| {
+            let v = merge(b.and_then(|b| b.get(k)), o.get(k), t.get(k))?;
+            Some((k.clone(), v))
+        });
+        Some(Value::Object(merged.collect()))
     }
-    let _lock = lock_workspace_in(crate::space::LOCAL);
-    let path = workspace_path_in(crate::space::LOCAL);
-    let mut local = load_from(&path);
-    refuse_stand_in(&local, &path)?;
+    let value = |s| serde_json::to_value(s).ok();
+    let merged = merge(
+        value(base).as_ref(),
+        value(ours).as_ref(),
+        value(theirs).as_ref(),
+    );
+    let read = merged.and_then(|v| serde_json::from_value::<crate::model::Settings>(v).ok());
+    let Some(mut merged) = read else {
+        return ours.clone();
+    };
+    merged.take_place(ours);
+    merged.collab.live_code = ours.collab.live_code.clone();
+    merged
+}
+
+/// Settings changed while working in another space go back to "Mon espace", where they live,
+/// with what another window changed there since `base`. Gives what they are now for both.
+pub fn keep_personal(
+    base: &crate::model::Settings,
+    ours: &crate::model::Settings,
+) -> std::io::Result<crate::model::Settings> {
+    keep_personal_in(&workspace_path_in(crate::space::LOCAL), base, ours)
+}
+
+fn keep_personal_in(
+    path: &Path,
+    base: &crate::model::Settings,
+    ours: &crate::model::Settings,
+) -> std::io::Result<crate::model::Settings> {
+    let _lock = lock_file(path);
+    let mut local = load_from(path);
+    refuse_stand_in(&local, path)?;
+    let merged = merge_settings(base, ours, &local.settings);
+    // The last screen, its page and the reports are the shown space's: "Mon espace" keeps
+    // its own.
+    let mut personal = merged.clone();
     personal.take_place(&local.settings);
-    local.settings = personal;
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
+    let text = |s: &crate::model::Settings| serde_json::to_string(s).unwrap_or_default();
+    if text(&personal) != text(&local.settings) {
+        local.settings = personal;
+        write_atomic(
+            path,
+            serde_json::to_string_pretty(&local)
+                .unwrap_or_default()
+                .as_bytes(),
+        )?;
     }
-    write_atomic(
-        &path,
-        serde_json::to_string_pretty(&local)
-            .unwrap_or_default()
-            .as_bytes(),
-    )?;
-    *last = text;
-    Ok(())
+    Ok(merged)
 }
 
 /// The workspace in file `path` (another space's, for instance).
@@ -270,6 +327,12 @@ pub fn project_folders_in(path: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// The autonomous sessions in the workspace file `path`, none when there is no file yet.
+/// Nothing is written.
+pub fn runs_in(path: &Path) -> Result<Vec<crate::model::RunRecord>, String> {
+    Ok(read_workspace(path)?.map(|ws| ws.runs).unwrap_or_default())
+}
+
 /// Why the workspace file at `path` can't be read; None when it reads, or when there is
 /// none yet. Nothing is written.
 pub fn unreadable(path: &Path) -> Option<String> {
@@ -277,14 +340,13 @@ pub fn unreadable(path: &Path) -> Option<String> {
 }
 
 /// At the window's launch: the first workspace file the app is about to read (« Mon
-/// espace », whose settings follow the person everywhere, then the space shown last time)
+/// espace », whose settings follow the person everywhere, then the space `shown`)
 /// that is there but can't be read, with the cause. The window then refuses to start
 /// rather than open an empty space that would later be saved over the person's pages.
-pub fn launch_problem() -> Option<(PathBuf, String)> {
-    let active = crate::space::load().active;
+pub fn launch_problem(shown: &str) -> Option<(PathBuf, String)> {
     let mut paths = vec![workspace_path_in(crate::space::LOCAL)];
-    if active != crate::space::LOCAL {
-        paths.push(workspace_path_in(&active));
+    if shown != crate::space::LOCAL {
+        paths.push(workspace_path_in(shown));
     }
     paths
         .into_iter()
@@ -720,11 +782,7 @@ pub fn save(ws: &Workspace) -> std::io::Result<()> {
         serde_json::to_string_pretty(ws)
             .unwrap_or_default()
             .as_bytes(),
-    )?;
-    if space_id() != crate::space::LOCAL {
-        keep_personal(&ws.settings)?;
-    }
-    Ok(())
+    )
 }
 
 /// A new file that only this user may read (0600 on Unix), from its creation: the
@@ -817,26 +875,26 @@ fn blocks_with_links(
         } else {
             number = 0
         }
+        let text = b.marked_text();
         let line = match b.kind {
-            BlockKind::Paragraph => b.text.clone(),
-            BlockKind::Heading1 => format!("## {}", b.text),
-            BlockKind::Heading2 => format!("### {}", b.text),
-            BlockKind::Heading3 => format!("#### {}", b.text),
-            BlockKind::Todo => format!("- [{}] {}", if b.checked { "x" } else { " " }, b.text),
-            BlockKind::Bullet => format!("- {}", b.text),
-            BlockKind::Numbered => format!("{}. {}", number, b.text),
+            BlockKind::Paragraph => text,
+            BlockKind::Heading1 => format!("## {}", text),
+            BlockKind::Heading2 => format!("### {}", text),
+            BlockKind::Heading3 => format!("#### {}", text),
+            BlockKind::Todo => format!("- [{}] {}", if b.checked { "x" } else { " " }, text),
+            BlockKind::Bullet => format!("- {}", text),
+            BlockKind::Numbered => format!("{}. {}", number, text),
             BlockKind::Toggle => format!(
                 "<details><summary>{}</summary>\n\n{}\n\n</details>",
-                b.text, b.extra
+                text, b.extra
             ),
-            BlockKind::Quote => b
-                .text
+            BlockKind::Quote => text
                 .lines()
                 .map(|l| format!("> {l}"))
                 .collect::<Vec<_>>()
                 .join("\n"),
-            BlockKind::Callout => format!("> 💡 {}", b.text),
-            BlockKind::Code => format!("```\n{}\n```", b.text),
+            BlockKind::Callout => format!("> 💡 {}", text),
+            BlockKind::Code => format!("```\n{}\n```", text),
             BlockKind::Table => table_to_markdown(&b.table),
             BlockKind::Database => String::new(),
             BlockKind::Divider => "---".to_string(),
@@ -1170,9 +1228,10 @@ pub fn page_from_markdown(md: &str, fallback_title: &str) -> Page {
     let mut page = Page::new(fallback_title, None);
     page.blocks.clear();
     let mut title_taken = false;
-    for rb in parse(&clean(md, 200_000)) {
-        let block = match rb {
-            RBlock::Heading(1, t) if !title_taken => {
+    for rb in parse(&clean(&crate::highlight::hide_tags(md), 200_000)) {
+        let mut block = match rb {
+            RBlock::Heading(1, mut t) if !title_taken => {
+                crate::highlight::drop_tags(&mut t);
                 page.title = t;
                 title_taken = true;
                 continue;
@@ -1201,6 +1260,8 @@ pub fn page_from_markdown(md: &str, fallback_title: &str) -> Page {
             }
             RBlock::Rule => Block::new(BlockKind::Divider, ""),
         };
+        block.take_tags();
+        block.table.iter_mut().flatten().for_each(crate::highlight::drop_tags);
         page.blocks.push(block);
     }
     if page.blocks.is_empty() {
@@ -1297,6 +1358,67 @@ mod tests {
         drop(held);
         assert!(other.try_lock().is_ok(), "given back");
         drop(elsewhere);
+    }
+
+    /// Two windows started from the same settings: each keeps its own change, and takes the
+    /// other's, down to the fields of a group.
+    #[test]
+    fn settings_changed_in_two_windows_are_merged() {
+        let mut base = crate::model::Settings::default();
+        base.collab.author = "Alice".into();
+        let (mut ours, mut theirs) = (base.clone(), base.clone());
+        ours.theme = "dark".into();
+        ours.collab.server_on = true;
+        ours.last_page = "p-ours".into();
+        theirs.language = "en".into();
+        theirs.collab.author = String::new();
+        theirs.last_page = "p-theirs".into();
+        let merged = merge_settings(&base, &ours, &theirs);
+        assert_eq!((merged.theme.as_str(), merged.language.as_str()), ("dark", "en"));
+        assert!(merged.collab.server_on);
+        assert_eq!(merged.collab.author, "", "emptied there");
+        assert_eq!(merged.last_page, "p-ours", "the space shown's own");
+        // Changed on both sides: this window's, the last to write.
+        theirs.theme = "light".into();
+        assert_eq!(merge_settings(&base, &ours, &theirs).theme, "dark");
+    }
+
+    /// Windows of other spaces keeping settings while « Mon espace » is being written: no
+    /// setting and no page is lost.
+    #[test]
+    fn settings_and_pages_written_at_once_are_all_kept() {
+        let dir = export_dir();
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("workspace.json");
+        fs::write(&path, serde_json::to_string(&Workspace::default()).unwrap()).unwrap();
+        let base = load_from(&path).settings;
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                for n in 0..20 {
+                    let _lock = lock_file(&path);
+                    let mut ws = load_from(&path);
+                    ws.create_page(&format!("Page {n}"), None);
+                    write_atomic(&path, serde_json::to_string(&ws).unwrap().as_bytes()).unwrap();
+                }
+            });
+            let keep = |change: fn(&mut crate::model::Settings, usize)| {
+                let (mut base, path) = (base.clone(), &path);
+                s.spawn(move || {
+                    for n in 0..20 {
+                        let mut ours = base.clone();
+                        change(&mut ours, n);
+                        base = keep_personal_in(path, &base, &ours).unwrap();
+                    }
+                });
+            };
+            keep(|s, n| s.workspace_name = format!("Nom {n}"));
+            keep(|s, n| s.collab.author = format!("Auteur {n}"));
+        });
+        let ws = load_from(&path);
+        assert_eq!(ws.pages.len(), 20);
+        assert_eq!(ws.settings.workspace_name, "Nom 19");
+        assert_eq!(ws.settings.collab.author, "Auteur 19");
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     fn export_dir() -> PathBuf {

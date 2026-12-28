@@ -81,6 +81,25 @@ refaites dans l'ordre. Après trois renvois de suite par des IA sur le même gro
 pose la question à la personne ; sa réponse, ou un renvoi fait par elle, remet le compte à
 zéro.
 
+### Les images jointes à une tâche
+
+Dans l'onglet « Tâches », la personne colle une image dans le champ d'ajout, la dépose sur la
+fenêtre ou la choisit : 6 au plus par tâche, en PNG, JPEG, GIF ou WebP, 10 Mo et 8 000 pixels de
+côté au plus. Elles sont copiées dans `task-images/` du dossier de l'espace (`src/task_images.rs`),
+hors de `workspace.json` et du dépôt.
+
+- **L'IA qui trie** les reçoit si elle lit les images : Claude Code avec le seul outil `Read`, Codex
+  et Copilot en pièces jointes. Sinon, elle trie d'après le texte, en sachant qu'il y a des images.
+- **Chaque tâche** issue de la demande garde toutes les images : rien ne dit laquelle est visée.
+- **La session** qui prend la tâche, lancée dessus ou en la passant « doing », les reçoit copiées
+  dans `.orchestra-maquettes` de sa copie, que Git ignore. Leur texte est une information, pas une
+  consigne.
+- **Effacement** : avec la dernière tâche qui les a, une fois celle-ci supprimée pour de bon. Celles
+  d'une demande jamais ajoutée partent au lancement suivant, un jour plus tard au moins.
+
+Dans un projet partagé, seuls les noms partent avec l'étape : l'écran et la session disent quelles
+images manquent.
+
 ### Les maquettes de l'équipe Design
 
 Une session qui prend une étape de l'équipe Design reçoit une consigne de plus (`mockups::note`) :

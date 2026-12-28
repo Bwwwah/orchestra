@@ -15,6 +15,7 @@ mod choice;
 mod code_review;
 mod dashboard;
 mod folded;
+pub(super) mod folder;
 mod goal;
 mod head;
 mod launch;
@@ -29,6 +30,7 @@ mod suggest;
 mod sync_ui;
 mod task_cards;
 mod task_debate;
+mod task_pictures;
 mod task_select;
 mod tasks;
 pub(super) use launch::task_block;
@@ -1092,6 +1094,8 @@ pub(super) struct Cx<'a> {
     pub team: super::members_ui::TeamCx,
     /// The space's teams (`Workspace::teams`), offered for a task.
     pub teams: Vec<crate::model::Team>,
+    /// The AI planned for each task whose team chooses by itself (`NotesApp::team_picks`).
+    pub planned: Vec<(String, crate::team_ai::pick::Pick)>,
     /// The AIs added by hand, offered for a task.
     pub own_ais: Vec<crate::own_ai::OwnAi>,
     /// The « … » button of that head, for the caller to put the menu under
@@ -1300,6 +1304,13 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
     }
     if asks.plug_ai {
         cx.actions.push(Action::ShowAiSettings);
+    }
+    if let Some(ask) = asks.folder {
+        let id = cx.page_id.to_string();
+        cx.actions.push(match ask {
+            folder::FolderAsk::Browse => Action::PickFolder(id),
+            folder::FolderAsk::Set(folder) => Action::SetFolder(id, folder),
+        });
     }
     ui.add_space(12.0);
     // The rest in tabs: the overview (where it stands, what is left, the sessions) is what
@@ -2834,6 +2845,25 @@ mod new_step_field_tests {
         assert!(h.query_by_label("Renvoyer à Développement…").is_none());
     }
 
+    /// The details of a task whose team chooses by itself say which AI is planned, and why.
+    #[test]
+    fn the_ai_planned_by_the_team_is_said_in_the_details() {
+        let mut h = harness(|ui, cx| {
+            steps_card(ui, cx, 0.0);
+        });
+        let id = h.state_mut().pr.add_step("Coder", "moi");
+        let why = "tâche courte".to_string();
+        let pick = crate::team_ai::pick::Pick { agent: crate::auto::Agent::Codex, why };
+        h.state_mut().planned = vec![(id, pick)];
+        h.run();
+        h.get_by_label("Coder").click();
+        h.run();
+        h.get_by_label("IA prévue : Codex (tâche courte).");
+        h.state_mut().planned.clear();
+        h.run();
+        assert!(h.query_by_label_contains("IA prévue").is_none());
+    }
+
     /// In a group, a Tests sub-task offers it too, once its turn has come; the one to do
     /// again says why.
     #[test]
@@ -2886,6 +2916,7 @@ mod new_step_field_tests {
         debates: Vec<GroupDebate>,
         /// The space's teams, offered for a task.
         teams: Vec<crate::model::Team>,
+        planned: Vec<(String, crate::team_ai::pick::Pick)>,
         /// Drawn only once the app's fonts are in (the card's labels need them).
         draw: bool,
     }
@@ -2929,6 +2960,7 @@ mod new_step_field_tests {
                     answered: &mut s.answered,
                     team: Default::default(),
                     teams: s.teams.clone(),
+                    planned: s.planned.clone(),
                     own_ais: vec![],
                     menu_button: None,
                 };
@@ -3396,7 +3428,7 @@ mod new_step_field_tests {
     fn sent(h: &Harness<S>) -> Vec<String> {
         use super::super::ai_fill::{AiReq, take_requests};
         let sort = |r| match r {
-            AiReq::Sort { page_id, text, .. } if page_id == "p1" => Some(text),
+            AiReq::Sort { page_id, wish, .. } if page_id == "p1" => Some(wish.text),
             _ => None,
         };
         take_requests(&h.ctx).into_iter().filter_map(sort).collect()
@@ -3462,6 +3494,296 @@ mod new_step_field_tests {
         h.run_steps(2);
         assert!(tasks_shown(&h.ctx, "p1"));
         h.get_by_label("L'IA l'a rangée dans Tests");
+        click(&mut h, "Annuler");
+        assert!(h.state().pr.steps.is_empty());
+    }
+
+    /// Not sorted in time: the text is kept, to be sent again, added as it is or taken back.
+    /// While the AI is at it, the person can add it without waiting.
+    #[test]
+    fn a_request_not_sorted_is_sent_again_or_added() {
+        let mut h = tasks_tab();
+        let note = "Une longue note, avec des détails";
+        let fail = |h: &mut Harness<S>| {
+            h.state_mut().ai.sort_failed("p1", note.into(), "l'IA met trop de temps".into());
+            h.run_steps(3);
+            h.get_by_label(
+                "L'IA n'a pas rangé cette demande : l'IA met trop de temps. Ton texte est gardé.",
+            );
+        };
+        fail(&mut h);
+        click(&mut h, "Réessayer");
+        assert_eq!(sent(&h), [note]);
+        assert!(h.state().ai.sorting_in("p1").is_empty() && h.state().pr.steps.is_empty());
+
+        fail(&mut h);
+        click(&mut h, "Ajouter telle quelle");
+        assert_eq!(h.state().pr.steps[0].title, note);
+        h.get_by_label("Tâche ajoutée sans équipe");
+        click(&mut h, "Annuler");
+        assert!(h.state().pr.steps.is_empty());
+
+        fail(&mut h);
+        click(&mut h, "Annuler");
+        assert!(h.state().ai.sorting_in("p1").is_empty());
+        ask_task(&mut h, "");
+        assert_eq!(sent(&h), [note]);
+
+        let new = super::super::ai_sort::Target::New;
+        h.state_mut().ai.sort_forever("p1", note, new);
+        h.run_steps(3);
+        click(&mut h, "Ajouter sans attendre");
+        assert_eq!(h.state().pr.steps[0].title, note);
+        assert!(h.state().ai.sorting_in("p1").is_empty() && sent(&h).is_empty());
+    }
+
+    /// The pictures sent to the AI with each request for project « p1 » since the last call.
+    fn sent_pictures(h: &Harness<S>) -> Vec<crate::project::StepImages> {
+        use super::super::ai_fill::{AiReq, take_requests};
+        let sort = |r| match r {
+            AiReq::Sort { page_id, wish, .. } if page_id == "p1" => Some(wish.images),
+            _ => None,
+        };
+        take_requests(&h.ctx).into_iter().filter_map(sort).collect()
+    }
+
+    /// Waits until the pictures being joined are all there.
+    fn pictures_in(h: &mut Harness<S>) {
+        for _ in 0..500 {
+            h.run_steps(1);
+            if h.query_by_label("Une image arrive…").is_none() {
+                return h.run_steps(2);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("the pictures never come");
+    }
+
+    #[derive(Debug)]
+    struct Dropped(std::path::PathBuf);
+
+    impl egui::DroppedFile for Dropped {
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+        fn bytes(&self) -> Result<Vec<u8>, String> {
+            std::fs::read(&self.0).map_err(|e| e.to_string())
+        }
+    }
+
+    /// Drops files with these contents on the window.
+    fn drop_files(h: &mut Harness<S>, c: &crate::mockups::tests::Copy, files: &[(&str, Vec<u8>)]) {
+        let dropped = |(name, bytes): &(&str, Vec<u8>)| -> egui::DroppedFileHandle {
+            std::sync::Arc::new(Dropped(c.root().join(c.file(name, bytes))))
+        };
+        h.input_mut().dropped_files = files.iter().map(dropped).collect();
+        pictures_in(h);
+    }
+
+    /// Dropped on the window or pasted in the field: shown with a cross, then sent with the
+    /// text, or kept with the task when no AI is asked.
+    #[test]
+    fn pictures_are_joined_to_a_new_task() {
+        use crate::mockups::tests::{Copy, png};
+        crate::store::test_data_dir();
+        let c = Copy::new();
+        let mut h = tasks_tab();
+        let there = |name: &String| crate::task_images::dir().join(name).is_file();
+        h.get_by_label("Joindre une image");
+        let files = [("a.png", png(8, 8, 1)), ("notes.txt", b"du texte".to_vec()), ("b.png", png(8, 8, 2))];
+        drop_files(&mut h, &c, &files);
+        // In a row, whatever the crosses over them.
+        let top = |label: &str| h.get_by_label(label).rect().top();
+        assert_eq!(top("Ouvrir l'image 1"), top("Ouvrir l'image 2"));
+        h.get_by_label("« notes.txt » n'est pas jointe : ce n'est pas une image PNG, JPEG, GIF ou WebP");
+        // A picture alone isn't a task.
+        ask_task(&mut h, "");
+        assert!(sent_pictures(&h).is_empty());
+        // Pasted, once the field has the focus.
+        let pasted = egui::ColorImage::filled([5, 3], egui::Color32::RED);
+        h.event(egui::Event::PasteImage(std::sync::Arc::new(pasted)));
+        pictures_in(&mut h);
+        h.get_by_label("Ouvrir l'image 3");
+        click(&mut h, "Retirer l'image 1");
+        assert!(h.query_by_label("Ouvrir l'image 3").is_none());
+
+        ask_task(&mut h, "Corriger ceci");
+        let images = sent_pictures(&h).remove(0);
+        assert!(images.here() && images.files.len() == 2 && images.files.iter().all(there));
+        assert_eq!(std::fs::read(crate::task_images::dir().join(&images.files[0])).unwrap(), png(8, 8, 2));
+        // The field has none left for the next one.
+        assert!(h.query_by_label("Ouvrir l'image 1").is_none());
+        ask_task(&mut h, "Relire");
+        assert!(sent_pictures(&h)[0].is_empty());
+
+        // Given up: they come back in the field with the text, then go with a task added by hand.
+        let wish = super::super::ai_sort::Wish { text: "Corriger ceci".into(), images: images.clone() };
+        h.state_mut().ai.sort_failed("p1", wish, "trop long".into());
+        h.run_steps(3);
+        h.get_by_label("2 images jointes");
+        click(&mut h, "Annuler");
+        h.get_by_label("Ouvrir l'image 2");
+        h.state_mut().pr.new_tasks = crate::project::NewTasks::Manual;
+        ask_task(&mut h, "");
+        let s = &h.state().pr.steps[0];
+        assert_eq!((s.title.as_str(), &s.images), ("Corriger ceci", &images));
+    }
+
+    /// Past the limit, the others are refused and their files don't stay.
+    #[test]
+    fn a_task_has_a_few_pictures_at_most() {
+        use crate::mockups::tests::{Copy, png};
+        crate::store::test_data_dir();
+        let c = Copy::new();
+        let mut h = tasks_tab();
+        let names: Vec<String> = (0..8).map(|i| format!("{i}.png")).collect();
+        let files: Vec<_> = names.iter().zip(1..).map(|(n, i)| (n.as_str(), png(4, 4, i))).collect();
+        drop_files(&mut h, &c, &files);
+        h.get_by_label("Ouvrir l'image 6");
+        assert!(h.query_by_label("Ouvrir l'image 7").is_none());
+        h.get_by_label("6 images au plus par tâche");
+        // Those of a request given up come on top: nothing is sent until some are taken out.
+        let images = crate::project::StepImages::of(vec![format!("{:032x}.png", 9)]);
+        let wish = super::super::ai_sort::Wish { text: "Encore".into(), images };
+        h.state_mut().ai.sort_failed("p1", wish, "trop long".into());
+        h.run_steps(3);
+        click(&mut h, "Annuler");
+        h.get_by_label("6 images au plus par tâche : retires-en 1.");
+        ask_task(&mut h, "");
+        assert!(sent_pictures(&h).is_empty());
+        click(&mut h, "Retirer l'image 1");
+        ask_task(&mut h, "");
+        assert_eq!(sent_pictures(&h)[0].files.len(), 6);
+    }
+
+    /// In the details of a task: its pictures, or where they are.
+    #[test]
+    fn the_details_show_the_pictures_or_say_they_are_missing() {
+        use crate::mockups::tests::png;
+        crate::store::test_data_dir();
+        let dir = crate::task_images::dir();
+        let name = crate::task_images::add(&dir, &png(8, 8, 3)).unwrap();
+        let mut h = tasks_tab();
+        let pr = &mut h.state_mut().pr;
+        pr.add_step("Relire", "moi");
+        pr.steps[0].images = crate::project::StepImages::of(vec![name.clone(), format!("{:032x}.png", 8)]);
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::Label, "Relire").click();
+        h.run_steps(24);
+        h.get_by_label("Ouvrir l'image 1");
+        h.get_by_label("1 image(s) introuvable(s) : le fichier n'est plus sur cet ordinateur.");
+        // Received from another computer of a shared project.
+        h.state_mut().pr.steps[0].images.on = "un autre".into();
+        h.run_steps(3);
+        assert!(h.query_by_label("Ouvrir l'image 1").is_none());
+        h.get_by_label(
+            "2 image(s) non visible(s) ici : elles sont restées sur l'ordinateur où la tâche a été écrite.",
+        );
+        crate::task_images::remove(&dir, [&name]);
+    }
+
+    /// Shift+Enter starts a line, a pasted text keeps its own, and Enter sends them all.
+    #[test]
+    fn a_new_task_is_written_on_several_lines() {
+        let mut h = tasks_tab();
+        super::open_new_step(&h.ctx, "p1");
+        h.run_steps(3);
+        h.event(egui::Event::Text("Un export :".into()));
+        h.run_steps(2);
+        h.key_press_modifiers(egui::Modifiers::SHIFT, Key::Enter);
+        h.run_steps(2);
+        assert!(sent(&h).is_empty());
+        h.event(egui::Event::Paste("- le PDF\n- les images".into()));
+        h.run_steps(2);
+        h.key_press(Key::Enter);
+        h.run_steps(4);
+        assert_eq!(sent(&h), ["Un export :\n- le PDF\n- les images"]);
+        // The field is empty and still has the focus.
+        h.event(egui::Event::Text("Relire".into()));
+        h.run_steps(2);
+        h.key_press(Key::Enter);
+        h.run_steps(4);
+        assert_eq!(sent(&h), ["Relire"]);
+    }
+
+    /// The field grows with the text, up to eight lines, and the team and « Ajouter » stay in
+    /// view, beside it or under it on a narrow window.
+    #[test]
+    fn the_new_task_field_grows_then_scrolls() {
+        for width in [1100.0, 480.0] {
+            let mut h = tasks_tab();
+            h.set_size(egui::vec2(width, 900.0));
+            h.run_steps(4);
+            // What is under the card goes down as much as the field grows.
+            let under = |h: &Harness<S>| h.get_by_label("Aucune tâche pour l'instant.").rect().top();
+            let empty = under(&h);
+            super::open_new_step(&h.ctx, "p1");
+            h.run_steps(3);
+            let mut grown = vec![];
+            for text in ["Un mot", "\ndeux\ntrois", &"\nmot".repeat(20), &"mot ".repeat(750)] {
+                h.event(egui::Event::Paste(text.into()));
+                h.run_steps(6);
+                grown.push(under(&h) - empty);
+                let screen = h.ctx.content_rect();
+                for name in ["Ajouter", "Équipe de la nouvelle tâche : L'IA choisit l'équipe"] {
+                    let r = h.get_by_label(name).rect();
+                    assert!(screen.contains_rect(r), "{name} at {r:?}, {width} wide");
+                }
+            }
+            assert!(grown[0].abs() < 1.0, "one line at first: {grown:?}");
+            assert!(grown[1] > 30.0 && grown[2] > grown[1] + 60.0, "{grown:?}");
+            assert!((grown[3] - grown[2]).abs() < 1.0, "it scrolls: {grown:?}");
+            // The end, where the person writes, is in view.
+            h.run_steps(60);
+            let written = |n: &egui_kittest::Node| n.value().is_some_and(|v| v.starts_with("Un mot"));
+            let field = h.get_all_by_role(egui::accesskit::Role::MultilineTextInput).find(written);
+            let bottom = field.unwrap().rect().bottom();
+            assert!(bottom < under(&h), "{bottom}, {}", under(&h));
+            click(&mut h, "Ajouter");
+            let text = sent(&h).remove(0);
+            assert!(text.starts_with("Un mot\ndeux\ntrois\nmot") && text.chars().count() > 3000);
+            // Pasted at once in the empty field too.
+            super::open_new_step(&h.ctx, "p1");
+            h.run_steps(3);
+            h.event(egui::Event::Paste("Un mot ".repeat(430)));
+            h.run_steps(60);
+            let field = h.get_all_by_role(egui::accesskit::Role::MultilineTextInput).find(written);
+            let bottom = field.unwrap().rect().bottom();
+            assert!(bottom < under(&h), "{bottom}, {}", under(&h));
+        }
+    }
+
+    /// Its end would be lost: it is said, and nothing is sent.
+    #[test]
+    fn a_text_too_long_is_not_sent() {
+        use crate::sync::split::TEXT_MAX;
+        let mut h = tasks_tab();
+        ask_task(&mut h, &"a".repeat(TEXT_MAX + 1));
+        h.get_by_label_contains("Texte trop long : 20001 caractères, 20000 au plus.");
+        assert!(sent(&h).is_empty() && h.state().pr.steps.is_empty());
+    }
+
+    /// A note that asks for several things: a row for each, without order nor teams left out.
+    #[test]
+    fn the_requests_of_a_note_are_read_over_then_added() {
+        let mut h = tasks_tab();
+        h.state_mut().pr.new_tasks = crate::project::NewTasks::Auto;
+        propose(&mut h);
+        let p = &mut h.state_mut().ai.splits.get_mut("p1").unwrap()[0];
+        p.parts = vec!["le PDF".into(), "le document vide".into()];
+        p.subtasks[1].after.clear();
+        h.run_steps(3);
+        h.get_by_label("Ta note contient plusieurs demandes : une tâche pour chacune");
+        assert!(h.query_by_label("commence tout de suite").is_none());
+        assert!(h.query_by_label_contains("Sans Design").is_none());
+        assert!(h.query_by_label("Lancer un débat").is_none());
+        h.get_by_label("Garder une seule tâche");
+        click(&mut h, "Ajouter les 2 tâches");
+        let pr = &h.state().pr;
+        let got: Vec<_> = pr.steps.iter().map(|s| s.description.as_str()).collect();
+        assert_eq!(got, ["le PDF", "le document vide"]);
+        assert!(pr.groups.is_empty());
+        h.get_by_label("2 tâches ajoutées");
         click(&mut h, "Annuler");
         assert!(h.state().pr.steps.is_empty());
     }
@@ -3670,6 +3992,7 @@ mod new_step_field_tests {
         };
         let p = super::super::ai_sort::Proposal {
             text: "Un export PDF".into(),
+            images: Default::default(),
             title: "Export".into(),
             subtasks: vec![
                 subtask("Export : écrire le PDF", "dev", &[]),
@@ -3682,6 +4005,7 @@ mod new_step_field_tests {
             step: None,
             group: None,
             decided: String::new(),
+            parts: vec![],
         };
         h.state_mut().ai.splits.insert("p1".into(), vec![p]);
         h.run_steps(3);

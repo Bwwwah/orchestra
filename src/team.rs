@@ -2178,8 +2178,10 @@ pub fn http_base(url: &str) -> String {
 /// What the server says of its space goes into the list: its name, its AI rule, the role
 /// given here. The invitation is spent.
 fn remember(space_id: &str, info: &SpaceInfo, role: Role, ais: Vec<crate::space::SpaceAi>) {
-    let mut list = crate::space::load();
-    if let Some(s) = list.spaces.iter_mut().find(|s| s.id == space_id) {
+    let _ = crate::space::edit(|list| {
+        let Some(s) = list.spaces.iter_mut().find(|s| s.id == space_id) else {
+            return;
+        };
         if !info.name.trim().is_empty() {
             s.name = info.name.clone();
         }
@@ -2201,8 +2203,7 @@ fn remember(space_id: &str, info: &SpaceInfo, role: Role, ais: Vec<crate::space:
         if let crate::space::SpaceKind::Server { invite, .. } = &mut s.kind {
             invite.clear();
         }
-        let _ = crate::space::save(&list);
-    }
+    });
 }
 
 /// For the other modules' tests: a fresh space and one member let in by invitation (their

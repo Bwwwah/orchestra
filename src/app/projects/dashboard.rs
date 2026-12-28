@@ -120,13 +120,8 @@ impl NotesApp {
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 let busy = folder_picker::busy();
-                                let browse = ui
-                                    .add_enabled(!busy, egui::Button::new(crate::tr!("Parcourir…", "Browse…")))
-                                    .on_hover_text(crate::tr!("Choisir le dossier dans le Finder / l'explorateur", "Pick the folder in the Finder / file explorer"))
-                                    .on_disabled_hover_text(crate::tr!("Fenêtre de choix ouverte", "Picker window open"));
-                                if browse.clicked() {
-                                    let start = crate::project::normalize_folder(folder.trim());
-                                    folder_picker::start(ui.ctx(), "new-project", crate::tr!("Dossier du projet", "Project folder"), start.is_dir().then_some(start).or_else(dirs::home_dir));
+                                if folder::browse_button(ui, folder.trim().is_empty()) {
+                                    folder::browse(ui.ctx(), "new-project", folder);
                                 }
                                 let fr = ui.add(egui::TextEdit::singleline(folder).hint_text(crate::tr!("~/Code/mon-projet", "~/Code/my-project")).font(faces::Faces::OURS.code(13.0)).desired_width(f32::INFINITY));
                                 if title.is_empty() && folder.is_empty() && !fr.has_focus() && !busy {

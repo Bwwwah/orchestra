@@ -71,16 +71,16 @@ fn thumbnail(ui: &mut egui::Ui, k: &Kept) {
     }
 }
 
-/// The PNG picture at `path`, made to fit in `max` pixels.
+/// The picture at `path` (PNG, JPEG, GIF or WebP), made to fit in `max` pixels.
 pub(super) fn load(
     ctx: &egui::Context,
     path: &std::path::Path,
     max: (usize, usize),
 ) -> Option<egui::TextureHandle> {
-    let bytes = std::fs::read(path).ok()?;
-    let picture = eframe::icon_data::from_png_bytes(&bytes).ok()?;
-    let (w, h) = (picture.width as usize, picture.height as usize);
-    let (small_w, small_h, rgba) = shrink(&picture.rgba, w, h, max);
+    // By what is in the file: its name may say otherwise.
+    let picture = image::load_from_memory(&std::fs::read(path).ok()?).ok()?.into_rgba8();
+    let (w, h) = (picture.width() as usize, picture.height() as usize);
+    let (small_w, small_h, rgba) = shrink(&picture, w, h, max);
     let image = egui::ColorImage::from_rgba_unmultiplied([small_w, small_h], &rgba);
     Some(ctx.load_texture(path.display().to_string(), image, egui::TextureOptions::LINEAR))
 }

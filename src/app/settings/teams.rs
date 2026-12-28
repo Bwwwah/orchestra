@@ -27,6 +27,8 @@ pub(in crate::app) enum TeamAct {
         ai: String,
         model: String,
     },
+    /// The team chooses which of its AIs takes a task, or no longer does.
+    AutoAi(bool),
     /// The skill is added to the team's, or taken out of them.
     Skill(String),
     /// The Design team prepares this many mockups for a task.
@@ -44,6 +46,7 @@ pub(in crate::app) fn apply(team: &mut Team, act: &TeamAct) -> bool {
         TeamAct::Remove(i) => team.remove_member(*i),
         TeamAct::Account { ai, account } => team.set_account(ai, account),
         TeamAct::Model { ai, model } => team.set_model(ai, model),
+        TeamAct::AutoAi(on) => team.set_auto_ai(*on),
         TeamAct::Skill(name) => team.toggle_skill(name),
         TeamAct::Mockups(n) => team.set_mockups(*n),
         TeamAct::Prepare => false,
@@ -208,6 +211,7 @@ pub(in crate::app) fn team_card(ui: &mut egui::Ui, team: &Team, offer: &Offer) -
                 ui.push_id(("member", i), |ui| member_row(ui, i, m, offer, &mut act));
             }
             add_member(ui, team, offer, true, &mut act);
+            auto_ai_row(ui, team, &mut act);
             subtitle(ui, crate::tr!("Skills", "Skills"));
             team_skills(ui, team, offer, &mut act);
             if team.id == crate::teams::DESIGN {
@@ -238,7 +242,37 @@ pub(in crate::app) fn ai_members(
         }
     }
     add_member(ui, team, offer, false, &mut act);
+    auto_ai_row(ui, team, &mut act);
     act
+}
+
+/// « Automatique »: the team chooses which of its AIs takes a task. Nothing while there is
+/// only one to choose from.
+fn auto_ai_row(ui: &mut egui::Ui, team: &Team, act: &mut Option<TeamAct>) {
+    let ais = team.members.iter().filter(|m| !m.ai.is_empty()).count();
+    if ais < 2 && !team.auto_ai {
+        return;
+    }
+    let name = crate::tr!("Choix de l'IA : automatique", "Choice of the AI: automatic");
+    let help = if team.auto_ai {
+        crate::tr!(
+            "Pour chaque tâche, une IA de cette équipe, selon la difficulté, les images à regarder et ce qui reste de son abonnement. L'IA que tu choisis pour une tâche passe toujours avant.",
+            "For each task, an AI of this team, from how hard it is, the pictures to look at and what is left of its subscription. The AI you choose for a task always comes first."
+        )
+    } else {
+        crate::tr!(
+            "Désactivé : l'IA du projet si elle est dans l'équipe, sinon la première de la liste qui peut travailler ici.",
+            "Off: the project's AI if it is in the team, else the first of the list that can work here."
+        )
+    };
+    let (_, look) = super::screen_look();
+    let mut on = team.auto_ai;
+    let r = kit::setting_row(ui, name, Some(help), |ui| {
+        super::named(ui, name, |ui| super::switch(ui, &mut on, &look))
+    });
+    if r.changed() {
+        *act = Some(TeamAct::AutoAi(on));
+    }
 }
 
 /// A member's row: their chip and name; for an AI, the account it works on; then « × ».
@@ -692,6 +726,27 @@ mod tests {
         assert_eq!(t.color, "#22D3EE");
         assert_eq!(t.members.len(), 3);
         assert_eq!(t.members[0].account, "pro-2");
+    }
+
+    /// Offered once there are several AIs to choose from, off until then.
+    #[test]
+    fn a_team_of_several_ais_can_choose_by_itself() {
+        const AUTO: &str = "Choix de l'IA : automatique";
+        let switch = |h: &Harness<'static, S>| {
+            h.query_by_role_and_label(egui::Role::Switch, AUTO).is_some()
+        };
+        let mut t = dev();
+        assert!(!t.auto_ai && !switch(&harness(t.clone(), offer())));
+        t.add_ai(Ai::Codex.key());
+        let mut h = harness(t.clone(), offer());
+        h.get_by_role_and_label(egui::Role::Switch, AUTO).click();
+        h.run();
+        assert_eq!(h.state().act, Some(TeamAct::AutoAi(true)));
+        assert!(apply(&mut t, &TeamAct::AutoAi(true)) && !apply(&mut t, &TeamAct::AutoAi(true)));
+        assert!(t.auto_ai);
+        // Still there to be switched off once a single AI is left.
+        t.remove_member(1);
+        assert!(switch(&harness(t, offer())));
     }
 
     #[test]

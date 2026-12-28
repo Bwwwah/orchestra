@@ -886,6 +886,7 @@ fn with_account_record<T>(id: &str, f: impl FnOnce(&mut Option<String>) -> T) ->
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = ONE.lock_or_recover();
     let file = account_record_file();
+    let _lock = crate::store::lock_file(&file);
     let mut all: AccountRecord = std::fs::read_to_string(&file)
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())

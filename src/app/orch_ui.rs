@@ -417,6 +417,8 @@ pub struct Orch {
     screen_dismissed: bool,
     /// The tasks to run one after the other.
     queue: crate::launch_queue::Queue,
+    /// What the AIs of the teams that choose by themselves can do and have left.
+    team_ais: std::cell::RefCell<Vec<sessions::team_pick::Read>>,
     /// « Calibrer mes IA » (calibrate.rs).
     calib: calibrate::Calibration,
 }

@@ -1013,6 +1013,7 @@ pub fn history() -> Vec<Sample> {
 
 /// Keep this reading of the usual account in the history; returns the history with it.
 pub fn record(u: &Usage) -> Vec<Sample> {
+    let _lock = crate::store::lock_file(&history_file());
     let mut h = history();
     if push_sample(&mut h, u.sample()) {
         let _ = std::fs::create_dir_all(crate::store::data_dir());

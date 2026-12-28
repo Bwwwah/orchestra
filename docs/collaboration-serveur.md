@@ -107,6 +107,8 @@ accès au code). La documentation d'hébergement doit le dire.
     création d'un espace local (pour essayer), réglages. Changement refusé tant qu'une IA
     travaille (session autonome, réponse, état des lieux) ou qu'un terminal est ouvert. La
     fenêtre rouvre le dernier espace choisi.
+  * [x] Deux espaces côte à côte, chacun dans sa fenêtre : « Ouvrir dans une nouvelle fenêtre »
+    (voir « Plusieurs fenêtres » dans `architecture.md`).
   * [x] Réglages personnels communs à tous les espaces : ils vivent dans `Mon espace` et y
     retournent quand ils changent ailleurs ; le dernier écran affiché reste propre à chaque espace.
   * [x] « Cet espace › » dans le sélecteur : renommer, règle d'IA (réglable à la main en

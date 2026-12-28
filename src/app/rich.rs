@@ -4,6 +4,7 @@
 //! overflowing.
 
 use super::faces::Faces;
+use super::table_look as look;
 use super::*;
 use crate::richtext::{RBlock, clean, parse};
 
@@ -199,6 +200,47 @@ fn code_head(ui: &mut egui::Ui, lang: &str, code: &str, i: usize, t: &Tone) {
     });
 }
 
+/// A table, drawn as a page's own (`table_look`): the columns share the width and the cells
+/// wrap; with too many columns for the room, it scrolls sideways.
+fn table(ui: &mut egui::Ui, rows: &[Vec<String>], i: usize, size: f32, t: &Tone) {
+    let count = rows.first().map_or(0, Vec::len);
+    if count == 0 {
+        return;
+    }
+    let room = ui.available_width();
+    let widths = look::columns(room, &[], count);
+    let laid: Vec<Vec<egui::text::LayoutJob>> = rows
+        .iter()
+        .enumerate()
+        .map(|(r, row)| {
+            let job = |(text, width): (&String, &f32)| {
+                let mut job = inline_job(text, size - 1.0, t.text, r == 0, Faces::OURS);
+                job.wrap.max_width = width - 2.0 * look::PAD.x;
+                job
+            };
+            row.iter().zip(&widths).map(job).collect()
+        })
+        .collect();
+    let line = ((size - 1.0) * 1.5).round();
+    let height = |row: &Vec<egui::text::LayoutJob>| {
+        let tall = |job: &egui::text::LayoutJob| ui.fonts_mut(|f| f.layout_job(job.clone())).size().y;
+        row.iter().map(tall).fold(line, f32::max).ceil() + 2.0 * look::PAD.y
+    };
+    let heights: Vec<f32> = laid.iter().map(height).collect();
+    egui::ScrollArea::horizontal().id_salt(("table", i)).max_width(room).show(ui, |ui| {
+        let size = look::Grid::size(&widths, &heights);
+        let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+        let grid = look::Grid::new(rect.min, &widths, &heights);
+        grid.paint(ui.painter(), t);
+        for (r, row) in laid.into_iter().enumerate() {
+            for (c, job) in row.into_iter().enumerate() {
+                let place = egui::UiBuilder::new().max_rect(grid.text(r, c));
+                ui.new_child(place).add(egui::Label::new(job).wrap().selectable(true));
+            }
+        }
+    });
+}
+
 /// Draw AI Markdown at `size` px (body text).
 pub(super) fn markdown(ui: &mut egui::Ui, md: &str, size: f32, t: &Tone) {
     ui.spacing_mut().item_spacing.y = 3.0;
@@ -327,40 +369,11 @@ pub(super) fn markdown(ui: &mut egui::Ui, md: &str, size: f32, t: &Tone) {
                     });
             }
             RBlock::Table(rows) => {
-                // Columns share the width; cells wrap. No sideways overflow, whatever the AI wrote.
-                let cols = rows.first().map(Vec::len).unwrap_or(1).max(1) as f32;
-                let gap = 14.0;
-                let w = ui.available_width() - 18.0;
-                let col_w = ((w - gap * (cols - 1.0)) / cols).max(50.0);
-                egui::Frame::new()
-                    .stroke(egui::Stroke::new(1.0, t.border))
-                    .corner_radius(6.0)
-                    .inner_margin(8)
-                    .show(ui, |ui| {
-                        egui::Grid::new(("grid", i))
-                            .striped(true)
-                            .spacing([gap, 6.0])
-                            .min_col_width(col_w)
-                            .max_col_width(col_w)
-                            .show(ui, |ui| {
-                                for (r, row) in rows.iter().enumerate() {
-                                    for cell in row {
-                                        ui.add(
-                                            egui::Label::new(inline_job(
-                                                cell,
-                                                size - 1.0,
-                                                if r == 0 { t.secondary } else { t.text },
-                                                r == 0,
-                                                faces,
-                                            ))
-                                            .wrap()
-                                            .selectable(true),
-                                        );
-                                    }
-                                    ui.end_row();
-                                }
-                            });
-                    });
+                if i > 0 {
+                    ui.add_space(6.0);
+                }
+                table(ui, rows, i, size, t);
+                ui.add_space(6.0);
             }
             RBlock::Rule => {
                 ui.add_space(2.0);

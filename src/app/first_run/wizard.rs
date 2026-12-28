@@ -240,6 +240,8 @@ pub(in crate::app) struct Wizard {
     pub stage: Stage,
     /// The repositories of `~/Code`, read when their stage first shows.
     pub repos: Option<Vec<Repo>>,
+    /// The folders added with « Parcourir… », Git repositories or not.
+    pub added: Vec<Repo>,
     /// The teams, proposed when their stage first shows.
     pub teams: Option<Vec<TeamDraft>>,
     /// A command of this window runs in the terminal: the window steps aside for it. True
@@ -252,6 +254,7 @@ impl Default for Wizard {
         Wizard {
             stage: Stage::Ais,
             repos: None,
+            added: Vec::new(),
             teams: None,
             away: None,
         }
@@ -261,8 +264,24 @@ impl Default for Wizard {
 impl Wizard {
     /// The repositories ticked that no project follows yet.
     pub fn to_follow(&self) -> Vec<&Repo> {
-        let all = self.repos.iter().flatten();
+        let all = self.repos.iter().flatten().chain(&self.added);
         all.filter(|r| r.picked && !r.followed).collect()
+    }
+
+    /// Ticks the folder `dir` picked by the person, added to the list when it isn't there.
+    pub fn add_folder(&mut self, dir: PathBuf, followed: bool) {
+        let mut all = self.repos.iter_mut().flatten().chain(&mut self.added);
+        if let Some(r) = all.find(|r| r.folder == dir) {
+            r.picked = !r.followed;
+            return;
+        }
+        let name = dir.file_name().unwrap_or(dir.as_os_str());
+        self.added.push(Repo {
+            name: name.to_string_lossy().into_owned(),
+            folder: dir,
+            followed,
+            picked: !followed,
+        });
     }
 
     fn next(&mut self) {
@@ -297,6 +316,8 @@ pub(in crate::app) enum Ask {
     Finish,
     NewSpace,
     JoinSpace,
+    /// « Parcourir… »: a folder to follow, out of `~/Code`.
+    Browse,
 }
 
 /// The colour of an AI's connection to Orchestra, as in Settings › AI and accounts.
@@ -411,7 +432,12 @@ pub(in crate::app) fn window(
                             ask = Some(a);
                         }
                     }
-                    Stage::Repos => repos_stage(ui, w, seen),
+                    Stage::Repos => {
+                        repos_stage(ui, w, seen);
+                        if other_folder(ui, w) {
+                            ask = Some(Ask::Browse);
+                        }
+                    }
                     Stage::Teams => teams_stage(ui, w, seen),
                     Stage::Summary => summary_stage(ui, w, seen),
                 });
@@ -579,8 +605,8 @@ fn repos_stage(ui: &mut egui::Ui, w: &mut Wizard, seen: &Seen) {
         body(
             ui,
             &crate::trf!(
-                "Aucun dépôt Git dans {} : vous pourrez ajouter un projet par son dossier depuis Projets › Nouveau projet.",
-                "No Git repository in {}: you can add a project by its folder from Projects › New project.",
+                "Aucun dépôt Git dans {}. Choisissez le dossier d'un projet ci-dessous, ou plus tard depuis Projets › Nouveau projet.",
+                "No Git repository in {}. Pick a project's folder below, or later from Projects › New project.",
                 seen.code_dir
             ),
             palette::TEXT_SECOND,
@@ -614,25 +640,47 @@ fn repos_stage(ui: &mut egui::Ui, w: &mut Wizard, seen: &Seen) {
             });
         }
     });
+    kit::card(ui, |ui| repo_rows(ui, repos));
+}
+
+/// A box per repository, those already followed greyed out.
+fn repo_rows(ui: &mut egui::Ui, repos: &mut [Repo]) {
+    ui.spacing_mut().item_spacing.y = 6.0;
+    for r in repos {
+        ui.horizontal(|ui| {
+            if r.followed {
+                let mut on = true;
+                ui.add_enabled(false, egui::Checkbox::new(&mut on, &r.name));
+                caption(ui, crate::tr!("déjà suivi", "already followed"));
+            } else {
+                ui.checkbox(
+                    &mut r.picked,
+                    RichText::new(&r.name)
+                        .font(typo::text(typo::TEXT))
+                        .color(palette::TEXT),
+                );
+            }
+        });
+    }
+}
+
+/// The folders added by hand, and the way to add one from anywhere: true when it is clicked.
+fn other_folder(ui: &mut egui::Ui, w: &mut Wizard) -> bool {
+    ui.add_space(4.0);
     kit::card(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 6.0;
-        for r in repos.iter_mut() {
-            ui.horizontal(|ui| {
-                if r.followed {
-                    let mut on = true;
-                    ui.add_enabled(false, egui::Checkbox::new(&mut on, &r.name));
-                    caption(ui, crate::tr!("déjà suivi", "already followed"));
-                } else {
-                    ui.checkbox(
-                        &mut r.picked,
-                        RichText::new(&r.name)
-                            .font(typo::text(typo::TEXT))
-                            .color(palette::TEXT),
-                    );
-                }
-            });
-        }
-    });
+        let pick = kit::setting_row(
+            ui,
+            crate::tr!("Un projet rangé ailleurs", "A project kept elsewhere"),
+            Some(crate::tr!(
+                "Choisissez son dossier, avec ou sans Git.",
+                "Pick its folder, with or without Git."
+            )),
+            |ui| crate::app::projects::folder::browse_button(ui, false),
+        );
+        repo_rows(ui, &mut w.added);
+        pick
+    })
+    .inner
 }
 
 /// The four teams: each one's colour, name, AI and skills.
@@ -1017,6 +1065,38 @@ mod tests {
         h.state_mut().0.stage = Stage::Summary;
         h.run_steps(3);
         h.get_by_label_contains(crate::tr!("1 nouveau projet : site", "1 new project: site"));
+    }
+
+    /// A folder from anywhere is added ticked, once; one of the list is ticked there.
+    #[test]
+    fn a_folder_kept_elsewhere_is_followed_too() {
+        let mut h = harness([1000.0, 800.0], states());
+        h.state_mut().0.stage = Stage::Repos;
+        h.state_mut().0.repos = Some(vec![]);
+        h.run_steps(8);
+        click(&mut h, crate::tr!("Parcourir…", "Browse…"));
+        assert_eq!(h.state().1, Some(Ask::Browse));
+        let w = &mut h.state_mut().0;
+        w.repos = Some(vec![Repo {
+            name: "site".into(),
+            folder: "/code/site".into(),
+            followed: false,
+            picked: false,
+        }]);
+        for (dir, followed) in [
+            ("/code/site", false),
+            ("/docs/cours", false),
+            ("/docs/cours", false),
+            ("/docs/suivi", true),
+        ] {
+            w.add_folder(dir.into(), followed);
+        }
+        let names: Vec<&str> = w.to_follow().iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["site", "cours"]);
+        assert_eq!(w.added.len(), 2);
+        h.run_steps(3);
+        h.get_by_label("cours");
+        h.get_by_label(crate::tr!("déjà suivi", "already followed"));
     }
 
     /// On the smallest window, the buttons stay in sight under the scrolled stage.

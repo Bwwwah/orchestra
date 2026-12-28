@@ -317,6 +317,8 @@ struct Ctx<'a> {
     runs: &'a [StepRun],
     /// The space's teams, offered in a task's details (empty: no choice shown).
     teams: &'a [crate::model::Team],
+    /// The AI planned for each task whose team chooses by itself.
+    planned: &'a [(String, crate::team_ai::pick::Pick)],
     own_ais: &'a [crate::own_ai::OwnAi],
     /// The sub-tasks no session can start yet, and why (`waiting`).
     waiting: Vec<(String, String)>,
@@ -355,11 +357,19 @@ impl<'a> Ctx<'a> {
             sessions: cx.step_sessions.as_slice(),
             runs: cx.step_runs.as_slice(),
             teams: cx.teams.as_slice(),
+            planned: cx.planned.as_slice(),
             own_ais: cx.own_ais.as_slice(),
             waiting: waiting(cx.pr, &cx.teams),
             splitting: cx.ai.splitting(cx.page_id),
             no_split: cx.ai.no_split.clone(),
         }
+    }
+
+    /// « IA prévue : Codex (…) », for a task whose team chooses by itself.
+    fn planned_line(&self, s: &Step) -> Option<String> {
+        let (_, pick) = self.planned.iter().find(|(id, _)| *id == s.id)?;
+        let said = pick.said();
+        Some(crate::trf!("IA prévue : {said}.", "Planned AI: {said}."))
     }
 
     /// Why `s` can't start before other sub-tasks (None: its turn has come).
@@ -407,6 +417,7 @@ pub(super) fn steps_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
         sessions: cx.step_sessions.as_slice(),
         runs: cx.step_runs.as_slice(),
         teams: cx.teams.as_slice(),
+        planned: cx.planned.as_slice(),
         own_ais: cx.own_ais.as_slice(),
         waiting: waiting(cx.pr, &cx.teams),
         splitting: cx.ai.splitting(page_id),
@@ -1576,6 +1587,9 @@ fn task_panel(
             if a != s.agent || m != s.model {
                 changes.push(Change::Assign(vec![id.to_string()], a, m));
             }
+            if let Some(line) = c.planned_line(s) {
+                ui.add(egui::Label::new(RichText::new(line).size(12.0).color(t.tertiary)).wrap());
+            }
         }
         // The person responsible: only where there is someone to name, or a name to take off.
         let people = pr.members.iter().any(|m| m.ai.is_empty());
@@ -1677,6 +1691,11 @@ fn task_panel(
         13.0,
     ) {
         changes.push(Change::Description(id.to_string(), text));
+    }
+    if !s.images.is_empty() {
+        ui.add_space(8.0);
+        ui.label(RichText::new(crate::tr!("Images", "Pictures")).size(12.5).color(t.tertiary));
+        task_pictures::details(ui, &s.images);
     }
     // The mockup its team follows.
     if !pr.mockups_for(s).is_empty() {

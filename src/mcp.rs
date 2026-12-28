@@ -1118,7 +1118,17 @@ fn update_block(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
         .find(|b| b.id == bid)
         .ok_or_else(|| format!("no block {bid}"))?;
     if let Some(t) = s(args, "text") {
-        b.text = t.to_string();
+        let mut new = Block::new(b.kind, t);
+        if b.kind != BlockKind::Code {
+            new.text = crate::highlight::hide_tags(t);
+            new.take_tags();
+        }
+        b.set_text(new.text);
+        // Colours given with the text (`read_page` shows them): those, and no others.
+        if !new.passages.is_empty() {
+            b.highlight = None;
+            b.passages = new.passages;
+        }
     }
     if let Some(k) = s(args, "type") {
         b.kind = BlockKind::from_name(k).ok_or_else(|| format!("unknown block type {k}"))?;
@@ -1508,14 +1518,15 @@ fn update_project(args: &Value, ws: &mut Workspace) -> Result<String, ToolError>
         pr.status =
             project::ProjectStatus::from_name(st).ok_or_else(|| format!("unknown status {st}"))?;
     }
-    if let Some(f) = s(args, "folder") {
-        pr.folder = check_folder(f)?;
-    }
+    let folder = s(args, "folder").map(check_folder).transpose()?;
     if let Some(sum) = summary_arg(args) {
         pr.set_summary(&sum, &src);
     }
     pr.touch();
     p.touch();
+    if let Some(f) = folder {
+        crate::docs::change_folder(ws, &id, &f);
+    }
     crate::docs::sync_project(ws, &id);
     save(&ws)?;
     Ok("project updated".into())
@@ -1778,6 +1789,9 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
                 }
             }
             pr.claim_step_as(&sid, &me, person.as_deref())?;
+            if let Some(x) = pr.steps.iter().find(|x| x.id == sid) {
+                skills += &crate::task_images::hand_over(x, copy.as_deref());
+            }
             // The mockup chosen in its group, its picture put in the session's copy.
             if let Some(x) = pr.steps.iter().find(|x| x.id == sid).filter(|_| session.is_some()) {
                 skills += &crate::mockups::hand_over(&id, pr, x, copy.as_deref());
@@ -2500,9 +2514,7 @@ mod tests {
         let mut local = Workspace::default();
         local.create_project("Perso", &perso.display().to_string());
         store::save(&local).unwrap();
-        let mut list = crate::space::load();
-        let id = list.add("Boîte", crate::space::SpaceKind::Local);
-        crate::space::save(&list).unwrap();
+        let id = crate::space::edit(|l| l.add("Boîte", crate::space::SpaceKind::Local)).unwrap();
         let mut theirs = Workspace::default();
         theirs.create_project("Projet de la boîte", &boite.display().to_string());
         let path = store::workspace_path_in(&id);
@@ -2516,8 +2528,7 @@ mod tests {
         // Nothing of « Boîte » went into « Mon espace ».
         assert!(store::load().find_project("Projet de la boîte").is_none());
 
-        list.remove(&id);
-        crate::space::save(&list).unwrap();
+        crate::space::edit(|l| l.remove(&id)).unwrap();
     }
 
     #[test]
@@ -4056,6 +4067,27 @@ mod tests {
             "{state}"
         );
         assert!(tools().iter().any(|t| t["name"] == "list_members"));
+    }
+
+    /// An AI reads the colours of a text and changes that text: the passages follow, or are
+    /// those it writes.
+    #[test]
+    fn a_blocks_colours_follow_an_ais_edit() {
+        let _g = fresh_workspace();
+        let md = "un <mark class=\"green\">deux</mark> trois";
+        call("create_page", json!({"title": "Notes", "markdown": md})).unwrap();
+        assert!(call("read_page", json!({"page": "Notes"})).unwrap().contains(md));
+        let block = || store::load().pages.iter().find(|p| p.title == "Notes").unwrap().blocks[0].clone();
+        let edit = |text: &str| {
+            let args = json!({"page": "Notes", "block_id": block().id, "text": text});
+            call("update_block", args).unwrap();
+            block()
+        };
+        let b = edit("Voici un deux trois");
+        assert_eq!((b.text.as_str(), b.passages[0].start, b.passages[0].end), ("Voici un deux trois", 9, 13));
+        let b = edit("<mark class=\"pink\">Voici</mark> un deux");
+        assert_eq!(b.text, "Voici un deux");
+        assert_eq!((b.passages.len(), b.passages[0].end), (1, 5));
     }
 
     #[test]

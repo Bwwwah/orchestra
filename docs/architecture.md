@@ -52,10 +52,34 @@ vient d'écrire par MCP, une synchronisation est passée).
 - `compare.rs` : la comparaison de l'écran réalisé à la maquette choisie, par l'équipe Tests :
   consigne, contrôle, captures gardées dans le dossier de l'espace ; `project/compared.rs` : ce qui
   en reste avec l'étape
+- `task_images.rs` : les images jointes à une tâche : contrôle, copie dans `task-images/` du dossier
+  de l'espace, remise à la session, effacement ; `project/images.rs` : leurs noms, gardés avec
+  l'étape ; `app/projects/task_pictures.rs` : les joindre et les voir
 - `store.rs` : emplacement des données (`$ORCHESTRA_DIR`), chargement, enregistrement
   atomique, export / import Markdown.
 - `data_folder.rs` : le dossier des données choisi dans les réglages, appliqué au lancement
-  de la fenêtre (copie dans un dossier vide ; l'ancien n'est jamais effacé).
+  de la fenêtre (copie dans un dossier vide ; l'ancien n'est jamais effacé). Il attend le
+  lancement suivant tant qu'une autre fenêtre est ouverte.
+
+## Plusieurs fenêtres — `windows.rs`, `app/windows_ui.rs`
+
+Chaque fenêtre est un programme Orchestra à part, sur son propre espace
+(`orchestra ouvrir --espace <id>`, lancé par « Ouvrir dans une nouvelle fenêtre »).
+
+- Une fenêtre tient `window.lock` dans le dossier de l'espace qu'elle montre : un espace n'est
+  ouvert qu'une fois. Redemandé, sa fenêtre passe devant (`window.front`).
+- La première ouverte tient aussi `main-window.lock` : elle seule fait tourner le bot de
+  messagerie, le direct, le serveur d'espace, la recherche de mise à jour, le branchement des IA et
+  le ménage des copies de travail. Quand elle se ferme, une autre prend le relais.
+- Une fenêtre ouverte à côté ne change ni l'espace ni les terminaux qui reviennent au prochain
+  lancement.
+- `espaces.json` se change avec `space::edit`, et les petits fichiers communs sous
+  `store::lock_file` : relire, changer, écrire, sans qu'un autre programme passe au milieu.
+- Les réglages de la personne vivent dans `Mon espace`. Chaque fenêtre y écrit ce qu'elle a changé
+  et reprend ce que les autres ont changé, réglage par réglage (`store::merge_settings`).
+- La file de lancement, les conversations et l'historique sont propres à chaque espace. Les limites
+  des abonnements portent sur l'utilisation réelle du compte, donc elles valent pour toutes les
+  fenêtres ensemble.
 
 ## La fenêtre — `app.rs` et `app/`
 
@@ -115,6 +139,7 @@ relève le résultat à chaque image dans une fonction `…_tick`.
 | `docs.rs` | README, `docs/`, `CLAUDE.md`, CHANGELOG d'un projet repris en pages, tenus à jour |
 | `templates.rs` | les modèles de projet (code, étudiant, équipe, événement) : modules et pages de départ |
 | `git.rs` | `git` et `gh` de la personne ; l'application ne manipule jamais de jeton |
+| `git/owner.rs` | à qui appartient un nouveau dépôt GitHub : le compte personnel ou une de ses organisations |
 | `collab.rs` | fusion de copies de l'espace, page par page puis bloc par bloc |
 | `live.rs`, `secure.rs` | travail en direct sur TCP, chiffré (SPAKE2 + ChaCha20-Poly1305) |
 | `update.rs` | mise à jour automatique depuis les publications GitHub |

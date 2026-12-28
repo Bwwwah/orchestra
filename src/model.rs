@@ -324,16 +324,31 @@ pub struct Block {
     /// Nesting level (Tab / Shift+Tab), drawn 26 px further right per level.
     #[serde(default)]
     pub indent: u8,
-    /// Optional background color for this line (a color this version doesn't know: none).
+    /// The colour of its whole text (a color this version doesn't know: none).
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "crate::lenient::or_default"
     )]
     pub highlight: Option<HighlightColor>,
+    /// The coloured passages of its text (highlight.rs), over `highlight`.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::lenient::vec"
+    )]
+    pub passages: Vec<crate::highlight::Passage>,
     /// Editable cells for a classic page table.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub table: Vec<Vec<String>>,
+    /// The width of each column of `table` the person set, 0 for those that share the room
+    /// left. Shorter than the row, or empty: the same as 0.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::lenient::vec"
+    )]
+    pub table_widths: Vec<f32>,
     /// An embedded database shown at this block's position.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub database: Option<Database>,
@@ -356,7 +371,9 @@ impl Block {
             extra: String::new(),
             indent: 0,
             highlight: None,
+            passages: Vec::new(),
             table: Vec::new(),
+            table_widths: Vec::new(),
             database: None,
             updated: now_ms(),
             crdt: None,
@@ -902,12 +919,15 @@ pub struct Settings {
 
 impl Settings {
     /// Takes from `other` what belongs to a space rather than to the person: the pages and the
-    /// screen open in it.
+    /// screen open in it, its reports and what was summed up of its days.
     pub fn take_place(&mut self, other: &Settings) {
         self.open_tabs = other.open_tabs.clone();
         self.active_tab = other.active_tab;
         self.last_screen = other.last_screen.clone();
         self.last_page = other.last_page.clone();
+        self.orch.reports_page = other.orch.reports_page.clone();
+        self.orch.last_daily = other.orch.last_daily.clone();
+        self.orch.morning_digest = other.orch.morning_digest.clone();
     }
 
     /// The agent chosen for the small tasks (commit messages, release notes, splitting a
@@ -1304,6 +1324,15 @@ pub struct Team {
         deserialize_with = "crate::lenient::or_default"
     )]
     pub mockups: Option<u8>,
+    /// Which of its AIs takes a task is chosen from the task, what each can do and what is left
+    /// of its subscription (`team_ai::pick`). Off: the project's AI when it is in the team, else
+    /// the team's first. Not written while off, for the same reason.
+    #[serde(
+        default,
+        skip_serializing_if = "std::ops::Not::not",
+        deserialize_with = "crate::lenient::or_default"
+    )]
+    pub auto_ai: bool,
 }
 
 /// A person or an AI in a team.

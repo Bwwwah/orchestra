@@ -244,6 +244,54 @@ fn cancelling_a_form_brings_the_buttons_back() {
     }
 }
 
+/// The panel that puts a project on GitHub, for ada and these organisations.
+fn to_publish(orgs: &[&str], missing: Option<crate::git::Missing>, width: f32) -> Harness<'static, Versions> {
+    let local = GitState {
+        remote: None,
+        github: None,
+        upstream: None,
+        ..clean()
+    };
+    let mut v = card(Some(Ok(local)));
+    v.gh_last = Some((true, true));
+    v.owners = crate::git::Owners {
+        login: "ada".into(),
+        orgs: orgs.iter().map(|o| o.to_string()).collect(),
+        missing,
+    };
+    shown(v, ROOT, width)
+}
+
+#[test]
+fn a_new_repository_can_belong_to_an_organisation() {
+    for width in [900.0, 420.0] {
+        let mut h = to_publish(&["acme", "zeta"], None, width);
+        h.get_by_label("Dépôt à créer : ada/orchestra-card");
+        h.get_by_label("Propriétaire : ada (compte personnel)").click();
+        h.run_steps(4);
+        h.get_by_label("acme").click();
+        h.run_steps(4);
+        h.get_by_label("Propriétaire : acme");
+        h.get_by_label("Dépôt à créer : acme/orchestra-card");
+        assert!(h.state().new_repo["p"].private, "private unless asked otherwise");
+        // No longer listed: the choice shown doesn't move to the personal account.
+        h.state_mut().owners.orgs.clear();
+        h.run_steps(2);
+        h.get_by_label("Dépôt à créer : acme/orchestra-card");
+        assert_eq!(enabled(&h, "Créer sur GitHub"), Some(true));
+    }
+}
+
+#[test]
+fn without_an_organisation_the_panel_offers_no_owner() {
+    let h = to_publish(&[], None, 900.0);
+    assert_eq!(enabled(&h, "Créer sur GitHub"), Some(true));
+    assert!(h.query_by_label_contains("Propriétaire").is_none());
+    assert!(h.query_by_label_contains("Dépôt à créer").is_none());
+    // One GitHub keeps back until a single sign-on is said, not left out silently.
+    to_publish(&[], Some(crate::git::Missing::Sso), 900.0).get_by_label_contains("SSO");
+}
+
 #[test]
 fn a_folder_without_a_repository_says_so() {
     shown(card(None), "", 900.0)

@@ -20,6 +20,8 @@ pub(super) struct HeadAsks {
     pub(super) preview: bool,
     /// « Proposer un plan »: the maestro was asked, its plan shows in the overview.
     pub(super) plan: bool,
+    /// The project's folder, typed or to pick, while it isn't on this computer.
+    pub(super) folder: Option<folder::FolderAsk>,
 }
 
 /// Wide enough for the head's place and its buttons on one row, when the place fits
@@ -182,7 +184,7 @@ pub(super) fn project_head(ui: &mut egui::Ui, cx: &mut Cx) -> HeadAsks {
     launch_blocked(ui, &launch, t, &mut asks);
     // Its menu is drawn once the page is done with the project (`NotesApp::project_menu`).
     cx.menu_button = Some(more);
-    folder_field(ui, cx);
+    asks.folder = folder::folder_field(ui, page_id, cx.pr);
     ui.add_space(12.0);
     asks.plan = goal_line(ui, cx);
     // The space's teams (the four of a new space while it has none), then the merge.
@@ -298,27 +300,6 @@ fn launch_blocked(ui: &mut egui::Ui, launch: &HeadLaunch, t: &Tone, asks: &mut H
     }
 }
 
-/// The project's folder: set here when there is none yet, else changed from the menu.
-fn folder_field(ui: &mut egui::Ui, cx: &mut Cx) {
-    let page_id = cx.page_id;
-    let pr = &mut *cx.pr;
-    let editing = flag(ui, ("edit-folder", page_id));
-    if !pr.read_only && (editing || pr.folder.trim().is_empty()) {
-        let r = ui.add(
-            egui::TextEdit::singleline(&mut pr.folder)
-                .hint_text(faces::hint(ui, crate::tr!(
-                    "Dossier du projet, ex. ~/Code/mon-projet",
-                    "Project folder, e.g. ~/Code/my-project"
-                )))
-                .font(faces::Faces::OURS.code(12.5))
-                .desired_width(f32::INFINITY),
-        );
-        if r.lost_focus() && !pr.folder.trim().is_empty() && editing {
-            toggle_flag(ui, ("edit-folder", page_id));
-        }
-    }
-}
-
 /// What the head offers to start an AI: follow the one at work, start one (greyed out
 /// with its reason, or with the plan of a session per AI), or nothing.
 enum HeadLaunch {
@@ -344,7 +325,10 @@ fn head_launch(cx: &Cx) -> HeadLaunch {
         let split = blocked
             .is_none()
             .then(|| {
+                let (me, now) = (crate::store::computer_id(), crate::model::now_ms());
+                let first = pr.next_step_as(&me, Some(&cx.team.me), now).map(|s| s.id.as_str());
                 let pr = std::borrow::Cow::Borrowed(pr);
+                let pr = crate::team_ai::pick::spread(pr, &cx.teams, &cx.planned, first);
                 let seen = crate::team_ai::entrusted(pr, &cx.teams, prefer, &[]);
                 launch_split(&seen, &cx.team.me)
             })

@@ -128,6 +128,7 @@ fn load_from(file: &Path) -> Projects {
 
 /// Changes what is kept of the project `id`: what `change` gives, and whether it was saved.
 fn change<R>(file: &Path, id: &str, change: impl FnOnce(&mut Project) -> R) -> (R, Result<(), String>) {
+    let _lock = crate::store::lock_file(file);
     let mut all = load_from(file);
     let before = all.projects.get(id).cloned().unwrap_or_default();
     let mut project = before.clone();

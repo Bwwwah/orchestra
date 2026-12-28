@@ -273,6 +273,7 @@ fn choose_in(
     project: Option<&str>,
     id: Option<&str>,
 ) -> Result<(), String> {
+    let _lock = crate::store::lock_file(list);
     let mut all = read(list)?;
     if let Some(id) = id.filter(|id| *id != USUAL) {
         usable(&all.accounts, agent, id)?;
@@ -327,6 +328,7 @@ fn add_in(list: &Path, root: &Path, agent: Agent, name: &str) -> Result<Account,
     if name.is_empty() {
         return Err(crate::tr!("donnez un nom au compte", "give the account a name").into());
     }
+    let _lock = crate::store::lock_file(list);
     let mut all = read(list)?;
     if all
         .accounts

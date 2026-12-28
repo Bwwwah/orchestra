@@ -421,6 +421,14 @@ impl NotesApp {
         let Some(pr) = aim.or_else(|| self.ws.page(id).and_then(|p| p.project.as_ref())) else {
             return (d.agent, None);
         };
+        let me = crate::store::computer_id();
+        let person = crate::identity::my_id();
+        // Its team chooses by itself: from the step taken first.
+        let first = pr.next_step_as(&me, Some(&person), crate::model::now_ms());
+        let first = first.and_then(|s| self.team_picks(id, Some(&s.id)).pop());
+        if let Some((_, pick)) = first {
+            return (pick.agent, Some(pick.said()));
+        }
         // A team's step is entrusted to the team's AI.
         let here = self.agents_here();
         let pr = crate::team_ai::entrusted(
@@ -431,8 +439,6 @@ impl NotesApp {
         );
         // The step taken first is entrusted to an AI: that one, whatever the project's.
         // Another member's steps aren't taken: they don't count.
-        let me = crate::store::computer_id();
-        let person = crate::identity::my_id();
         if let Some(a) = pr
             .next_step_as(&me, Some(&person), crate::model::now_ms())
             .and_then(|s| s.agent)
@@ -542,12 +548,22 @@ impl NotesApp {
         let started = self.orch.runs.iter().rev().find(|r| r.project == id);
         let started = started.map_or(Agent::ClaudeCode, |r| r.agent);
         let here = self.agents_here();
+        let mut picks = self.team_picks(id, None);
         let others: Vec<Agent> = self
             .ws
             .page(id)
             .and_then(|p| p.project.as_ref())
             .map(|pr| {
+                // A team that chooses by itself: the AI planned for it, unless the one just
+                // started is in it and does its steps.
+                let started_has = |id: &String| {
+                    let s = pr.steps.iter().find(|s| s.id == *id);
+                    let team = s.and_then(|s| crate::team_ai::team_of(s, &self.ws.teams));
+                    team.is_some_and(|t| t.has_ai(started.ai().key()))
+                };
+                picks.retain(|(id, _)| !started_has(id));
                 let pr = std::borrow::Cow::Borrowed(pr);
+                let pr = crate::team_ai::pick::spread(pr, &self.ws.teams, &picks, None);
                 crate::team_ai::entrusted(pr, &self.ws.teams, started, &here)
                     .launch_plan(&computer, &crate::identity::my_id(), now)
             })

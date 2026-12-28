@@ -184,7 +184,12 @@ pub fn apply_at_launch() {
     if crate::store::forced_data_dir().is_some() {
         return;
     }
-    if let Some(Err(e)) = apply_in(&base_dir(), &crate::store::usual_data_dir()) {
+    let (base, usual) = (base_dir(), crate::store::usual_data_dir());
+    // Another window still writes in today's folder: once they are all closed.
+    if crate::windows::any_in(&folder_in(&base, &usual)) {
+        return;
+    }
+    if let Some(Err(e)) = apply_in(&base, &usual) {
         eprintln!("orchestra: data folder not changed ({e})");
         let _ = FAILURE.set(e);
     }

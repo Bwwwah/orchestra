@@ -52,11 +52,11 @@ pub enum AiReq {
         /// Framing: the AI gives its opinion on an idea and asks its questions, no step yet.
         framing: bool,
     },
-    /// Find who should do what the person wrote: a team, or several that follow each other
+    /// Find who should do what the person asks for: a team, or several that follow each other
     /// (`ai_sort`).
     Sort {
         page_id: String,
-        text: String,
+        wish: super::ai_sort::Wish,
         prefer: Option<Tool>,
     },
 }
@@ -226,7 +226,7 @@ impl AiJobs {
             || !self.tasks.is_empty()
             || !self.plannings.is_empty()
             || !self.questions.is_empty()
-            || !self.sorting.is_empty()
+            || self.sorting.iter().any(|j| j.is_asked())
     }
 }
 
@@ -499,9 +499,9 @@ impl NotesApp {
                 } => self.start_fill(ctx, page_id, folder, prefer),
                 AiReq::Sort {
                     page_id,
-                    text,
+                    wish,
                     prefer,
-                } => self.start_sort(ctx, page_id, text, prefer),
+                } => self.start_sort(ctx, page_id, wish, prefer),
                 AiReq::FillFolder { folder } => self.ai.pending.push((folder, Instant::now())),
                 AiReq::Tasks {
                     page_id,

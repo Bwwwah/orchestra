@@ -16,15 +16,11 @@ const WIDTH: f32 = 420.0;
 const SCREEN_MIN: f32 = 280.0;
 const WIDTH_MIN: f32 = 300.0;
 const PAD: i8 = 20;
-/// The form the folder picker answers to.
-const PICKER: &str = "project-settings-folder";
 
 #[derive(Default)]
 pub(in crate::app) struct SettingsPanel {
     /// The project it is open on.
     open: Option<String>,
-    /// The project a folder is being picked for: the panel may close or change meanwhile.
-    picking: Option<String>,
     /// The security points told or accepted in the project it is open on.
     security: known::Project,
 }
@@ -81,9 +77,9 @@ fn head(ui: &mut egui::Ui, project: &str) -> bool {
 }
 
 /// « Projet » and « Ce que le projet affiche ». True: another folder is asked for.
-fn project_groups(ui: &mut egui::Ui, pr: &mut Project, picking: bool, t: &Tone, l: &Look) -> bool {
+fn project_groups(ui: &mut egui::Ui, pr: &mut Project, t: &Tone, l: &Look) -> bool {
     group(ui, crate::tr!("Projet", "Project"));
-    let pick = folder_row(ui, pr, picking, t, l);
+    let pick = folder_row(ui, pr);
     type_row(ui, pr);
     line(ui);
     group(
@@ -94,21 +90,15 @@ fn project_groups(ui: &mut egui::Ui, pr: &mut Project, picking: bool, t: &Tone, 
     pick
 }
 
-fn folder_row(ui: &mut egui::Ui, pr: &Project, picking: bool, t: &Tone, l: &Look) -> bool {
+fn folder_row(ui: &mut egui::Ui, pr: &Project) -> bool {
     let folder = pr.folder.trim();
-    let (path, label) = if folder.is_empty() {
-        (
-            crate::tr!("Aucun dossier", "No folder").to_string(),
-            crate::tr!("Choisir", "Choose"),
-        )
+    let path = if folder.is_empty() {
+        crate::tr!("Aucun dossier", "No folder").to_string()
     } else {
-        (tilde(folder), crate::tr!("Changer", "Change"))
+        tilde(folder)
     };
     let pick = kit::setting_row(ui, crate::tr!("Dossier", "Folder"), Some(&path), |ui| {
-        ui.add_enabled_ui(!picking, |ui| button(ui, label, t, l))
-            .inner
-            .on_disabled_hover_text(crate::tr!("Fenêtre de choix ouverte", "Picker window open"))
-            .clicked()
+        folder::browse_button(ui, folder.is_empty())
     });
     if !folder.is_empty() && !crate::project::normalize_folder(folder).is_dir() {
         text(
@@ -440,15 +430,6 @@ impl NotesApp {
 
     /// The panel, when open; it closes once its project is left, or another panel opens.
     pub(in crate::app) fn project_settings_panel(&mut self, ui: &mut egui::Ui) {
-        // Even closed: the folder goes to the project it was asked for.
-        if let Some(dir) = folder_picker::take(PICKER)
-            && let Some(id) = self.project_settings.picking.take()
-            && let Some(pr) = self.ws.page_mut(&id).and_then(|p| p.project.as_mut())
-            && !pr.read_only
-        {
-            pr.folder = dir.display().to_string();
-            self.dirty_since.get_or_insert_with(Instant::now);
-        }
         let Some(id) = self.project_settings.open.clone() else {
             return;
         };
@@ -512,7 +493,7 @@ impl NotesApp {
         }
         let pick = ui
             .add_enabled_ui(editable, |ui| {
-                let pick = project_groups(ui, pr, folder_picker::busy(), &t, &l);
+                let pick = project_groups(ui, pr, &t, &l);
                 line(ui);
                 new_tasks_group(ui, pr);
                 pick
@@ -520,11 +501,7 @@ impl NotesApp {
             .inner;
         let autonomous = pr.has_module(Module::Autonomous);
         if pick {
-            let from = crate::project::normalize_folder(pr.folder.trim());
-            let from = from.is_dir().then_some(from).or_else(dirs::home_dir);
-            let prompt = crate::tr!("Dossier du projet", "Project folder");
-            folder_picker::start(ui.ctx(), PICKER, prompt, from);
-            self.project_settings.picking = Some(id.to_string());
+            self.pick_project_folder(ui.ctx(), id);
         }
         let mut account: Option<AccountPick> = None;
         ui.add_enabled_ui(editable, |ui| {
@@ -593,7 +570,7 @@ mod tests {
                     skin(ui);
                     let (t, l) = screen_look();
                     s.closed |= head(ui, "Orchestra");
-                    s.picked |= project_groups(ui, &mut s.pr, false, &t, &l);
+                    s.picked |= project_groups(ui, &mut s.pr, &t, &l);
                     new_tasks_group(ui, &mut s.pr);
                 },
                 s,
@@ -658,10 +635,10 @@ mod tests {
         pr.folder = "/nulle/part/orchestra".into();
         let mut h = shown(pr);
         h.get_by_label("Ce dossier n'existe pas sur cette machine.");
-        click(&mut h, "Changer");
+        click(&mut h, "Parcourir…");
         click(&mut h, "Fermer les réglages du projet");
         assert!(h.state().picked && h.state().closed);
-        shown(code()).get_by_label("Choisir");
+        shown(code()).get_by_label("Parcourir…");
     }
 
     #[test]
@@ -744,7 +721,7 @@ mod tests {
         pr.folder = format!("/Volumes/{}", "un-dossier-au-nom-tres-long/".repeat(5));
         let h = shown(pr);
         let edge = WIDTH - 2.0 * f32::from(PAD);
-        for label in ["Changer", "Sans code", "Dossier", "Automatique"] {
+        for label in ["Parcourir…", "Sans code", "Dossier", "Automatique"] {
             let r = h.get_by_label(label).rect();
             assert!(r.left() >= 0.0 && r.right() <= edge, "{label}: {r:?}");
         }

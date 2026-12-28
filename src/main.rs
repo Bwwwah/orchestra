@@ -36,6 +36,7 @@ mod doc_copy;
 mod docs;
 mod drive;
 mod git;
+mod highlight;
 mod history;
 mod identity;
 mod invite;
@@ -73,6 +74,7 @@ mod space;
 mod start_asks;
 mod store;
 mod sync;
+mod task_images;
 mod team;
 mod team_ai;
 mod teams;
@@ -84,6 +86,7 @@ mod triage;
 mod update;
 mod usage;
 mod verify;
+mod windows;
 
 /// Lock a value shared with a background thread even when that thread panicked while
 /// holding it: the value is taken as it is, rather than bringing the whole app down.
@@ -100,7 +103,8 @@ impl<T> LockOrRecover<T> for std::sync::Mutex<T> {
 const HELP: &str = "Orchestra — pages, blocs et bases de données, sur votre ordinateur.
 
 Utilisation :
-  orchestra ouvrir          ouvre la fenêtre (sur le dernier écran)
+  orchestra ouvrir          ouvre la fenêtre (sur le dernier écran), ou amène devant celle déjà ouverte
+  orchestra ouvrir --espace <id>  ouvre une fenêtre de plus, sur cet espace
   orchestra orchestra://page/<id>  ouvre la fenêtre sur cette page
   orchestra mcp             serveur MCP (stdio) pour brancher une IA
   orchestra statusline      ligne d'état de Claude Code (relève l'utilisation de l'abonnement)
@@ -146,9 +150,16 @@ fn main() {
         // From a terminal, like the original: nothing printed, exit 1.
         // From Finder, a shortcut or Craft Anything's Play: the window opens.
         None if in_terminal() => ORIGINAL_CONSOLE_EXIT,
-        None => run_window(None),
+        None => run_window(None, None),
         Some("--help") | Some("--version") => ORIGINAL_CONSOLE_EXIT,
-        Some("ouvrir") | Some("open") => run_window(None),
+        Some("ouvrir") | Some("open") => match args.get(1).map(String::as_str) {
+            None => run_window(None, None),
+            Some("--espace") | Some("--space") => match args.get(2) {
+                Some(id) => run_window(None, Some(id)),
+                None => usage("--espace a besoin de l'identifiant d'un espace"),
+            },
+            Some(other) => usage(&format!("option inconnue : {other}")),
+        },
         Some("-h") | Some("aide") | Some("help") => {
             println!("{HELP}");
             0
@@ -232,13 +243,12 @@ fn main() {
             run_server(port, &code)
         }
         Some("equipe") | Some("team") => run_team(&args[1..]),
-        Some(a) if a.starts_with("-psn_") => run_window(None),
+        Some(a) if a.starts_with("-psn_") => run_window(None, None),
         // A link copied with Cmd/Ctrl+L.
-        Some(a) if a.starts_with("orchestra://page/") => run_window(Some(
-            a["orchestra://page/".len()..]
-                .trim_end_matches('/')
-                .to_string(),
-        )),
+        Some(a) if a.starts_with("orchestra://page/") => {
+            let page = a["orchestra://page/".len()..].trim_end_matches('/');
+            run_window(Some(page.to_string()), None)
+        }
         Some(other) => usage(&format!("option inconnue : {other}")),
     };
     std::process::exit(code);
@@ -572,11 +582,22 @@ fn app_icon() -> eframe::egui::IconData {
     eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon-256.png")).unwrap_or_default()
 }
 
-fn run_window(open: Option<String>) -> i32 {
+/// `open`: the page to show. `space`: the space of a window opened beside the first one; None:
+/// the first window, on the space it showed last.
+fn run_window(open: Option<String>, space: Option<&str>) -> i32 {
     use model::original::*;
     // Before anything is read: the data folder chosen in the settings takes effect now.
     data_folder::apply_at_launch();
-    if let Some((path, cause)) = store::launch_problem() {
+    let spaces = space::load();
+    let Some(shown) = spaces.get(space.unwrap_or(&spaces.active)) else {
+        return usage("espace inconnu");
+    };
+    // Already in a window: that one comes to the front.
+    let Some(held) = windows::enter(&shown.id, open.as_deref()) else {
+        return 0;
+    };
+    let window = app::Windows::new(&shown.id, held, space.is_some());
+    if let Some((path, cause)) = store::launch_problem(&shown.id) {
         eprintln!(
             "orchestra: {} can't be read ({cause}); the window doesn't open",
             path.display()
@@ -584,10 +605,7 @@ fn run_window(open: Option<String>) -> i32 {
         return run_unreadable(path, cause);
     }
     // Hidden in the window, the title still names it in the Dock's and Window menu's lists.
-    let title = match test_copy::current() {
-        Some(_) => tr!("Orchestra — version de test", "Orchestra — test version"),
-        None => "Orchestra",
-    };
+    let title = windows::title(&shown.name);
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title(title)
@@ -604,7 +622,7 @@ fn run_window(open: Option<String>) -> i32 {
     match eframe::run_native(
         "Orchestra",
         options,
-        Box::new(move |cc| Ok(Box::new(app::Shell::new(cc, open)))),
+        Box::new(move |cc| Ok(Box::new(app::Shell::new(cc, open, window)))),
     ) {
         Ok(()) => 0,
         Err(e) => {

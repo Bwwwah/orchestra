@@ -10,14 +10,22 @@
 //! records it as an edit of this program. The merge then joins both documents; the text is
 //! the merged document's.
 //!
+//! The coloured passages of the text (highlight.rs) are marks on the document's text, merged
+//! with it. An older Orchestra drops them from the block but not from the document: a block
+//! without passages takes its document's back. Taking a colour off is therefore written in the
+//! document at once (`recolour`).
+//!
 //! Blocks without a document (spaces of this computer, live mode) keep the old rule: the most
 //! recent edit of the block wins.
 
+use crate::highlight::{self, Passage};
 use crate::model::Block;
 use base64::Engine;
-use loro::{ExportMode, LoroDoc, UpdateOptions};
+use loro::{ExpandType, ExportMode, LoroDoc, StyleConfig, StyleConfigMap, TextDelta, UpdateOptions};
 
 const TEXT: &str = "t";
+/// The mark of a coloured passage; its value is the colour's name.
+const COLOUR: &str = "highlight";
 
 /// The name an edit is recorded under: made from the block, the state of its document before
 /// and the text it is brought to. The same edit recorded twice (one copy of a block merged
@@ -65,6 +73,57 @@ fn first_doc(b: &Block) -> LoroDoc {
 }
 
 fn load(b: &Block) -> LoroDoc {
+    let doc = load_any(b);
+    // Text typed at a passage's edge isn't coloured, as in `highlight::follow`.
+    let mut styles = StyleConfigMap::new();
+    let expand = ExpandType::None;
+    styles.insert(COLOUR.into(), StyleConfig { expand });
+    doc.config_text_style(styles);
+    doc
+}
+
+/// The coloured passages of the document's text.
+fn colours_of(doc: &LoroDoc) -> Vec<Passage> {
+    let (mut out, mut at) = (vec![], 0);
+    for part in doc.get_text(TEXT).to_delta() {
+        let TextDelta::Insert { insert, attributes } = part else {
+            continue;
+        };
+        let start = at;
+        at += insert.chars().count();
+        if let Some(loro::LoroValue::String(name)) = attributes.as_ref().and_then(|a| a.get(COLOUR))
+            && let Some(color) = highlight::named(name)
+        {
+            out.push(Passage { start, end: at, color });
+        }
+    }
+    highlight::tidy(out, at)
+}
+
+/// Brings the document's passages to `want`, touching only what differs.
+fn write_colours(doc: &LoroDoc, want: &[Passage]) {
+    let text = doc.get_text(TEXT);
+    let have = colours_of(doc);
+    let at = |list: &[Passage], i: usize| {
+        list.iter().find(|p| p.start <= i && i < p.end).map(|p| p.color)
+    };
+    // Between two edges of either, both are of one colour.
+    let mut edges: Vec<usize> = have.iter().chain(want).flat_map(|p| [p.start, p.end]).collect();
+    edges.sort_unstable();
+    edges.dedup();
+    for pair in edges.windows(2) {
+        let (now, wanted) = (at(&have, pair[0]), at(want, pair[0]));
+        if now == wanted {
+            continue;
+        }
+        let _ = match wanted {
+            Some(color) => text.mark(pair[0]..pair[1], COLOUR, highlight::name(color)),
+            None => text.unmark(pair[0]..pair[1], COLOUR),
+        };
+    }
+}
+
+fn load_any(b: &Block) -> LoroDoc {
     b.crdt
         .as_deref()
         .and_then(|s| base64::engine::general_purpose::STANDARD.decode(s).ok())
@@ -95,6 +154,9 @@ fn fingerprint(b: &Block) -> u64 {
     b.id.hash(&mut h);
     b.crdt.hash(&mut h);
     b.text.hash(&mut h);
+    for p in &b.passages {
+        (p.start, p.end, highlight::name(p.color)).hash(&mut h);
+    }
     h.finish()
 }
 
@@ -106,8 +168,17 @@ fn remember_known(b: &Block) {
     k.insert(fingerprint(b));
 }
 
-/// Bring the block's text into its document (making one if it has none). Returns true when
-/// the document changed.
+/// The block's colours were just changed: written in its document, when it has one, even when
+/// none is left (see the top of this file).
+pub fn recolour(b: &mut Block) {
+    if b.crdt.is_some() {
+        reconcile_now(b, true);
+        remember_known(b);
+    }
+}
+
+/// Bring the block's text and its coloured passages into its document (making one if it has
+/// none). Returns true when the document or the block changed.
 pub fn reconcile(b: &mut Block) -> bool {
     if b.crdt.is_some()
         && known()
@@ -117,23 +188,44 @@ pub fn reconcile(b: &mut Block) -> bool {
     {
         return false;
     }
-    let changed = reconcile_now(b);
+    let changed = reconcile_now(b, false);
     remember_known(b);
     changed
 }
 
-fn reconcile_now(b: &mut Block) -> bool {
+/// `bare`: a block without passages has none, rather than its document's.
+fn reconcile_now(b: &mut Block, bare: bool) -> bool {
     let had = b.crdt.is_some();
     let doc = load(b);
     let text = doc.get_text(TEXT);
-    if text.to_string() == b.text && had {
-        return false;
+    let same_text = text.to_string() == b.text;
+    let want = highlight::tidy(b.passages.clone(), b.text.chars().count());
+    let colours = bare || !want.is_empty();
+    if same_text && had && (!colours || colours_of(&doc) == want) {
+        let theirs = colours_of(&doc);
+        let took = theirs != b.passages;
+        b.passages = theirs;
+        return took;
     }
-    if text.to_string() != b.text {
-        let _ = doc.set_peer_id(peer_for(&b.id, &doc, &b.text));
-        let _ = text.update(&b.text, UpdateOptions::default());
+    if !same_text || colours {
+        // The edit's name says its colours too: the same text coloured otherwise is another.
+        let mut edit = b.text.clone();
+        if colours {
+            edit.push('\0');
+            for p in &want {
+                edit.push_str(&format!("{}-{}:{};", p.start, p.end, highlight::name(p.color)));
+            }
+        }
+        let _ = doc.set_peer_id(peer_for(&b.id, &doc, &edit));
+        if !same_text {
+            let _ = text.update(&b.text, UpdateOptions::default());
+        }
+        if colours {
+            write_colours(&doc, &want);
+        }
         doc.commit();
     }
+    b.passages = colours_of(&doc);
     match save(&doc) {
         Some(s) => {
             b.crdt = Some(s);
@@ -144,7 +236,7 @@ fn reconcile_now(b: &mut Block) -> bool {
 }
 
 /// `ours` and `theirs`, two copies of one block, merged: the other settings from the copy
-/// edited last (as before), the text from both documents joined. Copies without documents
+/// edited last (as before), the text and its coloured passages from both documents joined. Copies without documents
 /// keep the old rule (the copy edited last wins).
 pub fn merged(ours: &Block, theirs: &Block) -> Block {
     let mut out = if theirs.updated > ours.updated {
@@ -167,9 +259,11 @@ pub fn merged(ours: &Block, theirs: &Block) -> Block {
         let mut x = with.clone();
         if without.updated > with.updated {
             x.text = without.text.clone();
+            x.passages = without.passages.clone();
         }
         reconcile(&mut x);
         out.text = x.text;
+        out.passages = x.passages;
         out.crdt = x.crdt;
         out.updated = ours.updated.max(theirs.updated);
         return out;
@@ -185,6 +279,7 @@ pub fn merged(ours: &Block, theirs: &Block) -> Block {
             _ => a.crdt.clone(),
         };
         out.text = a.text.clone();
+        out.passages = a.passages.clone();
         out.crdt = lighter;
         out.updated = ours.updated.max(theirs.updated);
         return out;
@@ -203,11 +298,13 @@ pub fn merged(ours: &Block, theirs: &Block) -> Block {
         let mut keep = if theirs.updated > ours.updated { b } else { a };
         reconcile(&mut keep);
         out.text = keep.text;
+        out.passages = keep.passages;
         out.crdt = keep.crdt;
         out.updated = ours.updated.max(theirs.updated);
         return out;
     }
     out.text = doc.get_text(TEXT).to_string();
+    out.passages = colours_of(&doc);
     // Nothing new from theirs: our document as it was (the same bytes, so no echo).
     out.crdt = if doc.oplog_vv() == before {
         a.crdt
@@ -243,7 +340,7 @@ pub fn compact(b: &mut Block) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::BlockKind;
+    use crate::model::{BlockKind, HighlightColor};
 
     fn with_doc(text: &str) -> Block {
         let mut b = Block::new(BlockKind::Paragraph, text);
@@ -268,6 +365,65 @@ mod tests {
         // A third copy merging both again changes nothing.
         let again = merged(&ab, &ba);
         assert_eq!(again.text, ab.text);
+    }
+
+    fn coloured(b: &Block) -> Vec<(String, HighlightColor)> {
+        let part = |p: &Passage| b.text.chars().skip(p.start).take(p.end - p.start).collect();
+        b.passages.iter().map(|p| (part(p), p.color)).collect()
+    }
+
+    #[test]
+    fn a_word_coloured_here_and_a_text_typed_there_are_both_kept() {
+        let base = with_doc("Le plan été 🎉 de la semaine.");
+        let mut ana = base.clone();
+        ana.colour(Some(8..13), Some(HighlightColor::Yellow));
+        ana.updated = base.updated + 1;
+        let mut bob = base.clone();
+        bob.set_text("Voici le plan été 🎉 de la semaine, à valider.".into());
+        bob.colour(Some(14..17), Some(HighlightColor::Green));
+        bob.updated = base.updated + 2;
+        let (ab, ba) = (merged(&ana, &bob), merged(&bob, &ana));
+        assert_eq!(ab.text, "Voici le plan été 🎉 de la semaine, à valider.");
+        assert_eq!((&ab.text, &ab.passages), (&ba.text, &ba.passages));
+        assert!(coloured(&ab).iter().any(|c| c.0.contains('🎉')), "{:?}", coloured(&ab));
+        assert_eq!(merged(&ab, &ba).passages, ab.passages);
+        // The colour taken off by one, while the other writes elsewhere.
+        let mut ana = ab.clone();
+        ana.colour(None, None);
+        let mut bob = ab.clone();
+        bob.set_text(format!("{} Oui.", ab.text));
+        bob.updated = ana.updated + 5;
+        for m in [merged(&ana, &bob), merged(&bob, &ana)] {
+            assert!(m.text.ends_with(" Oui."));
+            assert_eq!(m.passages, []);
+        }
+    }
+
+    /// An older Orchestra reads and writes back the block without the field it doesn't know:
+    /// its document, sent as it is, still has the colours.
+    #[test]
+    fn colours_come_back_from_an_older_version() {
+        let mut ours = with_doc("un deux trois");
+        ours.colour(Some(3..7), Some(HighlightColor::Yellow));
+        let mut old = ours.clone();
+        old.passages.clear();
+        assert_eq!(merged(&ours, &old).passages, ours.passages);
+        assert_eq!(merged(&old, &ours).passages, ours.passages);
+        // It edits the text through the document, that it opens without knowing of marks.
+        let doc = load_any(&old);
+        old.text = "un deux trois quatre".into();
+        doc.set_peer_id(peer_for(&old.id, &doc, &old.text)).unwrap();
+        doc.get_text(TEXT).update(&old.text, UpdateOptions::default()).unwrap();
+        doc.commit();
+        old.crdt = save(&doc);
+        old.updated += 5;
+        let m = merged(&ours, &old);
+        assert_eq!(m.text, "un deux trois quatre");
+        assert_eq!(coloured(&m), [("deux".to_string(), HighlightColor::Yellow)]);
+        // Lightened, the document keeps them.
+        let mut light = m.clone();
+        compact(&mut light);
+        assert_eq!(colours_of(&load(&light)), m.passages);
     }
 
     #[test]

@@ -11,6 +11,9 @@ use crate::sessions::Tool;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
+mod owner;
+pub use owner::{Missing, Owners, owners};
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Commit {
     pub hash: String,
@@ -50,12 +53,16 @@ fn path() -> String {
 }
 
 fn run_in(dir: &Path, bin: &str, args: &[&str]) -> Result<String, String> {
-    let p = path();
-    let exe = crate::sync::which(bin, &p).unwrap_or_else(|| PathBuf::from(bin));
+    run_with(&path(), dir, bin, args)
+}
+
+/// Run `bin`, looked for on `path`, in `dir`.
+fn run_with(path: &str, dir: &Path, bin: &str, args: &[&str]) -> Result<String, String> {
+    let exe = crate::sync::which(bin, path).unwrap_or_else(|| PathBuf::from(bin));
     let o = crate::proc::command(exe)
         .args(args)
         .current_dir(dir)
-        .env("PATH", &p)
+        .env("PATH", path)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GH_PROMPT_DISABLED", "1")
         .stdin(Stdio::null())
@@ -292,9 +299,25 @@ pub fn gh_info() -> (bool, bool) {
 
 /// A GitHub repository for the project, then push (needs `gh`, signed in). When the folder
 /// isn't a git repository yet, it becomes one first (everything in a first commit).
-pub fn create_github(folder: &str, name: &str, private: bool) -> Result<String, String> {
-    // Checked before anything is done to the folder. The name goes to `gh` as an argument:
-    // one starting with "-" would be read as an option.
+/// `owner`: the account or organisation it will belong to; empty: the account `gh` uses.
+pub fn create_github(
+    folder: &str,
+    owner: &str,
+    name: &str,
+    private: bool,
+) -> Result<String, String> {
+    create_with(&path(), folder, owner, name, private)
+}
+
+fn create_with(
+    path: &str,
+    folder: &str,
+    owner: &str,
+    name: &str,
+    private: bool,
+) -> Result<String, String> {
+    // Checked before anything is done to the folder. The owner and the name go to `gh` as
+    // an argument: one starting with "-" would be read as an option.
     let name = name.trim();
     if !valid_repo_name(name) {
         return Err(crate::tr!(
@@ -303,6 +326,18 @@ pub fn create_github(folder: &str, name: &str, private: bool) -> Result<String, 
         )
         .into());
     }
+    if !owner.is_empty() && !owner::valid_owner(owner) {
+        return Err(crate::tr!(
+            "propriétaire du dépôt invalide",
+            "invalid repository owner"
+        )
+        .into());
+    }
+    let full = if owner.is_empty() {
+        name.to_string()
+    } else {
+        format!("{owner}/{name}")
+    };
     let dir = crate::project::normalize_folder(folder);
     let root = match git(&dir, &["rev-parse", "--show-toplevel"]) {
         Ok(r) => PathBuf::from(r.trim()),
@@ -323,16 +358,18 @@ pub fn create_github(folder: &str, name: &str, private: bool) -> Result<String, 
         )?;
     }
     let vis = if private { "--private" } else { "--public" };
-    run_in(
+    run_with(
+        path,
         &root,
         "gh",
         &[
-            "repo", "create", name, vis, "--source", ".", "--remote", "origin", "--push",
+            "repo", "create", &full, vis, "--source", ".", "--remote", "origin", "--push",
         ],
-    )?;
+    )
+    .map_err(|e| owner::explain(owner, e))?;
     Ok(crate::trf!(
-        "Dépôt GitHub {} « {name} » créé et envoyé.",
-        "{} GitHub repository « {name} » created and pushed.",
+        "Dépôt GitHub {} « {full} » créé et envoyé.",
+        "{} GitHub repository « {full} » created and pushed.",
         if private {
             crate::tr!("privé", "Private")
         } else {
@@ -1365,7 +1402,7 @@ mod tests {
         // Refused before the folder is touched (no git init, no commit).
         let dir = std::env::temp_dir().join(format!("orch-ghname-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        assert!(create_github(dir.to_str().unwrap(), "--help", true).is_err());
+        assert!(create_github(dir.to_str().unwrap(), "", "--help", true).is_err());
         assert!(!dir.join(".git").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
