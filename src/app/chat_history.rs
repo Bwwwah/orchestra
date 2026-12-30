@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 /// How many conversations a project keeps: the oldest go first.
-pub const KEEP: usize = 30;
+pub const KEEP: usize = 200;
 
 /// One exchange: the question, the answer (or why there is none), who answered, and how many
 /// steps it proposed.
@@ -40,6 +40,12 @@ pub struct SavedChat {
     pub tool: String,
     /// The model chosen for it in its « IA » menu; empty: the AI's default.
     pub model: String,
+    /// What came out of it: the steps added to the project (their ids), how many decisions
+    /// and pages, and the debate opened (its id).
+    pub tasks: Vec<String>,
+    pub decisions: usize,
+    pub pages: usize,
+    pub debate: String,
 }
 
 impl SavedChat {
@@ -49,6 +55,34 @@ impl SavedChat {
             .first()
             .map(|e| e.question.as_str())
             .unwrap_or_default()
+    }
+
+    /// What came out of it, in a few words: « 3 tâches ajoutées · débat ouvert ». Empty when
+    /// nothing did.
+    pub fn gave(&self) -> String {
+        let mut out: Vec<String> = vec![];
+        let n = self.tasks.len();
+        let s = crate::i18n::plural(n);
+        if n > 0 {
+            out.push(crate::trf!("{n} tâche{s} ajoutée{s}", "{n} task{s} added"));
+        }
+        let n = self.decisions;
+        let s = crate::i18n::plural(n);
+        if n > 0 {
+            out.push(crate::trf!(
+                "{n} décision{s} notée{s}",
+                "{n} decision{s} noted"
+            ));
+        }
+        let n = self.pages;
+        let s = crate::i18n::plural(n);
+        if n > 0 {
+            out.push(crate::trf!("{n} page{s} créée{s}", "{n} page{s} created"));
+        }
+        if !self.debate.is_empty() {
+            out.push(crate::tr!("débat ouvert", "debate opened").into());
+        }
+        out.join(" · ")
     }
 
     /// The thread to show and carry on, as the conversation holds it while open.
@@ -106,15 +140,24 @@ fn exchanges_of(a: &QuickAnswer) -> Vec<SavedExchange> {
 #[serde(default)]
 pub struct Chats {
     pub chats: Vec<SavedChat>,
+    /// The projects whose former panel conversation joined these (`side_chat::join_former`).
+    pub joined: Vec<String>,
 }
 
 impl Chats {
-    /// The file's conversations; none when it is missing or unreadable.
+    /// The file's conversations; none when it is missing or unreadable. An unreadable one is
+    /// copied beside it first: the next exchange writes over it.
     pub fn load(path: &Path) -> Chats {
-        std::fs::read(path)
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+        let Ok(bytes) = std::fs::read(path) else {
+            return Chats::default();
+        };
+        serde_json::from_slice(&bytes).unwrap_or_else(|_| {
+            let aside = path.with_extension(format!("illisible-{}.json", crate::model::now_ms()));
+            if let Err(e) = std::fs::write(&aside, &bytes) {
+                eprintln!("orchestra: unreadable conversations not set aside ({e})");
+            }
+            Chats::default()
+        })
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
@@ -134,6 +177,21 @@ impl Chats {
             .collect();
         v.sort_by(|a, b| b.at.cmp(&a.at));
         v
+    }
+
+    /// Every conversation, the latest first.
+    pub fn all(&self) -> Vec<&SavedChat> {
+        let mut v: Vec<&SavedChat> = self
+            .chats
+            .iter()
+            .filter(|c| !c.exchanges.is_empty())
+            .collect();
+        v.sort_by(|a, b| b.at.cmp(&a.at));
+        v
+    }
+
+    pub fn get_mut(&mut self, id: &str) -> Option<&mut SavedChat> {
+        self.chats.iter_mut().find(|c| c.id == id)
     }
 
     pub fn get(&self, id: &str) -> Option<&SavedChat> {
@@ -185,6 +243,7 @@ impl Chats {
                     resume: a.resume.clone(),
                     tool,
                     model,
+                    ..Default::default()
                 });
                 id
             }
@@ -206,13 +265,8 @@ impl Chats {
     /// Each project's latest conversation, to show it again at launch.
     pub fn latest(&self) -> Vec<&SavedChat> {
         let mut seen = std::collections::HashSet::new();
-        let mut all: Vec<&SavedChat> = self
-            .chats
-            .iter()
-            .filter(|c| !c.exchanges.is_empty())
-            .collect();
-        all.sort_by(|a, b| b.at.cmp(&a.at));
-        all.into_iter()
+        self.all()
+            .into_iter()
             .filter(|c| seen.insert(c.project.clone()))
             .collect()
     }
@@ -330,6 +384,40 @@ mod tests {
         assert_eq!(Chats::load(&path), c);
         std::fs::write(&path, "pas du json").unwrap();
         assert_eq!(Chats::load(&path), Chats::default());
+        // Set aside whole, before anything is written over it.
+        let aside = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .find(|f| f.file_name().to_string_lossy().contains("illisible"))
+            .expect("a copy of the unreadable file");
+        assert_eq!(
+            std::fs::read_to_string(aside.path()).unwrap(),
+            "pas du json"
+        );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn what_came_out_of_it_stays_through_the_next_exchanges() {
+        let mut c = Chats::default();
+        let id = c.record("p1", &answer("q", "r", vec![], ""), 1);
+        assert_eq!(c.get(&id).unwrap().gave(), "");
+        let chat = c.get_mut(&id).unwrap();
+        chat.tasks = vec!["a".into(), "b".into(), "c".into()];
+        assert_eq!(chat.gave(), "3 tâches ajoutées");
+        chat.tasks.truncate(1);
+        chat.decisions = 1;
+        chat.pages = 2;
+        chat.debate = "d".into();
+        c.record("p1", &answer("encore", "r", vec![], &id), 2);
+        assert_eq!(
+            c.get(&id).unwrap().gave(),
+            "1 tâche ajoutée · 1 décision notée · 2 pages créées · débat ouvert"
+        );
+        // A file written before these were kept.
+        let old = r#"{"chats":[{"id":"x","project":"p","exchanges":[{"question":"q"}]}]}"#;
+        let old: Chats = serde_json::from_str(old).unwrap();
+        assert_eq!(old.all()[0].gave(), "");
+        assert!(old.joined.is_empty());
     }
 }

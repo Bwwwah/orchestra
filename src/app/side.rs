@@ -1,9 +1,8 @@
 //! The right-hand panel of a page. In a project: the team discussion (opened by the page bar's
 //! « people » icon) or the AI conversation (opened by the floating ball, a kept conversation or
 //! a session carried on), one at a time under its title. The AI conversation is the project's
-//! (`conversation`); one click away, the AI's own sessions read live from Claude Code / Codex
-//! and, for a project without code, the panel's former conversation (`side_chat`). On a page
-//! that belongs to no project: the AI conversation about that page, and nothing else.
+//! (`conversation`); one click away, the AI's own sessions read live from Claude Code / Codex.
+//! On a page that belongs to no project: the AI conversation about that page, and nothing else.
 
 use super::chrome::relative_time;
 use super::*;
@@ -50,6 +49,18 @@ pub fn reply_key() -> egui::Id {
     egui::Id::unique("side-quick-thread-reply")
 }
 
+/// Send `text` as a reply on project `project`'s thread.
+pub(super) fn reply(ctx: &egui::Context, project: &str, text: String) {
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<Vec<ThreadReply>>(reply_key())
+            .push(ThreadReply {
+                project: project.to_string(),
+                text,
+                plan: false,
+            })
+    });
+}
+
 fn thread_key() -> egui::Id {
     egui::Id::unique("side-quick-thread-request")
 }
@@ -86,6 +97,7 @@ pub fn open_thread(ctx: &egui::Context, project: &str) {
 fn thread(
     ui: &mut egui::Ui,
     pid: &str,
+    chat: &str,
     (q, a, by, steps): (&str, &Result<String, String>, &str, usize),
     in_project: bool,
     t: &Tone,
@@ -127,7 +139,7 @@ fn thread(
                             ui.add_space(6.0);
                         }
                         if in_project {
-                            message_actions(ui, pid, md, by, t);
+                            message_actions(ui, pid, chat, md, by, t);
                         }
                     });
                 }
@@ -148,7 +160,14 @@ fn thread(
 
 /// Under an answer of the AI: « + Tâche », « + Décision », « + Page » turn it, in one click,
 /// into a task, a decision or a page of the project. Once done, « ✓ » replaces the « + ».
-fn message_actions(ui: &mut egui::Ui, pid: &str, md: &str, by: &str, t: &Tone) {
+pub(super) fn message_actions(
+    ui: &mut egui::Ui,
+    pid: &str,
+    chat: &str,
+    md: &str,
+    by: &str,
+    t: &Tone,
+) {
     use super::chat_actions::{self, Kind};
     let items = [
         (
@@ -195,6 +214,7 @@ fn message_actions(ui: &mut egui::Ui, pid: &str, md: &str, by: &str, t: &Tone) {
                 ui.ctx(),
                 chat_actions::Action {
                     project: pid.to_string(),
+                    chat: chat.to_string(),
                     kind,
                     text: md.to_string(),
                     by: by.to_string(),
@@ -395,8 +415,6 @@ impl NotesApp {
         self.side_open = true;
         self.side_tab = 1;
         self.panel_sessions = Some(r.project.clone());
-        // A project without code shows its own conversation unless a session is asked for.
-        self.talks.sessions_of = Some(r.project.clone());
         self.ai_session = Some(r.resume.session.clone());
         ctx.data_mut(|d| d.insert_temp(pending_key(), r));
     }
@@ -662,11 +680,11 @@ impl NotesApp {
             .stick_to_bottom(true)
             .show(ui, |ui| {
                 for (q, ans, by, n) in &a.earlier {
-                    thread(ui, pid, (q, ans, by, *n), in_project, t);
+                    thread(ui, pid, &a.chat, (q, ans, by, *n), in_project, t);
                     ui.add_space(10.0);
                 }
                 let last = (a.question.as_str(), &a.answer, a.by.as_str(), a.steps);
-                thread(ui, pid, last, in_project, t);
+                thread(ui, pid, &a.chat, last, in_project, t);
                 // A reply being sent: its bubble shows at once, the answer follows.
                 if let Some(q) = self.ai.asking(pid).filter(|q| *q != a.question) {
                     ui.add_space(10.0);
@@ -794,7 +812,6 @@ impl NotesApp {
                 .clicked()
             {
                 self.panel_sessions = None;
-                self.talks.sessions_of = None;
                 ui.ctx().request_repaint();
                 return;
             }
@@ -802,62 +819,34 @@ impl NotesApp {
             self.ai_sessions(ui, pid, pr, t);
             return;
         }
-        self.other_conversations(ui, pid, pr, t);
+        self.other_conversations(ui, pid, t);
         self.conversation_view(ui, pid, Some(pr), t);
     }
 
-    /// Above the panel's conversation, the ways to the AI's own sessions and, for a project
-    /// without code, to the panel's former conversation, when there are any.
-    fn other_conversations(
-        &mut self,
-        ui: &mut egui::Ui,
-        pid: &str,
-        pr: &crate::project::Project,
-        t: &Tone,
-    ) {
+    /// Above the panel's conversation, the way to the AI's own sessions, when there are any.
+    fn other_conversations(&mut self, ui: &mut egui::Ui, pid: &str, t: &Tone) {
         let live = self.agents.by_project.get(pid).map_or(0, |l| l.len());
-        let former = !pr.is_code() && self.has_former_talk(pid);
-        if live == 0 && !former {
+        if live == 0 {
             return;
         }
-        ui.horizontal_wrapped(|ui| {
-            if live > 0
-                && super::projects::quiet_link(
-                    ui,
-                    &crate::trf!("Sessions de l'IA ({})", "The AI's sessions ({})", live),
-                    t,
-                )
-                .on_hover_text(crate::tr!(
-                    "Les sessions Claude Code ou Codex du dossier du projet, avec tout leur contexte ; vous leur écrivez par leur terminal.",
-                    "The Claude Code or Codex sessions of the project's folder, with all their context; you write to them through their terminal."
-                ))
-                .clicked()
-            {
-                self.panel_sessions = Some(pid.to_string());
-                self.talks.sessions_of = Some(pid.to_string());
-                self.ai_session = None;
-            }
-            if former
-                && super::projects::quiet_link(
-                    ui,
-                    crate::tr!("Conversation précédente du volet", "The panel's former conversation"),
-                    t,
-                )
-                .on_hover_text(crate::tr!(
-                    "La conversation que ce volet avait avant l'actuelle, gardée sur cet ordinateur.",
-                    "The conversation this panel had before the current one, kept on this computer."
-                ))
-                .clicked()
-            {
-                self.panel_sessions = Some(pid.to_string());
-                self.talks.sessions_of = None;
-            }
-        });
+        if super::projects::quiet_link(
+            ui,
+            &crate::trf!("Sessions de l'IA ({})", "The AI's sessions ({})", live),
+            t,
+        )
+        .on_hover_text(crate::tr!(
+            "Les sessions Claude Code ou Codex du dossier du projet, avec tout leur contexte ; vous leur écrivez par leur terminal.",
+            "The Claude Code or Codex sessions of the project's folder, with all their context; you write to them through their terminal."
+        ))
+        .clicked()
+        {
+            self.panel_sessions = Some(pid.to_string());
+            self.ai_session = None;
+        }
         ui.add_space(2.0);
     }
 
-    /// The AI's own sessions in the project's folder (a project without code: the panel's
-    /// former conversation, its sessions when asked).
+    /// The AI's own sessions in the project's folder.
     fn ai_sessions(
         &mut self,
         ui: &mut egui::Ui,
@@ -866,8 +855,6 @@ impl NotesApp {
         t: &Tone,
     ) {
         let live: Vec<SessionInfo> = self.agents.by_project.get(pid).cloned().unwrap_or_default();
-        // A project without code has its former conversation here, without a terminal.
-        let talks = !pr.is_code();
         // A conversation carried on: its session shows up in the list within seconds.
         let pending = ui
             .ctx()
@@ -909,10 +896,6 @@ impl NotesApp {
                     );
                 }
             }
-        }
-        if talks && (self.talks.sessions_of.as_deref() != Some(pid) || live.is_empty()) {
-            self.project_talk(ui, pid, t);
-            return;
         }
         if live.is_empty() {
             ui.add_space(16.0);

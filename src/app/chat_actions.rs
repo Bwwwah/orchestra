@@ -19,6 +19,8 @@ pub enum Kind {
 #[derive(Clone, Debug)]
 pub struct Action {
     pub project: String,
+    /// The conversation it is in (`chat_history`), which keeps count of what came out of it.
+    pub chat: String,
     pub kind: Kind,
     /// The answer, as Markdown.
     pub text: String,

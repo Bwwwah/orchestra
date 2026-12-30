@@ -110,7 +110,9 @@ découpé par zone :
 | `app/team_talk.rs` | le volet « Discussion », sur tous les écrans : canaux de l'espace, cartes d'étape, mention d'une IA (demande en lecture seule, réponse publiée dans le canal), `/tâche` |
 | `app/debate_ui.rs` | l'écran « Débats » : la liste, puis un débat en deux colonnes (une par rôle), sa synthèse et ce que la personne en fait |
 | `app/debate_tasks.rs` | ce qu'un débat tranché fait de la tâche dont il parle : les sous-tâches proposées d'après la synthèse, et le message qui les annonce |
-| `app/side_chat.rs`, `sync/talk.rs` | la conversation d'un projet sans code avec une IA : l'historique sur cet ordinateur et la demande envoyée |
+| `app/ask_ui.rs` | l'écran « Demander à l'IA » : les conversations de tous les projets et la conversation ouverte |
+| `app/chat_history.rs` | les conversations avec l'IA et ce qu'elles ont donné (`conversations.json`, sur cet ordinateur seulement), les mêmes dans l'écran et dans le volet d'un projet ; les demandes et leurs réponses passent par `app/ai_fill.rs` (`ai_tick`), quel que soit l'écran affiché |
+| `app/side_chat.rs`, `sync/talk.rs` | la reprise, une seule fois, des anciennes conversations du volet (`conversations/<projet>.json`, laissées telles quelles), et la réponse à une conversation sans session d'IA à reprendre : l'échange est renvoyé avec le message |
 | `app/icons.rs` | les icônes, dessinées en traits (pas de police d'icônes) |
 
 Le travail long (appel d'une IA, `git`, téléchargement) tourne dans un fil à part ; la fenêtre

@@ -50,6 +50,8 @@ pub enum Icon {
     Broom,
     /// A picture: hills under a sun.
     Image,
+    /// A speech bubble: a question, a conversation.
+    Chat,
 }
 
 fn stroke(c: Color32) -> Stroke {
@@ -460,6 +462,26 @@ pub fn paint(p: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
             for y in [6.0, 10.0, 14.0] {
                 p.line_segment([at(8.0, y), at(16.5, y)], s);
             }
+        }
+        Icon::Chat => {
+            poly(
+                p,
+                vec![
+                    at(5.5, 4.0),
+                    at(14.5, 4.0),
+                    at(17.0, 6.5),
+                    at(17.0, 11.0),
+                    at(14.5, 13.5),
+                    at(9.5, 13.5),
+                    at(6.0, 17.0),
+                    at(6.0, 13.5),
+                    at(5.5, 13.5),
+                    at(3.0, 11.0),
+                    at(3.0, 6.5),
+                ],
+                true,
+                s,
+            );
         }
         Icon::Callout => {
             p.rect_stroke(

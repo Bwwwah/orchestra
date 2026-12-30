@@ -448,8 +448,8 @@ struct Out {
 
 impl NotesApp {
     /// The screen shown, as the panel tells it. None where the bubble isn't drawn: the
-    /// settings, the Design team's, the mockups to choose, which it would cover, and « Aperçu »,
-    /// whose web view it would hide.
+    /// settings, the Design team's, the mockups to choose, which it would cover, « Aperçu »,
+    /// whose web view it would hide, and « Demander à l'IA », which has its own field.
     pub(super) fn bubble_here(&self) -> Option<Here> {
         if self.settings_tab.is_some() {
             return None;
@@ -461,7 +461,7 @@ impl NotesApp {
             project: None,
         };
         Some(match self.view {
-            View::Browser | View::DesignTeam | View::Mockups => return None,
+            View::Browser | View::DesignTeam | View::Mockups | View::Ask => return None,
             View::Home => space(Screen::Dashboard),
             View::Projects => space(Screen::Projects),
             View::Tasks => space(Screen::Tasks),

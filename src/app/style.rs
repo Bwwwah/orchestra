@@ -170,6 +170,12 @@ pub mod palette {
     /// The border of such a card, and the rows of what it proposes.
     pub const AI_BORDER: Color32 = Color32::from_rgb(0x3A, 0x32, 0x60);
     pub const AI_ROW: Color32 = Color32::from_rgb(0x22, 0x1E, 0x36);
+    /// Behind a question of the person, in a conversation.
+    pub const QUESTION: Color32 = Color32::from_rgb(0x24, 0x25, 0x2B);
+    /// « Demander à l'IA » in the navigation column: its words, on `AI_CARD`, and what is
+    /// behind them once its screen is open.
+    pub const ASK: Color32 = Color32::from_rgb(0xD4, 0xCC, 0xFF);
+    pub const ASK_ON: Color32 = Color32::from_rgb(0x2C, 0x26, 0x54);
     /// The border of the bar of the tasks selected, filled with `AI_ROW`.
     pub const SELECT_BORDER: Color32 = Color32::from_rgb(0x4A, 0x3F, 0x7A);
 

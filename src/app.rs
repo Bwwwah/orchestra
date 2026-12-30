@@ -23,6 +23,8 @@ enum View {
     Tasks,
     Orchestra,
     Inbox,
+    /// « Demander à l'IA »: the conversations of every project (ask_ui.rs).
+    Ask,
     /// The debates, or the one open (debate_ui.rs).
     Debates,
     /// The skills, one project at a time (skills_ui/screen.rs).
@@ -160,6 +162,8 @@ pub struct NotesApp {
     bubble: ai_bubble::Bubble,
     /// The team discussion's panel (see team_talk.rs).
     team_talk: team_talk::TeamTalk,
+    /// « Demander à l'IA » (see ask_ui.rs).
+    ask: ask_ui::AskUi,
     /// The debates' screen (see debate_ui.rs).
     debates: debate_ui::Debates,
     /// « Aperçu », the app of a project (see browser_ui.rs).
@@ -315,12 +319,9 @@ pub struct NotesApp {
     /// The reply being typed under a project's conversation with the AI.
     thread_draft: String,
     /// The project for which the panel shows, instead of its AI conversation, the AI's own
-    /// sessions (or, for a project without code, the panel's former conversation). Kept
-    /// when the panel is closed.
+    /// sessions. Kept when the panel is closed.
     panel_sessions: Option<String>,
     ai_session: Option<String>,
-    /// The conversations projects without code have with an AI in the side panel.
-    talks: side_chat::Talks,
     transcripts: HashMap<String, (u64, std::sync::Arc<Vec<crate::sessions::Turn>>)>,
     /// Space taken this frame by the side panel (right) and the terminal dock (bottom).
     side_w: f32,
@@ -391,6 +392,7 @@ impl NotesApp {
             search_ask: Default::default(),
             bubble: Default::default(),
             team_talk: Default::default(),
+            ask: Default::default(),
             debates: Default::default(),
             browser: Default::default(),
             search_sel: 0,
@@ -484,7 +486,6 @@ impl NotesApp {
             thread_draft: String::new(),
             panel_sessions: None,
             ai_session: None,
-            talks: side_chat::Talks::default(),
             transcripts: HashMap::new(),
             side_w: 0.0,
             dock_h: 0.0,
@@ -568,6 +569,7 @@ impl NotesApp {
                 "inbox" => app.view = View::Inbox,
                 "my-tasks" => app.view = View::Tasks,
                 "design-team" => app.view = View::DesignTeam,
+                "ask" => app.view = View::Ask,
                 "debates" => app.view = View::Debates,
                 // « Aperçu » of the page open, else of the first project.
                 "browser" => {
@@ -1930,7 +1932,6 @@ impl eframe::App for NotesApp {
         self.take_conversation_request(&ctx);
         self.review_tick(&ctx);
         self.ai_tick(&ctx);
-        self.talk_tick(&ctx);
         self.debate_tick(&ctx);
         self.ais_tick();
         self.orch_tick(&ctx, true);
@@ -2086,6 +2087,7 @@ impl eframe::App for NotesApp {
                         .id_salt("orchestra")
                         .show(ui, |ui| self.orchestra_view(ui, &mut actions));
                 }
+                View::Ask => self.ask_screen(ui, &mut actions),
                 View::Debates => self.debates_screen(ui, &mut actions),
                 View::Skills => self.skills_screen(ui),
                 View::DesignTeam => self.design_team_screen(ui),
@@ -2848,6 +2850,7 @@ mod ai_bubble;
 mod ai_fill;
 mod ai_sort;
 mod ai_ui;
+mod ask_ui;
 mod blocks;
 mod browser_ui;
 mod chat_actions;

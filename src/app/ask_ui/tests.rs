@@ -1,0 +1,381 @@
+use super::*;
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+
+struct S {
+    ready: bool,
+    ws: Workspace,
+    chats: Chats,
+    asking: Vec<Asking>,
+    no_ai: bool,
+    state: AskUi,
+    act: Option<Act>,
+}
+
+fn exchange(q: &str, a: &str) -> SavedExchange {
+    SavedExchange {
+        question: q.into(),
+        answer: a.into(),
+        by: "Claude Code".into(),
+        ..Default::default()
+    }
+}
+
+fn chat(id: &str, project: &str, at: u64, q: &str) -> SavedChat {
+    SavedChat {
+        id: id.into(),
+        project: project.into(),
+        started: at,
+        at,
+        exchanges: vec![exchange(q, &format!("Réponse à {id}"))],
+        ..Default::default()
+    }
+}
+
+/// Two projects, « Atelier » and « Site », a page outside any, and a conversation on each.
+fn space() -> (S, [String; 3]) {
+    let mut ws = Workspace::default();
+    let site = ws.create_project("Site", "/tmp/site");
+    let atelier = ws.create_project("Atelier", "/tmp/atelier");
+    let page = ws.create_page("Recettes", None);
+    let mut one = chat("c1", &site, 10, "Faut-il un thème clair ?");
+    one.tasks = vec!["a".into(), "b".into(), "c".into()];
+    let chats = Chats {
+        chats: vec![
+            one,
+            chat("c2", &atelier, 30, "Par quoi commencer ?"),
+            chat("c3", &page, 20, "Et au four ?"),
+            chat("c4", "disparue", 40, "Une page effacée ?"),
+        ],
+        ..Default::default()
+    };
+    let s = S {
+        ready: false,
+        ws,
+        chats,
+        asking: vec![],
+        no_ai: false,
+        state: AskUi::default(),
+        act: None,
+    };
+    (s, [site, atelier, page])
+}
+
+fn harness(s: S, w: f32, h: f32) -> Harness<'static, S> {
+    let mut h = Harness::builder().with_size([w, h]).build_ui_state(
+        |ui, s: &mut S| {
+            if !s.ready {
+                crate::app::setup_fonts(ui.ctx());
+                s.ready = true;
+                return;
+            }
+            crate::app::style::skin(ui);
+            let data = Data {
+                ws: &s.ws,
+                chats: &s.chats,
+                asking: s.asking.clone(),
+                no_ai: s.no_ai,
+            };
+            if let Some(a) = screen(ui, &mut s.state, &data) {
+                s.act = Some(a);
+            }
+        },
+        s,
+    );
+    h.run_steps(6);
+    h
+}
+
+fn click(h: &mut Harness<'static, S>, name: &str) {
+    h.get_by_role_and_label(egui::Role::Button, name).click();
+    h.run_steps(24);
+}
+
+/// The row of the conversation whose first question is `q`.
+fn open(h: &mut Harness<'static, S>, q: &str) {
+    let start = format!("{q}, ");
+    h.get_by(|n| n.label().is_some_and(|l| l.starts_with(&start)))
+        .click();
+    h.run_steps(24);
+}
+
+fn write(h: &mut Harness<'static, S>, text: &str) {
+    h.get_by_role(egui::Role::MultilineTextInput).focus();
+    h.run_steps(3);
+    h.get_by_role(egui::Role::MultilineTextInput)
+        .type_text(text);
+    h.run_steps(3);
+}
+
+fn data(s: &S) -> Data<'_> {
+    Data {
+        ws: &s.ws,
+        chats: &s.chats,
+        asking: s.asking.clone(),
+        no_ai: s.no_ai,
+    }
+}
+
+fn asking(project: &str, question: &str, chat: &str) -> Asking {
+    Asking {
+        project: project.into(),
+        question: question.into(),
+        chat: chat.into(),
+    }
+}
+
+#[test]
+fn the_list_says_the_project_the_date_and_what_each_one_gave() {
+    let (mut s, [site, atelier, _]) = space();
+    let rows = data(&s).rows(None);
+    let titles: Vec<&str> = rows.iter().map(|r| r.title.as_str()).collect();
+    // The latest first; the one of a page that is gone stays out of the list.
+    assert_eq!(
+        titles,
+        [
+            "Par quoi commencer ?",
+            "Et au four ?",
+            "Faut-il un thème clair ?"
+        ]
+    );
+    assert!(rows[0].under.starts_with("Atelier · il y a "));
+    assert_eq!((rows[0].foot.as_str(), rows[0].gave), ("1 échange", false));
+    assert_eq!(
+        (rows[2].foot.as_str(), rows[2].gave),
+        ("3 tâches ajoutées", true)
+    );
+    let of = |s: &S, id: &str| data(s).rows(Some(id)).len();
+    assert_eq!((of(&s, &site), of(&s, &atelier)), (1, 1));
+
+    // A first question on its way comes on top, a reply shows on its conversation.
+    s.asking = vec![
+        asking(&site, "Une autre ?", ""),
+        asking(&atelier, "Et puis ?", "c2"),
+    ];
+    let rows = data(&s).rows(None);
+    assert_eq!(rows[0].open, Open::Asking(site.clone()));
+    assert!(rows[0].busy && rows[1].busy && !rows[2].busy);
+    assert_eq!(rows[1].foot, "L'IA répond…");
+    assert_eq!(data(&s).rows(Some(&site)).len(), 2);
+    // A project in the trash takes its conversations out of sight.
+    s.ws.page_mut(&site).unwrap().trashed = true;
+    assert!(data(&s).rows(Some(&site)).is_empty());
+}
+
+#[test]
+fn a_new_question_goes_to_the_project_chosen_then_filtered_then_last_used() {
+    let (s, [site, atelier, page]) = space();
+    let mut state = AskUi::default();
+    let target = |state: &AskUi| data(&s).target(state);
+    // The last conversation in the list is a page's or a lost one: not a project.
+    assert_eq!(target(&state).as_ref(), Some(&atelier));
+    state.filter = Some(site.clone());
+    assert_eq!(target(&state).as_ref(), Some(&site));
+    state.project = Some(atelier.clone());
+    assert_eq!(target(&state).as_ref(), Some(&atelier));
+    state.project = Some(page);
+    assert_eq!(target(&state).as_ref(), Some(&site), "not a project");
+    let empty = Workspace::default();
+    let none = Data {
+        ws: &empty,
+        ..data(&s)
+    };
+    assert_eq!(none.target(&AskUi::default()), None);
+}
+
+#[test]
+fn wide_the_list_is_beside_the_conversation() {
+    let (s, _) = space();
+    let mut h = harness(s, 1300.0, 800.0);
+    h.get_by_label("Une idée, une question, un problème ?");
+    open(&mut h, "Faut-il un thème clair ?");
+    assert_eq!(h.state().state.open, Open::Chat("c1".into()));
+    let answer = h.get_by_label("Réponse à c1").rect();
+    assert!(answer.left() > LIST_W, "{answer:?}");
+    let new = h.get_by_role_and_label(egui::Role::Button, "+ Nouvelle question");
+    assert!(new.rect().right() <= LIST_W);
+    let field = h.get_by_role(egui::Role::MultilineTextInput).rect();
+    assert!(field.width() <= MAX_W && field.left() > LIST_W);
+    let send = h
+        .get_by_role_and_label(egui::Role::Button, "Demander")
+        .rect();
+    assert!(send.bottom() <= 800.0 && send.bottom() > 740.0, "{send:?}");
+    // « Mes questions » is for a narrow window.
+    assert!(h.query_by_label("Mes questions").is_none());
+    click(&mut h, "+ Nouvelle question");
+    assert_eq!(h.state().state.open, Open::New);
+}
+
+#[test]
+fn the_conversation_is_900_wide_at_most() {
+    let (mut s, _) = space();
+    s.state.open = Open::Chat("c1".into());
+    let h = harness(s, 1900.0, 800.0);
+    let field = h.get_by_role(egui::Role::MultilineTextInput).rect();
+    assert!(field.width() <= MAX_W && field.width() > MAX_W - 60.0);
+    // Centred in what the list leaves.
+    let middle = (LIST_W + 1900.0) / 2.0;
+    assert!((field.center().x - middle).abs() < 12.0, "{field:?}");
+}
+
+#[test]
+fn narrow_the_list_and_the_conversation_take_turns() {
+    for w in [340.0, 560.0] {
+        let (s, _) = space();
+        let mut h = harness(s, w, 480.0);
+        assert!(h.query_by_label("+ Nouvelle question").is_none());
+        let send = h
+            .get_by_role_and_label(egui::Role::Button, "Demander")
+            .rect();
+        assert!(send.right() <= w && send.bottom() <= 480.0, "{w}: {send:?}");
+        let opinion = h.get_by_role_and_label(egui::Role::Button, "Avis d'abord");
+        assert!(opinion.rect().height() <= kit::BUTTON_H + 1.0, "{w}");
+        assert!(opinion.rect().right() <= w, "{w}");
+        click(&mut h, "Mes questions");
+        assert!(h.query_by_role(egui::Role::MultilineTextInput).is_none());
+        open(&mut h, "Par quoi commencer ?");
+        let answer = h.get_by_label("Réponse à c2").rect();
+        assert!(answer.right() <= w, "{w}: {answer:?}");
+        assert!(h.query_by_label("+ Nouvelle question").is_none());
+    }
+}
+
+#[test]
+fn enter_or_the_button_sends_and_what_is_typed_stays_with_its_conversation() {
+    let (s, [_, atelier, _]) = space();
+    let mut h = harness(s, 1300.0, 800.0);
+    write(&mut h, "Un mode hors ligne ?");
+    // Elsewhere and back: still there.
+    open(&mut h, "Faut-il un thème clair ?");
+    let value = |h: &Harness<'static, S>| {
+        h.get_by_role(egui::Role::MultilineTextInput)
+            .accesskit_node()
+            .value()
+            .unwrap_or_default()
+    };
+    assert_eq!(value(&h), "");
+    write(&mut h, "Et en sombre ?");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    let reply = Act::Reply {
+        chat: "c1".into(),
+        text: "Et en sombre ?".into(),
+    };
+    assert_eq!(h.state_mut().act.take(), Some(reply));
+    click(&mut h, "+ Nouvelle question");
+    assert_eq!(value(&h), "Un mode hors ligne ?");
+    click(&mut h, "Demander");
+    let ask = |opinion| Act::Ask {
+        project: atelier.clone(),
+        text: "Un mode hors ligne ?".into(),
+        opinion,
+    };
+    assert_eq!(h.state_mut().act.take(), Some(ask(false)));
+    assert_eq!(value(&h), "", "sent once");
+    write(&mut h, "Un mode hors ligne ?");
+    click(&mut h, "Avis d'abord");
+    assert_eq!(h.state_mut().act.take(), Some(ask(true)));
+}
+
+#[test]
+fn a_project_whose_ai_answers_takes_no_other_question_yet() {
+    let (mut s, [site, ..]) = space();
+    s.asking = vec![asking(&site, "Et en sombre ?", "c1")];
+    s.state.open = Open::Chat("c1".into());
+    let mut h = harness(s, 1300.0, 800.0);
+    // Its own conversation shows the reply on its way.
+    h.get_by_label("Et en sombre ?");
+    h.get_by_label_contains("sa réponse t'attendra ici");
+    assert!(h.query_by_label_contains("une autre question").is_none());
+    write(&mut h, "Encore ?");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert_eq!(h.state().act, None);
+
+    // A new question about it says why it waits; another project's goes.
+    h.state_mut().state.project = Some(site);
+    h.state_mut().state.open = Open::New;
+    h.run_steps(4);
+    h.get_by_label_contains("une autre question sur ce projet");
+    open(&mut h, "Par quoi commencer ?");
+    assert!(h.query_by_label_contains("une autre question").is_none());
+    write(&mut h, "Et ensuite ?");
+    click(&mut h, "Demander");
+    assert!(matches!(h.state().act, Some(Act::Reply { .. })));
+}
+
+#[test]
+fn a_first_question_shows_at_once_and_a_failed_one_can_be_sent_again() {
+    let (mut s, [site, ..]) = space();
+    s.asking = vec![asking(&site, "Une autre ?", "")];
+    s.state.open = Open::Asking(site.clone());
+    let h = harness(s, 1300.0, 800.0);
+    h.get_by_label("Une autre ?");
+    h.get_by_label_contains("sa réponse t'attendra ici");
+    assert!(h.query_by_role(egui::Role::MultilineTextInput).is_none());
+
+    let (mut s, _) = space();
+    s.chats.chats[0].exchanges[0].failed = true;
+    s.state.open = Open::Chat("c1".into());
+    let mut h = harness(s, 1300.0, 800.0);
+    h.get_by_label("Pas de réponse : Réponse à c1");
+    click(&mut h, "Réessayer");
+    let again = Act::Reply {
+        chat: "c1".into(),
+        text: "Faut-il un thème clair ?".into(),
+    };
+    assert_eq!(h.state().act, Some(again));
+}
+
+#[test]
+fn the_filter_keeps_one_project_and_a_conversation_gone_gives_way() {
+    let (s, [site, ..]) = space();
+    let mut h = harness(s, 1300.0, 800.0);
+    click(&mut h, "Tous les projets ▾");
+    h.get_by_label("Site").click();
+    h.run_steps(24);
+    assert_eq!(h.state().state.filter.as_ref(), Some(&site));
+    assert!(
+        h.query_by_label_contains("Par quoi commencer ?, ")
+            .is_none()
+    );
+    open(&mut h, "Faut-il un thème clair ?");
+    h.state_mut().chats.remove("c1");
+    h.state_mut().ws.page_mut(&site).unwrap().trashed = true;
+    h.run_steps(4);
+    assert_eq!(h.state().state.open, Open::New);
+    assert_eq!(h.state().state.filter, None);
+}
+
+#[test]
+fn deleting_asks_first() {
+    let (mut s, _) = space();
+    s.state.open = Open::Chat("c1".into());
+    let mut h = harness(s, 1300.0, 800.0);
+    h.get_by_label("Autres actions").click();
+    h.run_steps(24);
+    h.get_by_label("Supprimer la conversation").click();
+    h.run_steps(24);
+    assert_eq!(h.state().act, None);
+    h.get_by_label("Supprimer").click();
+    h.run_steps(24);
+    assert_eq!(h.state().act, Some(Act::Forget("c1".into())));
+}
+
+#[test]
+fn without_a_project_or_an_ai_the_field_says_what_to_do() {
+    let (mut s, _) = space();
+    s.no_ai = true;
+    let mut h = harness(s, 1300.0, 800.0);
+    assert!(h.query_by_role(egui::Role::MultilineTextInput).is_none());
+    click(&mut h, "Brancher une IA");
+    assert_eq!(h.state().act, Some(Act::PlugAi));
+
+    let (mut s, _) = space();
+    s.ws = Workspace::default();
+    s.chats = Chats::default();
+    let mut h = harness(s, 1300.0, 800.0);
+    h.get_by_label("Tes questions et leurs réponses resteront ici.");
+    click(&mut h, "Voir les projets");
+    assert_eq!(h.state().act, Some(Act::Projects));
+}
