@@ -366,15 +366,16 @@ partagé, et sont supprimées quand la session sort de l'historique.
   sur cet ordinateur. « Depuis un texte » n'envoie que le texte et les images. Si le modèle
   échoue, aucune autre IA ne répond à sa place. Les autres demandes (question rapide,
   regard extérieur…) restent à Claude Code ou Codex, sauf la conversation ci-dessous.
-- Un **projet sans code** a sa conversation avec une IA dans le volet de droite
-  (`src/app/side_chat.rs`, `src/sync/talk.rs`), sans terminal. L'IA est celle du réglage
-  ci-dessus. Chaque message part avec la fiche du projet, le texte de sa page et les
+- Un **projet** a ses conversations avec l'IA dans son onglet « Demander à l'IA »
+  (`src/app/ask_ui.rs`), les mêmes que dans l'écran du même nom. Quand une conversation n'a
+  pas de session d'IA à reprendre (`src/app/side_chat.rs`, `src/sync/talk.rs`), l'IA qui
+  répond est celle du réglage ci-dessus. Chaque message part avec la fiche du projet, le texte de sa page et les
   derniers échanges, dans une taille limitée. Claude Code et Codex peuvent aussi lire le
   dossier du projet (sans dossier, ils tournent dans un dossier vide) ; Claude Code n'est
   autorisé qu'à chercher sur le web, et l'écriture, les commandes et les outils d'Orchestra
   lui sont refusés. L'IA ne modifie rien : les étapes qu'elle propose attendent dans
-  l'encadré Étapes. L'historique (200 messages au plus par projet) est rangé dans le dossier
-  `conversations` à côté de `workspace.json`, jamais dedans : il n'est pas partagé avec
+  l'encadré Étapes. L'historique (200 conversations au plus par projet) est rangé dans
+  `conversations.json` à côté de `workspace.json`, jamais dedans : il n'est pas partagé avec
   l'équipe.
 - Un **skill** allumé par la personne dans un projet sert avec elle comme quand une IA y travaille
   seule. Dans ce second cas, l'IA n'en reçoit que les consignes, jamais les outils, et jamais si le

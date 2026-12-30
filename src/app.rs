@@ -23,6 +23,8 @@ enum View {
     Tasks,
     Orchestra,
     Inbox,
+    /// « Demander à l'IA »: the conversations of every project (ask_ui.rs).
+    Ask,
     /// The debates, or the one open (debate_ui.rs).
     Debates,
     /// The skills, one project at a time (skills_ui/screen.rs).
@@ -160,6 +162,10 @@ pub struct NotesApp {
     bubble: ai_bubble::Bubble,
     /// The team discussion's panel (see team_talk.rs).
     team_talk: team_talk::TeamTalk,
+    /// « Demander à l'IA » (see ask_ui.rs).
+    ask: ask_ui::AskUi,
+    /// The same, in the tab of each project whose tab was opened.
+    ask_tabs: HashMap<String, ask_ui::AskUi>,
     /// The debates' screen (see debate_ui.rs).
     debates: debate_ui::Debates,
     /// « Aperçu », the app of a project (see browser_ui.rs).
@@ -301,7 +307,7 @@ pub struct NotesApp {
     discussion_sent: Option<String>,
     /// A team space: the debates its server has from here (debate/share.rs).
     debates_sent: crate::debate::share::Sent,
-    /// Right-hand panel open, and what it shows: 0 the team discussion, 1 the AI conversation.
+    /// Right-hand panel open, and what it shows (`side::DISCUSSION` and the others).
     side_open: bool,
     side_tab: u8,
     /// The navigation column folded or unfolded by hand with its button:
@@ -314,13 +320,8 @@ pub struct NotesApp {
     ai_draft: String,
     /// The reply being typed under a project's conversation with the AI.
     thread_draft: String,
-    /// The project for which the panel shows, instead of its AI conversation, the AI's own
-    /// sessions (or, for a project without code, the panel's former conversation). Kept
-    /// when the panel is closed.
-    panel_sessions: Option<String>,
+    /// The AI's session the panel shows; None: the project's latest.
     ai_session: Option<String>,
-    /// The conversations projects without code have with an AI in the side panel.
-    talks: side_chat::Talks,
     transcripts: HashMap<String, (u64, std::sync::Arc<Vec<crate::sessions::Turn>>)>,
     /// Space taken this frame by the side panel (right) and the terminal dock (bottom).
     side_w: f32,
@@ -391,6 +392,8 @@ impl NotesApp {
             search_ask: Default::default(),
             bubble: Default::default(),
             team_talk: Default::default(),
+            ask: Default::default(),
+            ask_tabs: HashMap::new(),
             debates: Default::default(),
             browser: Default::default(),
             search_sel: 0,
@@ -482,9 +485,7 @@ impl NotesApp {
             chat_draft: String::new(),
             ai_draft: String::new(),
             thread_draft: String::new(),
-            panel_sessions: None,
             ai_session: None,
-            talks: side_chat::Talks::default(),
             transcripts: HashMap::new(),
             side_w: 0.0,
             dock_h: 0.0,
@@ -568,6 +569,7 @@ impl NotesApp {
                 "inbox" => app.view = View::Inbox,
                 "my-tasks" => app.view = View::Tasks,
                 "design-team" => app.view = View::DesignTeam,
+                "ask" => app.view = View::Ask,
                 "debates" => app.view = View::Debates,
                 // « Aperçu » of the page open, else of the first project.
                 "browser" => {
@@ -652,11 +654,17 @@ impl NotesApp {
                                 steps: 0,
                                 resume,
                                 tool: None,
+                                pictures: vec![],
                                 earlier: vec![],
                                 chat: String::new(),
                                 model: None,
                             },
                         );
+                        // Its tab shows kept conversations: this one is kept, in memory.
+                        if let Some(mut a) = app.ai.answers.get(&c).cloned() {
+                            a.chat = app.chats().record(&c, &a, crate::model::now_ms());
+                            app.ai.answers.insert(c.clone(), a);
+                        }
                         side::open_thread(&cc.egui_ctx, &c);
                     }
                 }
@@ -723,7 +731,8 @@ impl NotesApp {
         app.take_snapshot();
         // What has been in the trash 30 days goes for good (after the snapshot: it is saved).
         app.delete_with(|ws| ws.purge_trash(now_ms()));
-        crate::task_images::sweep(&crate::task_images::dir(), &app.ws, std::time::SystemTime::now());
+        let (images, asked) = (crate::task_images::dir(), app.chats().pictures());
+        crate::task_images::sweep(&images, &app.ws, &asked, std::time::SystemTime::now());
         setup_fonts(&cc.egui_ctx);
         setup_style(&cc.egui_ctx);
         // Apply the chosen theme before the first frame (not the system's).
@@ -734,9 +743,9 @@ impl NotesApp {
     }
 
     /// Deletes for good with `delete`, which gives the pages gone: their versions go too, and
-    /// the pictures that no task has any more.
+    /// the pictures that no task nor question to the AI has any more.
     fn delete_with(&mut self, delete: impl FnOnce(&mut Workspace) -> Vec<String>) {
-        let images = crate::task_images::in_use(&self.ws);
+        let images = &crate::task_images::in_use(&self.ws) - &self.chats().pictures();
         forget_versions(&delete(&mut self.ws));
         crate::task_images::forget(&crate::task_images::dir(), &images, &self.ws);
     }
@@ -1279,6 +1288,9 @@ impl NotesApp {
                 Action::NewProject(new) => {
                     let id = new.create_in(&mut self.ws);
                     crate::docs::sync_project(&mut self.ws, &id);
+                    if new.for_question {
+                        self.ask_about(&id);
+                    }
                     self.navigate(id);
                     self.view = View::Page;
                 }
@@ -1402,11 +1414,20 @@ impl NotesApp {
         let mut readme_act = None;
         // The « … » button of a project's head.
         let mut project_more = None;
+        // The room its « Demander à l'IA » tab leaves to the conversations.
+        let mut ask_room = None;
         let focus = self.focus.take();
+        // That tab hides the page's text: on the way to a passage of it, another one opens.
+        if project_page
+            && let Some((id, _)) = &focus
+            && self.ws.page(&cur).is_some_and(|p| p.blocks.iter().any(|b| b.id == *id))
+        {
+            projects::leave_ask(ui.ctx(), &cur);
+        }
         let mut new_focus: Option<(String, Option<usize>)> = None;
         let mut focus_used = false;
         let whole = ui.available_width();
-        egui::ScrollArea::vertical()
+        let scrolled = egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .id_salt(("page", &cur))
             .show(ui, |ui| {
@@ -1623,6 +1644,7 @@ impl NotesApp {
                                 debates: &debates,
                                 answered: &mut answered,
                                 menu_button: None,
+                                ask_room: None,
                             }
                         });
                         if let Some(cx) = cx.as_mut() {
@@ -1639,7 +1661,19 @@ impl NotesApp {
                                         self.said.push(m);
                                     }
                                 });
-                            ui.add_space(16.0);
+                            ask_room = cx.ask_room;
+                            if ask_room.is_none() {
+                                ui.add_space(16.0);
+                            }
+                        }
+                        // The conversations fill the page down to its bottom.
+                        if ask_room.is_some() {
+                            if let Some(cx) = cx {
+                                actions.append(cx.actions);
+                                project_more = cx.menu_button;
+                            }
+                            page.project = project;
+                            return;
                         }
                         if let Some(src) = page.source.clone() {
                             egui::Frame::new()
@@ -1751,6 +1785,14 @@ impl NotesApp {
                     });
                 });
             });
+        if let Some(room) = ask_room {
+            // Under the page's bar, however far the page is scrolled in a low window.
+            let seen = ui.clip_rect().intersect(scrolled.inner_rect);
+            ui.scope(|ui| {
+                ui.set_clip_rect(seen);
+                self.ask_tab(ui, room, &cur, actions);
+            });
+        }
         if let Some(more) = project_more {
             self.project_menu(&more, &cur, actions);
         }
@@ -1930,7 +1972,6 @@ impl eframe::App for NotesApp {
         self.take_conversation_request(&ctx);
         self.review_tick(&ctx);
         self.ai_tick(&ctx);
-        self.talk_tick(&ctx);
         self.debate_tick(&ctx);
         self.ais_tick();
         self.orch_tick(&ctx, true);
@@ -2086,6 +2127,7 @@ impl eframe::App for NotesApp {
                         .id_salt("orchestra")
                         .show(ui, |ui| self.orchestra_view(ui, &mut actions));
                 }
+                View::Ask => self.ask_screen(ui, &mut actions),
                 View::Debates => self.debates_screen(ui, &mut actions),
                 View::Skills => self.skills_screen(ui),
                 View::DesignTeam => self.design_team_screen(ui),
@@ -2848,6 +2890,7 @@ mod ai_bubble;
 mod ai_fill;
 mod ai_sort;
 mod ai_ui;
+mod ask_ui;
 mod blocks;
 mod browser_ui;
 mod chat_actions;

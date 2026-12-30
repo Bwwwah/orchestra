@@ -435,6 +435,30 @@ pub(super) mod kit {
         filled_button(ui, text, palette::ACCENT_FILL, palette::ACCENT_LIGHT, palette::ACCENT)
     }
 
+    /// The room a button keeps for the dot before its words, the space after it included.
+    const DOT_ROOM: f32 = 16.0;
+
+    /// A faint violet button that opens a choice, with what is chosen: a dot of its colour
+    /// (none: an empty ring), then its name.
+    pub fn choice_button(ui: &mut Ui, text: &str, dot: Option<Color32>) -> Response {
+        let (fill, ink, edge) = (palette::ACCENT_FILL, palette::ACCENT_LIGHT, palette::ACCENT_EDGE);
+        let left = ui.spacing().button_padding.x;
+        let r = button_after(ui, text, fill, ink, edge, DOT_ROOM);
+        mark(ui, egui::pos2(r.rect.left() + left + 4.0, r.rect.center().y), dot);
+        r
+    }
+
+    /// The dot of a project, centred on `at`: of its colour, or an empty ring for none.
+    pub fn mark(ui: &Ui, at: egui::Pos2, dot: Option<Color32>) {
+        match dot {
+            Some(color) => ui.painter().circle_filled(at, 4.0, color),
+            None => {
+                let line = egui::Stroke::new(1.5, palette::TEXT_FAINT);
+                ui.painter().circle_stroke(at, 3.5, line)
+            }
+        };
+    }
+
     /// The green message after an action, `said`, with « Annuler »; whether it was clicked.
     pub fn done_message(ui: &mut Ui, said: &str) -> bool {
         message(ui, said, true)
@@ -482,6 +506,18 @@ pub(super) mod kit {
         ink: Color32,
         stroke: Color32,
     ) -> Response {
+        button_after(ui, text, fill, ink, stroke, 0.0)
+    }
+
+    /// `filled_button`, its words after `room` left empty.
+    fn button_after(
+        ui: &mut Ui,
+        text: &str,
+        fill: Color32,
+        ink: Color32,
+        stroke: Color32,
+        room: f32,
+    ) -> Response {
         let words = egui::RichText::new(text)
             .font(typo::semibold(13.0))
             .color(ink);
@@ -493,11 +529,11 @@ pub(super) mod kit {
         let margin = ui.spacing().button_padding.y - theme_border + border;
         let inside = BUTTON_H - 2.0 * margin;
         let strut = egui::Atom {
-            size: Some(egui::vec2(0.0, inside)),
+            size: Some(egui::vec2(room, inside)),
             ..Default::default()
         };
         ui.add(
-            egui::Button::new((words, strut))
+            egui::Button::new((strut, words))
                 .gap(0.0)
                 .fill(fill)
                 .stroke(egui::Stroke::new(border, stroke))

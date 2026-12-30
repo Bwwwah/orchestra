@@ -359,14 +359,17 @@ Dans `src/app/parts.rs`, pour tous les écrans ; on les réutilise avant d'en de
 - **Champ d'une ligne** (`ask_field`) : une phrase à envoyer, avec sa flèche au bout.
 - **Ligne de session** (`session_line`) : l'IA, le titre et l'âge.
 - **Âge** (`age`) : « 1 j », en encre seconde ; « il y a 1 j » au survol.
-- **Boule flottante** (`ball`) : un rond de 46 px à 22 px du bas et de la droite de la place
+- **Bulle IA** (`ai_bubble.rs`) : un rond de 56 px à 22 px du bas et de la droite de la place
   laissée à la page, donc jamais sur le volet ni le terminal ; les messages passagers se posent
-  au-dessus. Sur la page d'un projet de code (module Terminal actif), elle affiche et réduit le
-  terminal intégré du projet, ou l'ouvre avec l'IA réglée pour ses sessions, sinon celle de la
-  dernière session ; un clic droit y pose la question rapide. Sur les autres, elle
-  ouvre et ferme la conversation : sa pastille est bleue quand l'IA répond, rouge quand une
-  réponse attend d'être lue. L'infobulle dit toujours en mots ce que fait le clic. Une page
-  garde `BALL_ROOM` sous sa dernière ligne. Sans la place, elle ne s'affiche pas.
+  au-dessus. Un clic ouvre et ferme toujours la question, sur tous les écrans qui n'ont pas leur
+  propre champ : un panneau de 360 px, avec un champ sur plusieurs lignes (Entrée envoie,
+  Maj+Entrée va à la ligne). Dans un projet, deux boutons sous le champ : « Ouvrir en grand »,
+  l'onglet « Demander à l'IA » avec le texte déjà tapé, et « Terminal », sur un projet de code au
+  module Terminal actif, qui affiche ou réduit le terminal intégré du projet, ou l'ouvre avec
+  l'IA réglée pour ses sessions, sinon celle de la dernière session. Sa pastille est violette
+  quand l'IA répond, rouge quand une réponse attend d'être lue. L'infobulle dit toujours en mots
+  ce que fait le clic. Une page garde `BALL_ROOM` sous sa dernière ligne. Sans la place, elle ne
+  s'affiche pas.
 - **Page Skills** (`skills_ui/screen.rs`) : une phrase dit ce qu'est un skill, puis la recherche,
   un projet à la fois : la carte « Qui choisit les skills dans … », ses suggestions et ses skills
   en cartes, les éteints à la fin de la même liste. Une carte = interrupteur (38 × 22), nom, équipes, ce que fait le skill en français simple

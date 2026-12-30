@@ -96,11 +96,13 @@ fn command_lines() {
         (Tool::ClaudeCode, "-p"),
         (Tool::Codex, "exec"),
         (Tool::Vibe, "-p"),
-        (Tool::Copilot, "-p"),
+        // Its `-p` wants the prompt on the command line: it reads its input without it.
+        (Tool::Copilot, "-s"),
     ] {
         let request = crate::sync::provider::Request::new("/x", "bonjour");
         let args = crate::sync::cli_args(tool, &request, None).unwrap();
         assert_eq!(args[0], run, "{tool:?}");
+        assert!(!args.iter().any(|a| a.contains("bonjour")), "{args:?}");
     }
 }
 

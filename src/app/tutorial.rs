@@ -68,12 +68,21 @@ impl Tour {
 /// Frames a stop's area gets to appear after its screen opens, before the stop is skipped.
 const ARRIVAL_PASSES: u64 = 6;
 
-/// The guided tour, seven stops on the morning board (`morning.rs`): « À traiter », the task
-/// flow, the team columns, the subscriptions, then the left column, its « Discussion » entry
-/// and the AI bubble.
+/// The guided tour, on the morning board (`morning.rs`): the field to ask the AI, « À
+/// traiter », the task flow, the team columns, the subscriptions, then the left column and its
+/// « Discussion » entry; last the AI bubble, on « Projets » since the board has none.
 pub(super) fn tour_stops() -> Vec<Stop> {
     let home = View::Home;
     vec![
+        Stop {
+            target: "morning:ask",
+            place: home,
+            title: crate::tr!("Demander à l'IA", "Ask the AI"),
+            text: crate::tr!(
+                "Commencez ici : une idée, une question ou un problème sur un de vos projets. L'IA lit le projet et donne son avis, sans rien modifier. « Mes questions » garde vos échanges.",
+                "Start here: an idea, a question or a problem about one of your projects. The AI reads the project and gives its opinion, changing nothing. “My questions” keeps your exchanges."
+            ),
+        },
         Stop {
             target: "morning:todo",
             place: home,
@@ -130,11 +139,11 @@ pub(super) fn tour_stops() -> Vec<Stop> {
         },
         Stop {
             target: "bubble:ai",
-            place: home,
+            place: View::Projects,
             title: crate::tr!("La bulle IA", "The AI bubble"),
             text: crate::tr!(
-                "Une question rapide à une IA sur l'écran affiché. La réponse reste pour vous ; un bouton la partage dans la discussion du projet. Dans un projet de code, un clic ouvre son IA dans le terminal et un clic droit pose la question.",
-                "A quick question to an AI about the screen shown. The answer stays yours; a button shares it in the project's discussion. In a code project, a click opens its AI in the terminal and a right click asks the question."
+                "Une question rapide à une IA sur l'écran affiché. La réponse reste pour vous ; un bouton la partage dans la discussion du projet. Dans un projet, « Ouvrir en grand » continue dans son onglet « Demander à l'IA », et « Terminal » ouvre son IA dans le terminal si c'est un projet de code.",
+                "A quick question to an AI about the screen shown. The answer stays yours; a button shares it in the project's discussion. In a project, “Open full size” goes on in its “Ask the AI” tab, and “Terminal” opens its AI in the terminal if it is a code project."
             ),
         },
     ]
@@ -362,7 +371,7 @@ mod tests {
         assert_eq!(t.counter(), "2/3");
     }
 
-    /// Seven stops on the morning board, in the mock-up's order.
+    /// The question's field first, the bubble last, on a screen that has it.
     #[test]
     fn the_tour_walks_the_morning_board() {
         let s = tour_stops();
@@ -370,6 +379,7 @@ mod tests {
         assert_eq!(
             names,
             [
+                "morning:ask",
                 "morning:todo",
                 "morning:flow",
                 "morning:teams",
@@ -379,8 +389,10 @@ mod tests {
                 "bubble:ai",
             ]
         );
-        assert!(s.iter().all(|st| st.place == View::Home));
-        assert_eq!(Tour::new(s).counter(), "1/7");
+        let (bubble, board) = s.split_last().unwrap();
+        assert!(board.iter().all(|st| st.place == View::Home));
+        assert_eq!(bubble.place, View::Projects);
+        assert_eq!(Tour::new(s).counter(), "1/8");
     }
 
     #[test]

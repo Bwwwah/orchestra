@@ -30,7 +30,7 @@ mod suggest;
 mod sync_ui;
 mod task_cards;
 mod task_debate;
-mod task_pictures;
+pub(super) mod task_pictures;
 mod task_select;
 mod task_skills;
 mod tasks;
@@ -1105,6 +1105,9 @@ pub(super) struct Cx<'a> {
     /// The « … » button of that head, for the caller to put the menu under
     /// (`NotesApp::project_menu`).
     pub menu_button: Option<egui::Response>,
+    /// Where the « Demander à l'IA » tab goes, when it is the one open: it is drawn once the
+    /// page is done with the project (`NotesApp::ask_tab`).
+    pub ask_room: Option<egui::Rect>,
 }
 
 /// A debate on a task of a project: its id, and where it stands.
@@ -1320,8 +1323,8 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
     // The rest in tabs: the overview (where it stands, what is left, the sessions) is what
     // one comes for; versions, the watch, the pages and the outside view are a click away.
     let tabs = project_tabs(!cx.pr.members.is_empty(), &cx.pr.modules());
-    let tab_key = egui::Id::unique(("project-tab", cx.page_id));
-    let mut tab: ProjectTab = ui.ctx().data(|d| d.get_temp(tab_key)).unwrap_or_default();
+    let tab_key = tab_key(cx.page_id);
+    let mut tab = tab_of(ui.ctx(), cx.page_id);
     if !tabs.contains(&tab) || add_step_asked {
         tab = ProjectTab::Overview;
     }
@@ -1335,9 +1338,15 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
         tab = picked;
     }
     ui.ctx().data_mut(|d| d.insert_temp(tab_key, tab));
-    ui.add_space(20.0);
+    ui.add_space(if tab == ProjectTab::Ask { 12.0 } else { 20.0 });
     match tab {
         ProjectTab::Overview => overview::overview(ui, cx),
+        ProjectTab::Ask => {
+            // Down to the bottom of the window; a low one scrolls the page.
+            let h = (ui.available_height() - ASK_UNDER).max(ASK_MIN_H);
+            let size = egui::vec2(ui.available_width(), h);
+            cx.ask_room = Some(ui.allocate_exact_size(size, egui::Sense::hover()).0);
+        }
         ProjectTab::Steps => team_steps::steps_tab(ui, cx),
         ProjectTab::Versions => {
             let folder = cx.pr.folder.trim().to_string();
@@ -1365,6 +1374,37 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
         }
     }
     cx.msg.take()
+}
+
+/// What the « Demander à l'IA » tab leaves under it, and the least height it takes.
+const ASK_UNDER: f32 = 12.0;
+const ASK_MIN_H: f32 = 380.0;
+
+fn tab_key(page_id: &str) -> egui::Id {
+    egui::Id::unique(("project-tab", page_id))
+}
+
+/// The tab open on project `page_id`'s page.
+fn tab_of(ctx: &egui::Context, page_id: &str) -> ProjectTab {
+    ctx.data(|d| d.get_temp(tab_key(page_id)))
+        .unwrap_or_default()
+}
+
+/// Whether project `page_id`'s page is on its « Demander à l'IA » tab.
+pub(super) fn asks_ai(ctx: &egui::Context, page_id: &str) -> bool {
+    tab_of(ctx, page_id) == ProjectTab::Ask
+}
+
+/// For a project about to be opened on its conversations with the AI.
+pub(super) fn show_ask(ctx: &egui::Context, page_id: &str) {
+    ctx.data_mut(|d| d.insert_temp(tab_key(page_id), ProjectTab::Ask));
+}
+
+/// Back to the overview from « Demander à l'IA », which hides the page's text.
+pub(super) fn leave_ask(ctx: &egui::Context, page_id: &str) {
+    if asks_ai(ctx, page_id) {
+        ctx.data_mut(|d| d.insert_temp(tab_key(page_id), ProjectTab::Overview));
+    }
 }
 
 fn steps_scroll_key(page_id: &str) -> egui::Id {
@@ -1416,6 +1456,8 @@ fn open_new_step(ctx: &egui::Context, page_id: &str) {
 pub(super) enum ProjectTab {
     #[default]
     Overview,
+    /// The project's conversations with the AI (`ask_ui`).
+    Ask,
     Steps,
     Versions,
     Watch,
@@ -1428,6 +1470,7 @@ impl ProjectTab {
     fn label(self) -> &'static str {
         match self {
             ProjectTab::Overview => crate::tr!("Vue d'ensemble", "Overview"),
+            ProjectTab::Ask => crate::tr!("Demander à l'IA", "Ask the AI"),
             ProjectTab::Steps => crate::tr!("Tâches", "Tasks"),
             ProjectTab::Versions => crate::tr!("Versions", "Versions"),
             ProjectTab::Watch => crate::tr!("Veille CVE", "CVE watch"),
@@ -1442,7 +1485,7 @@ impl ProjectTab {
 /// (`modules`: those that are on, by default for code projects), versions with theirs too;
 /// the members only for a project of a team space.
 pub(super) fn project_tabs(team: bool, modules: &[Module]) -> Vec<ProjectTab> {
-    let mut v = vec![ProjectTab::Overview, ProjectTab::Steps];
+    let mut v = vec![ProjectTab::Overview, ProjectTab::Ask, ProjectTab::Steps];
     if modules.contains(&Module::Git) {
         if modules.contains(&Module::Versions) {
             v.push(ProjectTab::Versions);
@@ -2738,6 +2781,27 @@ mod new_step_field_tests {
         let bare = h.state().create_in(&mut ws);
         assert!(ws.pages.iter().all(|p| p.parent.as_ref() != Some(&bare)));
         assert_eq!(ws.page(&bare).unwrap().project.as_ref().unwrap().code, None);
+        assert_eq!(ws.page(&bare).unwrap().project.as_ref().unwrap().goal, "");
+
+        // Started from a goal, without any folder.
+        let form = NewProject {
+            title: "Dépenses".into(),
+            goal: " Suivre mes dépenses ".into(),
+            ..Default::default()
+        };
+        let id = form.create_in(&mut ws);
+        let pr = ws.page(&id).unwrap().project.as_ref().unwrap();
+        assert_eq!(pr.goal, "Suivre mes dépenses");
+
+        // From a question: the idea is the goal, and the folder already given stays.
+        let form = NewProject {
+            folder: "/tmp/depenses".into(),
+            ..Default::default()
+        };
+        let form = form.from_question("Suivre mes dépenses,\nsur téléphone");
+        assert_eq!(form.goal, "Suivre mes dépenses, sur téléphone");
+        assert!(form.for_question && form.folder == "/tmp/depenses");
+        assert_eq!(form.from_question(" ").goal, "Suivre mes dépenses, sur téléphone");
     }
 
     /// With the autonomous module off, a step entrusted to an AI has no « Lancer ».
@@ -2968,6 +3032,7 @@ mod new_step_field_tests {
                     skills: None,
                     own_ais: vec![],
                     menu_button: None,
+                    ask_room: None,
                 };
                 // The gutter a page keeps left of its blocks, where the tasks' handles are.
                 egui::Frame::new()
@@ -2991,6 +3056,38 @@ mod new_step_field_tests {
         });
         h.ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("project-tab", "p1")), tab));
         h
+    }
+
+    /// « Demander à l'IA »: the page leaves it all its room, without the teams' line.
+    #[test]
+    fn the_ask_tab_fills_the_page_without_the_teams_line() {
+        let merge = "Fusion";
+        let mut h = harness(|ui, cx| {
+            let bottom = ui.max_rect().bottom();
+            project_panel(ui, cx);
+            if let Some(room) = cx.ask_room {
+                // Down to the bottom, or its least height and the page scrolls.
+                let fills = (bottom - ASK_UNDER - room.bottom()).abs() < 1.0;
+                assert!(fills || room.height() == ASK_MIN_H, "{room:?} in {bottom}");
+                ui.put(room, egui::Label::new("la conversation"));
+            }
+        });
+        h.run_steps(3);
+        assert!(h.query_by_label("la conversation").is_none());
+        assert!(h.query_all_by_label_contains(merge).next().is_some());
+        h.get_by_label("Demander à l'IA").click();
+        h.run_steps(24);
+        h.get_by_label("la conversation");
+        assert!(h.query_all_by_label_contains(merge).next().is_none());
+        assert!(asks_ai(&h.ctx, "p1"));
+        // On the way to a passage of the page's text.
+        leave_ask(&h.ctx, "p1");
+        h.run_steps(3);
+        assert!(h.query_by_label("la conversation").is_none());
+        // From elsewhere: the bubble.
+        show_ask(&h.ctx, "p1");
+        h.run_steps(3);
+        h.get_by_label("la conversation");
     }
 
     /// « Pages »: a grid of cards, the last one adding a page.
@@ -3646,14 +3743,14 @@ mod new_step_field_tests {
         drop_files(&mut h, &c, &files);
         h.get_by_label("Ouvrir l'image 6");
         assert!(h.query_by_label("Ouvrir l'image 7").is_none());
-        h.get_by_label("6 images au plus par tâche");
+        h.get_by_label("6 images au plus");
         // Those of a request given up come on top: nothing is sent until some are taken out.
         let images = crate::project::StepImages::of(vec![format!("{:032x}.png", 9)]);
         let wish = super::super::ai_sort::Wish { text: "Encore".into(), images };
         h.state_mut().ai.sort_failed("p1", wish, "trop long".into());
         h.run_steps(3);
         click(&mut h, "Annuler");
-        h.get_by_label("6 images au plus par tâche : retires-en 1.");
+        h.get_by_label("6 images au plus : retires-en 1.");
         ask_task(&mut h, "");
         assert!(sent_pictures(&h).is_empty());
         click(&mut h, "Retirer l'image 1");
@@ -4441,25 +4538,25 @@ mod card_layout_tests {
         pr.code = Some(true);
         assert_eq!(
             project_tabs(false, &pr.modules()),
-            [Overview, Steps, Versions, Watch, Pages, Review]
+            [Overview, Ask, Steps, Versions, Watch, Pages, Review]
         );
         pr.code = Some(false);
         assert_eq!(
             project_tabs(false, &pr.modules()),
-            [Overview, Steps, Pages, Review]
+            [Overview, Ask, Steps, Pages, Review]
         );
         assert_eq!(
             project_tabs(true, &pr.modules()),
-            [Overview, Steps, Pages, Review, Members]
+            [Overview, Ask, Steps, Pages, Review, Members]
         );
         // A module turned off takes its tabs with it; versions need git too.
         assert_eq!(
             project_tabs(false, &[Module::Git]),
-            [Overview, Steps, Watch, Pages, Review]
+            [Overview, Ask, Steps, Watch, Pages, Review]
         );
         assert_eq!(
             project_tabs(false, &[Module::Versions]),
-            [Overview, Steps, Pages, Review]
+            [Overview, Ask, Steps, Pages, Review]
         );
         assert_eq!(ProjectTab::default(), Overview);
     }

@@ -8,17 +8,39 @@ use super::*;
 pub(in crate::app) struct NewProject {
     pub title: String,
     pub folder: String,
+    /// What the person wants to obtain (`Project::goal`); empty when not said.
+    pub goal: String,
     /// None: a bare project, whose kind and modules are guessed from its folder.
     pub template: Option<Template>,
+    /// Asked for from a question of « Demander à l'IA », which will be about it.
+    pub for_question: bool,
 }
 
 impl NewProject {
+    /// The form for the idea written as a question: it becomes the goal, on one line like its
+    /// field. What the form already holds stays.
+    pub fn from_question(mut self, idea: &str) -> Self {
+        let words: Vec<&str> = idea.split_whitespace().collect();
+        if !words.is_empty() {
+            self.goal = words.join(" ").chars().take(super::goal::GOAL_MAX).collect();
+        }
+        self.for_question = true;
+        self
+    }
+
     /// Create the project in `ws` and return its page id.
     pub fn create_in(&self, ws: &mut Workspace) -> String {
-        match self.template {
+        let id = match self.template {
             Some(template) => ws.create_project_from(template, &self.title, &self.folder),
             None => ws.create_project(&self.title, &self.folder),
+        };
+        let goal = self.goal.trim();
+        if !goal.is_empty()
+            && let Some(pr) = ws.page_mut(&id).and_then(|p| p.project.as_mut())
+        {
+            pr.goal = goal.to_string();
         }
+        id
     }
 }
 
@@ -94,16 +116,16 @@ impl NotesApp {
                 let dropped: Option<std::path::PathBuf> = ui.ctx().input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).find(|p| p.is_dir()));
                 if let Some(dir) = dropped {
                     let name = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                    // A template already picked in the open form stays picked.
-                    let template = self.new_project.as_ref().and_then(|f| f.template);
-                    self.new_project = Some(NewProject { title: name, folder: dir.display().to_string(), template });
+                    // The template picked and the goal written in the open form stay.
+                    let form = self.new_project.take().unwrap_or_default();
+                    self.new_project = Some(NewProject { title: name, folder: dir.display().to_string(), ..form });
                 }
 
                 // New project form: a name, the folder, and whether an AI should analyse it.
                 let mut create = None;
                 let mut cancel = false;
                 let mut open_packs = false;
-                if let Some(NewProject { title, folder, template }) = self.new_project.as_mut() {
+                if let Some(NewProject { title, folder, goal, template, for_question }) = self.new_project.as_mut() {
                     egui::Frame::new().fill(t.card).stroke(egui::Stroke::new(1.0, t.border)).corner_radius(12.0).inner_margin(egui::Margin::symmetric(18, 16)).show(ui, |ui| {
                         ui.set_width(width - 38.0);
                         ui.label(RichText::new(crate::tr!("Nouveau projet", "New project")).font(semibold(16.0)).color(t.text));
@@ -124,7 +146,9 @@ impl NotesApp {
                                     folder::browse(ui.ctx(), "new-project", folder);
                                 }
                                 let fr = ui.add(egui::TextEdit::singleline(folder).hint_text(crate::tr!("~/Code/mon-projet", "~/Code/my-project")).font(faces::Faces::OURS.code(13.0)).desired_width(f32::INFINITY));
-                                if title.is_empty() && folder.is_empty() && !fr.has_focus() && !busy {
+                                // Not while the person is in another field: they may start by the goal.
+                                let elsewhere = ui.memory(|m| m.focused().is_some());
+                                if title.is_empty() && folder.is_empty() && !elsewhere && !busy {
                                     fr.request_focus();
                                 }
                             });
@@ -132,6 +156,9 @@ impl NotesApp {
                             ui.label(crate::tr!("Nom", "Name"));
                             let auto = std::path::Path::new(folder.trim()).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
                             ui.add(egui::TextEdit::singleline(title).hint_text(if auto.is_empty() { crate::tr!("Mon projet", "My project").to_string() } else { auto }).font(faces::field(ui)).desired_width(f32::INFINITY));
+                            ui.end_row();
+                            ui.label(crate::tr!("Objectif", "Goal"));
+                            ui.add(egui::TextEdit::singleline(goal).char_limit(super::goal::GOAL_MAX).hint_text(crate::tr!("Ce que le projet doit permettre d'obtenir (facultatif)", "What the project is meant to obtain (optional)")).font(faces::field(ui)).desired_width(f32::INFINITY));
                             ui.end_row();
                         });
                         ui.add_space(8.0);
@@ -171,7 +198,7 @@ impl NotesApp {
                             let enter = ui.input(|i| i.key_pressed(Key::Enter));
                             let label = if analyse && folder_ok { crate::tr!("Créer et analyser", "Create and analyse") } else { crate::tr!("Créer", "Create") };
                             if ui.add_enabled(ok, egui::Button::new(label)).clicked() || (ok && enter) {
-                                let new = NewProject { title: name, folder: folder.trim().to_string(), template: *template };
+                                let new = NewProject { title: name, folder: folder.trim().to_string(), goal: goal.clone(), template: *template, for_question: *for_question };
                                 create = Some((new, analyse && folder_ok));
                             }
                             if ui.button(crate::tr!("Annuler", "Cancel")).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {

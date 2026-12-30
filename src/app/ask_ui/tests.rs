@@ -1,0 +1,1025 @@
+use super::*;
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+
+struct S {
+    ready: bool,
+    ws: Workspace,
+    chats: Chats,
+    asking: Vec<Asking>,
+    no_ai: bool,
+    state: AskUi,
+    act: Option<Act>,
+    /// The dashboard's card in place of the screen.
+    board: bool,
+    tools: Vec<Tool>,
+    chosen: HashMap<String, ChatAi>,
+    sessions: usize,
+}
+
+fn exchange(q: &str, a: &str) -> SavedExchange {
+    SavedExchange {
+        question: q.into(),
+        answer: a.into(),
+        by: "Claude Code".into(),
+        ..Default::default()
+    }
+}
+
+fn chat(id: &str, project: &str, at: u64, q: &str) -> SavedChat {
+    SavedChat {
+        id: id.into(),
+        project: project.into(),
+        started: at,
+        at,
+        exchanges: vec![exchange(q, &format!("Réponse à {id}"))],
+        ..Default::default()
+    }
+}
+
+/// Two projects, « Atelier » and « Site », a page outside any, and a conversation on each.
+fn space() -> (S, [String; 3]) {
+    let mut ws = Workspace::default();
+    let site = ws.create_project("Site", "/tmp/site");
+    let atelier = ws.create_project("Atelier", "/tmp/atelier");
+    let page = ws.create_page("Recettes", None);
+    let mut one = chat("c1", &site, 10, "Faut-il un thème clair ?");
+    one.tasks = vec!["a".into(), "b".into(), "c".into()];
+    let chats = Chats {
+        chats: vec![
+            one,
+            chat("c2", &atelier, 30, "Par quoi commencer ?"),
+            chat("c3", &page, 20, "Et au four ?"),
+            chat("c4", "disparue", 40, "Une page effacée ?"),
+        ],
+        ..Default::default()
+    };
+    let s = S {
+        ready: false,
+        ws,
+        chats,
+        asking: vec![],
+        no_ai: false,
+        state: AskUi::default(),
+        act: None,
+        board: false,
+        tools: vec![],
+        chosen: HashMap::new(),
+        sessions: 0,
+    };
+    (s, [site, atelier, page])
+}
+
+fn harness(s: S, w: f32, h: f32) -> Harness<'static, S> {
+    let mut h = Harness::builder().with_size([w, h]).build_ui_state(
+        |ui, s: &mut S| {
+            if !s.ready {
+                crate::app::setup_fonts(ui.ctx());
+                s.ready = true;
+                return;
+            }
+            crate::app::style::skin(ui);
+            let data = Data {
+                ws: &s.ws,
+                chats: &s.chats,
+                asking: s.asking.clone(),
+                no_ai: s.no_ai,
+                tools: s.tools.clone(),
+                chosen: &s.chosen,
+                effort: &|_| Default::default(),
+                sessions: s.sessions,
+            };
+            let act = if s.board {
+                card(ui, &mut s.state, &data)
+            } else {
+                screen(ui, &mut s.state, &data)
+            };
+            if let Some(a) = act {
+                s.act = Some(a);
+            }
+        },
+        s,
+    );
+    h.run_steps(6);
+    h
+}
+
+fn click(h: &mut Harness<'static, S>, name: &str) {
+    h.get_by_role_and_label(egui::Role::Button, name).click();
+    h.run_steps(24);
+}
+
+/// The row of the conversation whose first question is `q`.
+fn open(h: &mut Harness<'static, S>, q: &str) {
+    let start = format!("{q}, ");
+    h.get_by(|n| n.label().is_some_and(|l| l.starts_with(&start)))
+        .click();
+    h.run_steps(24);
+}
+
+fn write(h: &mut Harness<'static, S>, text: &str) {
+    h.get_by_role(egui::Role::MultilineTextInput).focus();
+    h.run_steps(3);
+    h.get_by_role(egui::Role::MultilineTextInput)
+        .type_text(text);
+    h.run_steps(3);
+}
+
+fn data(s: &S) -> Data<'_> {
+    Data {
+        ws: &s.ws,
+        chats: &s.chats,
+        asking: s.asking.clone(),
+        no_ai: s.no_ai,
+        tools: s.tools.clone(),
+        chosen: &s.chosen,
+        effort: &|_| Default::default(),
+        sessions: s.sessions,
+    }
+}
+
+fn asking(project: &str, question: &str, chat: &str) -> Asking {
+    Asking {
+        project: project.into(),
+        question: question.into(),
+        pictures: vec![],
+        chat: chat.into(),
+    }
+}
+
+#[test]
+fn the_list_says_the_project_the_date_and_what_each_one_gave() {
+    let (mut s, [site, atelier, _]) = space();
+    let rows = data(&s).rows(None);
+    let titles: Vec<&str> = rows.iter().map(|r| r.title.as_str()).collect();
+    // The latest first; the one of a page that is gone stays out of the list.
+    assert_eq!(
+        titles,
+        [
+            "Par quoi commencer ?",
+            "Et au four ?",
+            "Faut-il un thème clair ?"
+        ]
+    );
+    assert!(rows[0].under.starts_with("Atelier · il y a "));
+    assert_eq!((rows[0].foot.as_str(), rows[0].gave), ("1 échange", false));
+    assert_eq!(
+        (rows[2].foot.as_str(), rows[2].gave),
+        ("3 tâches ajoutées", true)
+    );
+    let of = |s: &S, id: &str| data(s).rows(Some(id)).len();
+    assert_eq!((of(&s, &site), of(&s, &atelier)), (1, 1));
+
+    // A first question on its way comes on top, a reply shows on its conversation.
+    s.asking = vec![
+        asking(&site, "Une autre ?", ""),
+        asking(&atelier, "Et puis ?", "c2"),
+    ];
+    let rows = data(&s).rows(None);
+    assert_eq!(rows[0].open, Open::Asking(site.clone()));
+    assert!(rows[0].busy && rows[1].busy && !rows[2].busy);
+    assert_eq!(rows[1].foot, "L'IA répond…");
+    assert_eq!(data(&s).rows(Some(&site)).len(), 2);
+    // A project in the trash takes its conversations out of sight.
+    s.ws.page_mut(&site).unwrap().trashed = true;
+    assert!(data(&s).rows(Some(&site)).is_empty());
+}
+
+#[test]
+fn a_new_question_goes_to_the_project_chosen_then_named_then_filtered_then_last_used() {
+    let (mut s, [site, atelier, page]) = space();
+    // A general question asked since is not a project used.
+    s.chats
+        .chats
+        .push(chat("c5", NO_PROJECT, 50, "Quel temps ?"));
+    let mut state = AskUi::default();
+    let target = |state: &AskUi| data(&s).target(state);
+    // The last conversation in the list is a page's or a lost one: not a project.
+    assert_eq!(target(&state), atelier);
+    state.filter = Some(site.clone());
+    assert_eq!(target(&state), site);
+    let says = |state: &mut AskUi, text: &str| {
+        state.drafts.insert(String::new(), text.into());
+    };
+    says(&mut state, "Et dans l'atelier ?");
+    assert_eq!(target(&state), atelier, "named: before the filter");
+    says(&mut state, "De l'atelier au site ?");
+    assert_eq!(target(&state), site, "two named: nothing changes");
+    // By hand, whatever the text names.
+    says(&mut state, "Et dans l'atelier ?");
+    state.project = Some(site.clone());
+    assert_eq!(target(&state), site);
+    state.project = Some(NO_PROJECT.into());
+    assert_eq!(target(&state), NO_PROJECT);
+    says(&mut state, "");
+    state.filter = Some(NO_PROJECT.into());
+    state.project = Some(page);
+    assert_eq!(
+        target(&state),
+        NO_PROJECT,
+        "a page is not a project: the filter's"
+    );
+    let empty = Workspace::default();
+    let none = Data {
+        ws: &empty,
+        ..data(&s)
+    };
+    assert_eq!(none.target(&AskUi::default()), NO_PROJECT);
+}
+
+/// The button of the new question's project, by the name it shows.
+fn on_project(h: &Harness<'static, S>, name: &str) -> bool {
+    h.query_by_role_and_label(egui::Role::Button, &format!("{name} ▾"))
+        .is_some()
+}
+
+#[test]
+fn a_project_named_while_typing_is_chosen_but_never_over_a_choice_by_hand() {
+    let (s, [site, ..]) = space();
+    let mut h = harness(s, 1300.0, 800.0);
+    assert!(on_project(&h, "Atelier"));
+    write(&mut h, "Un thème clair pour le site ?");
+    assert!(on_project(&h, "Site"));
+    click(&mut h, "Site ▾");
+    h.get_by_label("Atelier").click();
+    h.run_steps(24);
+    assert!(on_project(&h, "Atelier"));
+    // Elsewhere and back, the choice stays with the text not sent.
+    open(&mut h, "Faut-il un thème clair ?");
+    click(&mut h, "+ Nouvelle question");
+    assert!(on_project(&h, "Atelier"));
+    click(&mut h, "Demander");
+    assert!(matches!(h.state_mut().act.take(), Some(Act::Ask { project, .. }) if project != site));
+    // Sent: the next question chooses anew.
+    write(&mut h, "Et le site ?");
+    assert!(on_project(&h, "Site"));
+}
+
+#[test]
+fn without_any_project_a_general_question_is_asked() {
+    let (s, _) = space();
+    let mut h = harness(s, 1300.0, 800.0);
+    click(&mut h, "Atelier ▾");
+    h.get_by_label("Aucun projet").click();
+    h.run_steps(24);
+    assert!(on_project(&h, "Aucun projet"));
+    h.get_by_label_contains("ne lira aucun de tes dossiers");
+    write(&mut h, "Comment nommer un site ?");
+    click(&mut h, "Demander");
+    let Some(Act::Ask { project, .. }) = h.state_mut().act.take() else {
+        panic!("nothing sent");
+    };
+    assert_eq!(project, NO_PROJECT);
+
+    // Answered, it is kept in the list, and goes on without a project.
+    h.state_mut()
+        .chats
+        .chats
+        .push(chat("c5", NO_PROJECT, 50, "Comment nommer un site ?"));
+    h.run_steps(4);
+    let under = data(h.state()).rows(None)[0].under.clone();
+    assert!(under.starts_with("Aucun projet · "), "{under}");
+    assert_eq!(data(h.state()).rows(Some(NO_PROJECT)).len(), 1);
+    open(&mut h, "Comment nommer un site ?");
+    h.get_by_label("Réponse à c5");
+    h.get_by_label("Aucun projet");
+    assert!(!on_project(&h, "Aucun projet"), "fixed once sent");
+    assert!(h.query_by_label("+ Tâche").is_none());
+    write(&mut h, "Et en anglais ?");
+    click(&mut h, "Demander");
+    assert!(matches!(h.state_mut().act.take(), Some(Act::Reply { chat, .. }) if chat == "c5"));
+}
+
+#[test]
+fn a_question_sent_shows_its_project_without_a_button() {
+    let (mut s, [site, ..]) = space();
+    s.asking = vec![asking(&site, "Une autre ?", "")];
+    s.state.open = Open::Asking(site);
+    let mut h = harness(s, 1300.0, 800.0);
+    // Its name alone: the list's row says it with the question.
+    h.get_by_label("Site");
+    assert!(!on_project(&h, "Site"));
+    open(&mut h, "Par quoi commencer ?");
+    h.get_by_label("Atelier");
+    assert!(!on_project(&h, "Atelier"));
+}
+
+#[test]
+fn what_the_ai_will_read_is_said_before_sending() {
+    let dir = std::env::temp_dir().join(format!("orchestra-ask-{}", crate::model::new_id()));
+    let (code, docs) = (dir.join("code"), dir.join("docs"));
+    std::fs::create_dir_all(&code).unwrap();
+    std::fs::create_dir_all(&docs).unwrap();
+    std::fs::write(code.join("Cargo.toml"), "").unwrap();
+    let gone = dir.join("parti").display().to_string();
+    let (mut s, [site, ..]) = space();
+    s.state.project = Some(site.clone());
+    let mut h = harness(s, 1300.0, 800.0);
+    let mut says = |folder: &str, want: &str| {
+        let page = h.state_mut().ws.page_mut(&site).unwrap();
+        page.project.as_mut().unwrap().folder = folder.into();
+        h.run_steps(4);
+        h.get_by_label_contains(want);
+    };
+    says(
+        &code.display().to_string(),
+        "L'IA lira le code et les décisions du projet Site",
+    );
+    says(
+        &docs.display().to_string(),
+        "L'IA lira les documents et les décisions du projet Site",
+    );
+    says("", "Le projet Site n'a pas de dossier");
+    says(&gone, "Le dossier du projet Site est introuvable");
+    says(&gone, &gone);
+    // It can still be asked: the AI has what Orchestra knows.
+    write(&mut h, "Où en est-on ?");
+    click(&mut h, "Demander");
+    assert!(matches!(h.state().act, Some(Act::Ask { .. })));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_new_project_starts_from_the_idea_written() {
+    for board in [false, true] {
+        crate::store::test_data_dir();
+        let (mut s, _) = space();
+        s.board = board;
+        let mut h = harness(s, 1100.0, 700.0);
+        write(&mut h, "Suivre mes dépenses");
+        click(&mut h, "Atelier ▾");
+        h.get_by_label("Nouveau projet…").click();
+        h.run_steps(24);
+        let new = Act::NewProject("Suivre mes dépenses".into());
+        assert_eq!(h.state_mut().act.take(), Some(new), "{board}");
+        // The question stays, to be asked once the project is there.
+        assert_eq!(h.state().state.drafts[""], "Suivre mes dépenses");
+    }
+}
+
+#[test]
+fn wide_the_list_is_beside_the_conversation() {
+    let (s, _) = space();
+    let mut h = harness(s, 1300.0, 800.0);
+    h.get_by_label("Une idée, une question, un problème ?");
+    open(&mut h, "Faut-il un thème clair ?");
+    assert_eq!(h.state().state.open, Open::Chat("c1".into()));
+    let answer = h.get_by_label("Réponse à c1").rect();
+    assert!(answer.left() > LIST_W, "{answer:?}");
+    let new = h.get_by_role_and_label(egui::Role::Button, "+ Nouvelle question");
+    assert!(new.rect().right() <= LIST_W);
+    let field = h.get_by_role(egui::Role::MultilineTextInput).rect();
+    assert!(field.width() <= MAX_W && field.left() > LIST_W);
+    let send = h
+        .get_by_role_and_label(egui::Role::Button, "Demander")
+        .rect();
+    assert!(send.bottom() <= 800.0 && send.bottom() > 740.0, "{send:?}");
+    // « Mes questions » is for a narrow window.
+    assert!(h.query_by_label("Mes questions").is_none());
+    click(&mut h, "+ Nouvelle question");
+    assert_eq!(h.state().state.open, Open::New);
+}
+
+#[test]
+fn the_conversation_is_900_wide_at_most() {
+    let (mut s, _) = space();
+    s.state.open = Open::Chat("c1".into());
+    let h = harness(s, 1900.0, 800.0);
+    let field = h.get_by_role(egui::Role::MultilineTextInput).rect();
+    assert!(field.width() <= MAX_W && field.width() > MAX_W - 60.0);
+    // Centred in what the list leaves.
+    let middle = (LIST_W + 1900.0) / 2.0;
+    assert!((field.center().x - middle).abs() < 12.0, "{field:?}");
+}
+
+#[test]
+fn narrow_the_list_and_the_conversation_take_turns() {
+    for w in [340.0, 560.0] {
+        let (s, _) = space();
+        let mut h = harness(s, w, 480.0);
+        assert!(h.query_by_label("+ Nouvelle question").is_none());
+        let send = h
+            .get_by_role_and_label(egui::Role::Button, "Demander")
+            .rect();
+        assert!(send.right() <= w && send.bottom() <= 480.0, "{w}: {send:?}");
+        let opinion = h.get_by_role_and_label(egui::Role::Button, "Avis d'abord");
+        assert!(opinion.rect().height() <= kit::BUTTON_H + 1.0, "{w}");
+        assert!(opinion.rect().right() <= w, "{w}");
+        click(&mut h, "Mes questions");
+        assert!(h.query_by_role(egui::Role::MultilineTextInput).is_none());
+        open(&mut h, "Par quoi commencer ?");
+        let answer = h.get_by_label("Réponse à c2").rect();
+        assert!(answer.right() <= w, "{w}: {answer:?}");
+        assert!(h.query_by_label("+ Nouvelle question").is_none());
+    }
+}
+
+#[test]
+fn enter_or_the_button_sends_and_what_is_typed_stays_with_its_conversation() {
+    let (s, [_, atelier, _]) = space();
+    let mut h = harness(s, 1300.0, 800.0);
+    write(&mut h, "Un mode hors ligne ?");
+    // Elsewhere and back: still there.
+    open(&mut h, "Faut-il un thème clair ?");
+    let value = |h: &Harness<'static, S>| {
+        h.get_by_role(egui::Role::MultilineTextInput)
+            .accesskit_node()
+            .value()
+            .unwrap_or_default()
+    };
+    assert_eq!(value(&h), "");
+    write(&mut h, "Et en sombre ?");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    let reply = Act::Reply {
+        chat: "c1".into(),
+        text: "Et en sombre ?".into(),
+        pictures: vec![],
+    };
+    assert_eq!(h.state_mut().act.take(), Some(reply));
+    click(&mut h, "+ Nouvelle question");
+    assert_eq!(value(&h), "Un mode hors ligne ?");
+    click(&mut h, "Demander");
+    let ask = |opinion| Act::Ask {
+        project: atelier.clone(),
+        text: "Un mode hors ligne ?".into(),
+        opinion,
+        pictures: vec![],
+    };
+    assert_eq!(h.state_mut().act.take(), Some(ask(false)));
+    assert_eq!(value(&h), "", "sent once");
+    write(&mut h, "Un mode hors ligne ?");
+    click(&mut h, "Avis d'abord");
+    assert_eq!(h.state_mut().act.take(), Some(ask(true)));
+}
+
+#[test]
+fn what_was_typed_in_the_bubble_waits_in_the_tab() {
+    let (mut s, [site, ..]) = space();
+    s.state = AskUi::of(&site);
+    add_typed(&mut s.state.drafts, &site, " Un mode hors ligne ? ");
+    s.state.show(Open::New);
+    let mut h = harness(s, 1300.0, 800.0);
+    click(&mut h, "Demander");
+    let asked = |h: &mut Harness<'static, S>| match h.state_mut().act.take() {
+        Some(Act::Ask { project, text, .. }) => (project, text),
+        other => panic!("{other:?}"),
+    };
+    let first = "Un mode hors ligne ?".to_string();
+    assert_eq!(asked(&mut h), (site.clone(), first));
+    // Never in place of a question already begun there.
+    let drafts = &mut h.state_mut().state.drafts;
+    add_typed(drafts, &site, "Et la nuit ?");
+    add_typed(drafts, &site, "Et en voyage ?");
+    h.run_steps(3);
+    click(&mut h, "Demander");
+    assert_eq!(asked(&mut h).1, "Et la nuit ?\nEt en voyage ?");
+}
+
+#[test]
+fn a_project_whose_ai_answers_takes_no_other_question_yet() {
+    let (mut s, [site, ..]) = space();
+    s.asking = vec![asking(&site, "Et en sombre ?", "c1")];
+    s.state.open = Open::Chat("c1".into());
+    let mut h = harness(s, 1300.0, 800.0);
+    // Its own conversation shows the reply on its way.
+    h.get_by_label("Et en sombre ?");
+    h.get_by_label_contains("sa réponse t'attendra ici");
+    assert!(h.query_by_label_contains("une autre question").is_none());
+    write(&mut h, "Encore ?");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert_eq!(h.state().act, None);
+
+    // A new question about it says why it waits; another project's goes.
+    h.state_mut().state.project = Some(site);
+    h.state_mut().state.open = Open::New;
+    h.run_steps(4);
+    h.get_by_label_contains("une autre question sur ce projet");
+    open(&mut h, "Par quoi commencer ?");
+    assert!(h.query_by_label_contains("une autre question").is_none());
+    write(&mut h, "Et ensuite ?");
+    click(&mut h, "Demander");
+    assert!(matches!(h.state().act, Some(Act::Reply { .. })));
+}
+
+#[test]
+fn a_first_question_shows_at_once_and_a_failed_one_can_be_sent_again() {
+    let (mut s, [site, ..]) = space();
+    s.asking = vec![asking(&site, "Une autre ?", "")];
+    s.state.open = Open::Asking(site.clone());
+    let h = harness(s, 1300.0, 800.0);
+    h.get_by_label("Une autre ?");
+    h.get_by_label_contains("sa réponse t'attendra ici");
+    assert!(h.query_by_role(egui::Role::MultilineTextInput).is_none());
+
+    let (mut s, _) = space();
+    s.chats.chats[0].exchanges[0].failed = true;
+    s.chats.chats[0].exchanges[0].pictures = vec!["a.png".into()];
+    s.state.open = Open::Chat("c1".into());
+    let mut h = harness(s, 1300.0, 800.0);
+    h.get_by_label("Pas de réponse : Réponse à c1");
+    click(&mut h, "Réessayer");
+    let again = Act::Reply {
+        chat: "c1".into(),
+        text: "Faut-il un thème clair ?".into(),
+        pictures: vec!["a.png".into()],
+    };
+    assert_eq!(h.state().act, Some(again));
+}
+
+#[test]
+fn the_filter_keeps_one_project_and_a_conversation_gone_gives_way() {
+    let (s, [site, ..]) = space();
+    let mut h = harness(s, 1300.0, 800.0);
+    click(&mut h, "Tous les projets ▾");
+    h.get_by_label("Site").click();
+    h.run_steps(24);
+    assert_eq!(h.state().state.filter.as_ref(), Some(&site));
+    assert!(
+        h.query_by_label_contains("Par quoi commencer ?, ")
+            .is_none()
+    );
+    open(&mut h, "Faut-il un thème clair ?");
+    h.state_mut().chats.remove("c1");
+    h.state_mut().ws.page_mut(&site).unwrap().trashed = true;
+    h.run_steps(4);
+    assert_eq!(h.state().state.open, Open::New);
+    assert_eq!(h.state().state.filter, None);
+}
+
+#[test]
+fn deleting_asks_first() {
+    let (mut s, _) = space();
+    s.state.open = Open::Chat("c1".into());
+    let mut h = harness(s, 1300.0, 800.0);
+    h.get_by_label("Autres actions").click();
+    h.run_steps(24);
+    h.get_by_label("Supprimer la conversation").click();
+    h.run_steps(24);
+    assert_eq!(h.state().act, None);
+    h.get_by_label("Supprimer").click();
+    h.run_steps(24);
+    assert_eq!(h.state().act, Some(Act::Forget("c1".into())));
+}
+
+fn board(w: f32) -> (Harness<'static, S>, [String; 3]) {
+    crate::store::test_data_dir();
+    let (mut s, ids) = space();
+    s.board = true;
+    (harness(s, w, 700.0), ids)
+}
+
+#[test]
+fn the_dashboard_card_sends_and_shares_its_text_with_the_screen() {
+    let (mut h, [site, ..]) = board(1100.0);
+    h.get_by_label("Une idée, une question, un problème ?");
+    let field = |h: &Harness<'static, S>| h.get_by_role(egui::Role::MultilineTextInput).rect();
+    let two_lines = field(&h).height();
+    assert!(two_lines > 30.0, "{two_lines}");
+    // It never takes the cursor by itself, even with a focus asked for by the screen.
+    h.state_mut().state.focus = true;
+    h.run_steps(3);
+    assert!(
+        !h.get_by_role(egui::Role::MultilineTextInput)
+            .accesskit_node()
+            .is_focused()
+    );
+    assert!(h.query_by_label("Avis d'abord").is_none());
+
+    click(&mut h, "Atelier ▾");
+    h.get_by_label("Site").click();
+    h.run_steps(24);
+    write(&mut h, &"Un mode hors ligne pour le site ? ".repeat(12));
+    assert!(field(&h).height() > two_lines, "it grows with its text");
+    // Not sent: it is there on the screen, for the same project, then back here.
+    for on_board in [false, true] {
+        h.state_mut().board = on_board;
+        h.run_steps(4);
+        let node = h.get_by_role(egui::Role::MultilineTextInput);
+        let value = node.accesskit_node().value().unwrap_or_default();
+        assert!(value.starts_with("Un mode hors ligne"), "{on_board}");
+        h.get_by_role_and_label(egui::Role::Button, "Site ▾");
+    }
+    click(&mut h, "Mes questions");
+    assert_eq!(h.state_mut().act.take(), Some(Act::Questions));
+    click(&mut h, "Demander");
+    let Some(Act::Ask {
+        project, opinion, ..
+    }) = h.state_mut().act.take()
+    else {
+        panic!("nothing sent");
+    };
+    assert_eq!((project, opinion), (site, false));
+    assert!(h.state().state.drafts.is_empty(), "sent once");
+}
+
+/// Pastes a picture in the field, which has the cursor.
+fn paste(h: &mut Harness<'static, S>) {
+    let shot = egui::ColorImage::filled([5, 3], egui::Color32::RED);
+    h.event(egui::Event::PasteImage(std::sync::Arc::new(shot)));
+    h.run_steps(1);
+    for _ in 0..500 {
+        if h.query_by_label("Une image arrive…").is_none() {
+            h.run_steps(2);
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+        h.run_steps(1);
+    }
+    panic!("the picture never comes");
+}
+
+/// Whether « Demander » can be clicked.
+fn can_send(h: &Harness<'static, S>) -> bool {
+    let send = h.get_by_role_and_label(egui::Role::Button, "Demander");
+    !send.accesskit_node().is_disabled()
+}
+
+#[test]
+fn a_long_text_goes_whole_and_one_too_long_waits_with_the_reason() {
+    let (s, _) = space();
+    let mut h = harness(s, 1300.0, 800.0);
+    let draft = |h: &mut Harness<'static, S>, text: String| {
+        h.state_mut().state.drafts.insert(String::new(), text);
+        h.run_steps(4);
+    };
+    draft(&mut h, "é".repeat(1_999));
+    assert!(h.query_by_label_contains("caractères").is_none());
+    draft(&mut h, "é".repeat(50_000));
+    h.get_by_label("50000 caractères sur 50000 au plus");
+    assert!(can_send(&h));
+    draft(&mut h, "é".repeat(50_012));
+    h.get_by_label_contains("50012 caractères, 50000 au plus. Retires-en 12");
+    assert!(!can_send(&h));
+    h.get_by_role(egui::Role::MultilineTextInput).focus();
+    h.run_steps(3);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert_eq!(h.state().act, None);
+    // Nothing is cut: it is all there, to be shortened.
+    assert_eq!(h.state().state.drafts[""].chars().count(), 50_012);
+    draft(&mut h, "é".repeat(50_000));
+    click(&mut h, "Demander");
+    let Some(Act::Ask { text, .. }) = h.state_mut().act.take() else {
+        panic!("nothing sent");
+    };
+    assert_eq!(text.chars().count(), 50_000);
+}
+
+#[test]
+fn an_ai_that_reads_no_pictures_is_said_before_sending() {
+    crate::store::test_data_dir();
+    let (mut s, [_, atelier, _]) = space();
+    s.tools = vec![Tool::Vibe, Tool::ClaudeCode];
+    s.chats.chats[1].tool = Tool::Vibe.name().into();
+    let mut h = harness(s, 1300.0, 800.0);
+    write(&mut h, "Pourquoi ce rouge ?");
+    paste(&mut h);
+    // Automatic: one of them reads pictures.
+    assert!(can_send(&h));
+    h.state_mut().tools = vec![Tool::Vibe];
+    h.run_steps(4);
+    h.get_by_label_contains("Aucune IA de cet ordinateur ne lit les images");
+    assert!(!can_send(&h));
+    h.state_mut().tools = vec![Tool::Vibe, Tool::ClaudeCode];
+    let vibe = ChatAi {
+        tool: Some(Tool::Vibe),
+        model: None,
+    };
+    h.state_mut().chosen.insert(atelier, vibe);
+    h.run_steps(4);
+    h.get_by_label_contains("ne lit pas les images : retire-les, ou choisis une autre IA");
+    assert!(!can_send(&h));
+    click(&mut h, "Retirer l'image 1");
+    assert!(can_send(&h));
+
+    // Its conversation can't change AI.
+    open(&mut h, "Par quoi commencer ?");
+    write(&mut h, "Et là ?");
+    paste(&mut h);
+    h.get_by_label_contains("ou pose une nouvelle question à une autre IA");
+    assert!(!can_send(&h));
+    click(&mut h, "Retirer l'image 1");
+    assert!(can_send(&h));
+}
+
+#[test]
+fn a_reply_takes_its_own_pictures_and_the_thread_shows_them() {
+    crate::store::test_data_dir();
+    let (mut s, [site, ..]) = space();
+    s.state.open = Open::Chat("c1".into());
+    let mut h = harness(s, 1300.0, 800.0);
+    write(&mut h, "Et comme ça ?");
+    paste(&mut h);
+    click(&mut h, "Demander");
+    let Some(Act::Reply { pictures, .. }) = h.state_mut().act.take() else {
+        panic!("nothing sent");
+    };
+    assert_eq!(pictures.len(), 1);
+    assert!(h.query_by_label("Ouvrir l'image 1").is_none());
+    // On its way, then in the thread.
+    h.state_mut().asking = vec![Asking {
+        pictures: pictures.clone(),
+        ..asking(&site, "Et comme ça ?", "c1")
+    }];
+    h.run_steps(4);
+    h.get_by_label("Ouvrir l'image 1");
+    h.state_mut().asking.clear();
+    h.run_steps(4);
+    assert!(h.query_by_label("Ouvrir l'image 1").is_none());
+    h.state_mut().chats.chats[0].exchanges[0].pictures = pictures.clone();
+    h.run_steps(4);
+    h.get_by_label("Ouvrir l'image 1");
+    crate::task_images::remove(&crate::task_images::dir(), &pictures);
+    h.run_steps(4);
+    h.get_by_label("1 image(s) introuvable(s)");
+}
+
+#[test]
+fn the_ai_can_be_stopped_while_it_answers() {
+    let (mut s, [site, ..]) = space();
+    s.asking = vec![asking(&site, "Une autre ?", "")];
+    s.state.open = Open::Asking(site.clone());
+    let mut h = harness(s, 1300.0, 800.0);
+    click(&mut h, "Arrêter");
+    let stop = Act::Stop(site.clone());
+    assert_eq!(h.state_mut().act.take(), Some(stop.clone()));
+    // A reply too, in its conversation only.
+    h.state_mut().asking = vec![asking(&site, "Et en sombre ?", "c1")];
+    h.state_mut().state.open = Open::Chat("c1".into());
+    h.run_steps(4);
+    click(&mut h, "Arrêter");
+    assert_eq!(h.state_mut().act.take(), Some(stop));
+    open(&mut h, "Par quoi commencer ?");
+    assert!(h.query_by_label("Arrêter").is_none());
+}
+
+#[test]
+fn a_long_question_is_folded_in_its_thread() {
+    let (mut s, _) = space();
+    let long = format!("Voici mon idée.\n{}Fin.", "Une ligne.\n".repeat(200));
+    s.chats.chats[0].exchanges[0].question = long.clone();
+    s.state.open = Open::Chat("c1".into());
+    let mut h = harness(s, 1300.0, 800.0);
+    let whole = |h: &Harness<'static, S>| h.query_by_label(&long).is_some();
+    assert!(!whole(&h));
+    let all = format!("Tout afficher ({} caractères)", long.chars().count());
+    h.get_by_role_and_label(egui::Role::Button, &all)
+        .scroll_to_me();
+    h.run_steps(24);
+    click(&mut h, &all);
+    assert!(whole(&h));
+    assert_eq!(start_of("Une question ?"), None);
+    assert!(start_of(&"mot ".repeat(400)).unwrap().ends_with("mot…"));
+}
+
+#[test]
+fn pictures_go_with_the_new_question() {
+    let (mut h, _) = board(1100.0);
+    write(&mut h, "Pourquoi ce rouge ?");
+    paste(&mut h);
+    h.get_by_label("Ouvrir l'image 1");
+    paste(&mut h);
+    click(&mut h, "Retirer l'image 2");
+    // The screen has them too; a reply has its own.
+    h.state_mut().board = false;
+    h.run_steps(4);
+    h.get_by_label("Ouvrir l'image 1");
+    open(&mut h, "Par quoi commencer ?");
+    assert!(h.query_by_label("Ouvrir l'image 1").is_none());
+    h.get_by_role_and_label(egui::Role::Button, "Image");
+    h.state_mut().board = true;
+    h.run_steps(4);
+    click(&mut h, "Demander");
+    let Some(Act::Ask { pictures, text, .. }) = h.state_mut().act.take() else {
+        panic!("nothing sent");
+    };
+    assert_eq!((text.as_str(), pictures.len()), ("Pourquoi ce rouge ?", 1));
+    let file = crate::task_images::dir().join(&pictures[0]);
+    assert!(file.is_file());
+    assert!(h.query_by_label("Ouvrir l'image 1").is_none());
+    crate::task_images::remove(&crate::task_images::dir(), &pictures);
+}
+
+#[test]
+fn the_dashboard_card_fits_a_narrow_window_and_works_without_an_ai() {
+    let (mut h, _) = board(320.0);
+    for name in ["Atelier ▾", "Image", "Mes questions", "Demander"] {
+        let r = h.get_by_role_and_label(egui::Role::Button, name).rect();
+        assert!(r.right() <= 320.0 && r.left() >= 0.0, "{name}: {r:?}");
+        assert!(r.height() <= kit::BUTTON_H + 1.0, "{name}: {r:?}");
+    }
+    h.state_mut().no_ai = true;
+    h.run_steps(4);
+    assert!(h.query_by_role(egui::Role::MultilineTextInput).is_none());
+    h.get_by_label_contains("Réglages › IA et comptes");
+    click(&mut h, "Brancher une IA");
+    assert_eq!(h.state_mut().act.take(), Some(Act::PlugAi));
+    // What was asked before can still be read.
+    click(&mut h, "Mes questions");
+    assert_eq!(h.state_mut().act.take(), Some(Act::Questions));
+}
+
+#[test]
+fn without_a_project_or_an_ai_the_field_says_what_to_do() {
+    let (mut s, _) = space();
+    s.no_ai = true;
+    let mut h = harness(s, 1300.0, 800.0);
+    assert!(h.query_by_role(egui::Role::MultilineTextInput).is_none());
+    click(&mut h, "Brancher une IA");
+    assert_eq!(h.state().act, Some(Act::PlugAi));
+
+    let (mut s, _) = space();
+    s.ws = Workspace::default();
+    s.chats = Chats::default();
+    let mut h = harness(s, 1300.0, 800.0);
+    h.get_by_label("Tes questions et leurs réponses resteront ici.");
+    assert!(on_project(&h, "Aucun projet"));
+    write(&mut h, "Par quoi commencer ?");
+    click(&mut h, "Demander");
+    assert!(matches!(&h.state().act, Some(Act::Ask { project, .. }) if project == NO_PROJECT));
+}
+
+/// The screen as the « Demander à l'IA » tab of project « Site ».
+fn tab(w: f32, h: f32) -> (Harness<'static, S>, [String; 3]) {
+    let (mut s, ids) = space();
+    s.chats.chats[0].tool = Tool::ClaudeCode.name().into();
+    s.chats.chats[0].resume = Some(crate::sync::Resume {
+        session: "s1".into(),
+        cwd: "/tmp/site".into(),
+        cmd: "claude --resume s1".into(),
+    });
+    s.state = AskUi::of(&ids[0]);
+    (harness(s, w, h), ids)
+}
+
+#[test]
+fn a_project_s_tab_has_its_conversations_only_and_no_project_to_choose() {
+    let (mut h, [site, atelier, _]) = tab(1300.0, 600.0);
+    // One asked elsewhere (the main screen, the dashboard) is there.
+    h.get_by(|n| {
+        n.label()
+            .is_some_and(|l| l.starts_with("Faut-il un thème clair ?, "))
+    });
+    assert!(
+        h.query_by_label_contains("Par quoi commencer ?, ")
+            .is_none()
+    );
+    assert!(h.query_by_label("Tous les projets ▾").is_none());
+    assert!(!on_project(&h, "Site") && !on_project(&h, "Atelier"));
+    // Whatever the text names, and whatever is chosen on the main screen.
+    write(&mut h, "Comme dans l'atelier ?");
+    click(&mut h, "Demander");
+    let asked = h.state_mut().act.take();
+    assert!(
+        matches!(&asked, Some(Act::Ask { project, .. }) if *project == site),
+        "{asked:?}"
+    );
+    // Its question on its way, then another project's: only the first one shows.
+    h.state_mut().asking = vec![
+        asking(&site, "Et là ?", ""),
+        asking(&atelier, "Ailleurs ?", ""),
+    ];
+    h.run_steps(4);
+    h.get_by_label_contains("Et là ?, ");
+    assert!(h.query_by_label_contains("Ailleurs ?").is_none());
+    // In a conversation, nothing says the project again nor leads to it.
+    open(&mut h, "Faut-il un thème clair ?");
+    h.get_by_label("Réponse à c1");
+    assert!(h.query_by_label("Site").is_none());
+    h.get_by_label("Autres actions").click();
+    h.run_steps(24);
+    assert!(h.query_by_label("Ouvrir le projet").is_none());
+    h.get_by_label("Continuer dans un terminal").click();
+    h.run_steps(24);
+    assert_eq!(h.state().act, Some(Act::Terminal("c1".into())));
+}
+
+#[test]
+fn a_new_question_of_the_tab_is_not_the_main_screen_s() {
+    let (mut h, [site, ..]) = tab(1300.0, 600.0);
+    write(&mut h, "Pour ce projet ?");
+    // The replies being typed are the same everywhere, by conversation.
+    open(&mut h, "Faut-il un thème clair ?");
+    write(&mut h, "Et en sombre ?");
+    let drafts = std::mem::take(&mut h.state_mut().state.drafts);
+    assert_eq!(drafts.get(&site).unwrap(), "Pour ce projet ?");
+    assert_eq!(drafts.get("c1").unwrap(), "Et en sombre ?");
+    assert!(!drafts.contains_key(""));
+}
+
+#[test]
+fn a_narrow_tab_keeps_its_field_and_reaches_its_questions() {
+    let (mut h, _) = tab(420.0, 420.0);
+    let send = h
+        .get_by_role_and_label(egui::Role::Button, "Demander")
+        .rect();
+    assert!(send.right() <= 420.0 && send.bottom() <= 420.0, "{send:?}");
+    click(&mut h, "Mes questions");
+    open(&mut h, "Faut-il un thème clair ?");
+    h.get_by_label("Réponse à c1");
+}
+
+#[test]
+fn the_ai_and_its_model_are_chosen_by_the_field() {
+    let (mut h, [site, ..]) = tab(1300.0, 800.0);
+    h.state_mut().tools = vec![Tool::ClaudeCode, Tool::Codex];
+    h.run_steps(4);
+    click(&mut h, "IA : Automatique ▾");
+    h.get_by_label("Codex").click();
+    h.run_steps(24);
+    h.get_by_label("Modèle par défaut").click();
+    h.run_steps(24);
+    let codex = ChatAi {
+        tool: Some(Tool::Codex),
+        model: None,
+    };
+    let chosen = Act::Ai {
+        project: site.clone(),
+        chat: String::new(),
+        ai: codex.clone(),
+    };
+    assert_eq!(h.state_mut().act.take(), Some(chosen));
+    h.state_mut().chosen.insert(site, codex);
+    h.run_steps(4);
+    h.get_by_role_and_label(egui::Role::Button, "IA : Codex ▾");
+
+    // A conversation keeps its AI: only its model changes.
+    open(&mut h, "Faut-il un thème clair ?");
+    click(&mut h, "IA : Claude Code ▾");
+    assert!(h.query_by_label("Codex").is_none());
+    assert!(h.query_by_label("Automatique").is_none());
+    h.get_by_label("Modèle par défaut");
+    let (id, name) = crate::app::conversation::models_of(&h.ctx, Tool::ClaudeCode)[0].clone();
+    h.get_by(|n| n.label().is_some_and(|l| l.starts_with(&name)))
+        .click();
+    h.run_steps(24);
+    let Some(Act::Ai { chat, ai, .. }) = h.state_mut().act.take() else {
+        panic!("nothing chosen");
+    };
+    assert_eq!((chat.as_str(), ai.model), ("c1", Some(id)));
+}
+
+#[test]
+fn a_project_s_conversation_leads_to_tasks_a_plan_and_the_effort() {
+    let (mut h, [site, ..]) = tab(1300.0, 800.0);
+    open(&mut h, "Faut-il un thème clair ?");
+    click(&mut h, "Proposer les tâches");
+    assert_eq!(
+        h.state_mut().act.take(),
+        Some(Act::ProposeTasks("c1".into()))
+    );
+    click(&mut h, "Valider le plan");
+    assert_eq!(h.state_mut().act.take(), Some(Act::WritePlan("c1".into())));
+    h.get_by_label("Autres actions").click();
+    h.run_steps(24);
+    h.get_by_label("Effort des prochaines sessions : Équilibré")
+        .click();
+    h.run_steps(24);
+    h.get_by_label("Qualité").click();
+    h.run_steps(24);
+    let effort = Act::Effort(site.clone(), crate::model::Saving::Quality);
+    assert_eq!(h.state_mut().act.take(), Some(effort));
+    // Not while the AI answers.
+    h.state_mut().asking = vec![asking(&site, "Et en sombre ?", "c1")];
+    h.run_steps(4);
+    assert!(h.query_by_label("Valider le plan").is_none());
+
+    // A page outside any project has neither tasks nor a plan.
+    let (mut s, _) = space();
+    s.state.open = Open::Chat("c3".into());
+    let h = harness(s, 1300.0, 800.0);
+    h.get_by_label("Réponse à c3");
+    assert!(h.query_by_label("Proposer les tâches").is_none());
+}
+
+#[test]
+fn the_tab_is_dark_on_a_light_page_even_where_its_text_fades() {
+    let seen = std::cell::Cell::new(egui::Color32::TRANSPARENT);
+    let mut h = Harness::builder().build_ui(|ui| {
+        ui.ctx().set_theme(egui::Theme::Light);
+        let room = ui.max_rect();
+        // The colour a scroll area fades its text into.
+        seen.set(dark_place(ui, room, "p1").stack().bg_color());
+    });
+    h.run_steps(4);
+    drop(h);
+    assert_eq!(seen.get(), palette::BG);
+}
+
+#[test]
+fn the_tab_leads_to_the_ai_s_own_sessions() {
+    let (mut h, _) = tab(1300.0, 800.0);
+    assert!(h.query_by_label_contains("Sessions de l'IA").is_none());
+    h.state_mut().sessions = 3;
+    h.run_steps(4);
+    click(&mut h, "Sessions de l'IA (3)");
+    assert_eq!(h.state_mut().act.take(), Some(Act::Sessions));
+    open(&mut h, "Faut-il un thème clair ?");
+    h.get_by_label("Autres actions").click();
+    h.run_steps(24);
+    h.get_by_label("Voir la session de l'IA").click();
+    h.run_steps(24);
+    assert_eq!(h.state_mut().act.take(), Some(Act::Session("c1".into())));
+}

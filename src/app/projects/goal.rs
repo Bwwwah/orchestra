@@ -6,7 +6,7 @@ use crate::app::parts::kit;
 use crate::app::style::{palette, typo};
 
 /// The longest goal kept (characters): a few paragraphs.
-const GOAL_MAX: usize = 4000;
+pub(super) const GOAL_MAX: usize = 4000;
 /// The most lines of the goal under the title; the whole of it shows on hover and in its field.
 const GOAL_LINES: usize = 2;
 

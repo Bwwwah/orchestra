@@ -45,6 +45,8 @@ const COUNT_GAP: f32 = 8.0;
 /// A screen the column opens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Entry {
+    /// « Demander à l'IA », in violet.
+    Ask,
     Dashboard,
     Projects,
     Tasks,
@@ -56,7 +58,8 @@ pub(super) enum Entry {
 }
 
 impl Entry {
-    pub const ALL: [Entry; 8] = [
+    pub const ALL: [Entry; 9] = [
+        Entry::Ask,
         Entry::Dashboard,
         Entry::Projects,
         Entry::Tasks,
@@ -69,6 +72,7 @@ impl Entry {
 
     pub fn label(self) -> &'static str {
         match self {
+            Entry::Ask => crate::tr!("Demander à l'IA", "Ask the AI"),
             Entry::Dashboard => crate::tr!("Tableau de bord", "Dashboard"),
             Entry::Projects => crate::tr!("Projets", "Projects"),
             Entry::Tasks => crate::tr!("Mes tâches", "My tasks"),
@@ -82,6 +86,7 @@ impl Entry {
 
     pub fn icon(self) -> Icon {
         match self {
+            Entry::Ask => Icon::Chat,
             Entry::Dashboard => Icon::Home,
             Entry::Projects => Icon::Board,
             Entry::Tasks => Icon::TodoList,
@@ -272,7 +277,9 @@ fn paint_badge(p: &egui::Painter, right: egui::Pos2, n: usize) -> f32 {
     w
 }
 
-/// One row of the column: its icon, its name, its counter on the right.
+/// One row of the column: its icon, its name, its counter on the right. `violet`: the row of
+/// « Demander à l'IA », on a violet ground of its own.
+#[allow(clippy::too_many_arguments)]
 fn nav_row(
     ui: &mut egui::Ui,
     icon: Icon,
@@ -281,6 +288,7 @@ fn nav_row(
     selected: bool,
     off: Option<&str>,
     folded: bool,
+    violet: bool,
 ) -> egui::Response {
     let w = ui.available_width();
     let sense = if off.is_some() {
@@ -290,12 +298,19 @@ fn nav_row(
     };
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, ROW_H), sense);
     let p = ui.painter().with_clip_rect(rect);
-    if selected {
-        p.rect_filled(rect, ROUND, palette::RAISED);
-    } else if resp.hovered() && off.is_none() {
-        p.rect_filled(rect, ROUND, palette::CARD_HOVER);
+    let fill = match (selected, resp.hovered() && off.is_none()) {
+        (true, _) if violet => Some(palette::ASK_ON),
+        (true, _) => Some(palette::RAISED),
+        (false, true) if violet => Some(palette::AI_ROW),
+        (false, true) => Some(palette::CARD_HOVER),
+        _ => violet.then_some(palette::AI_CARD),
+    };
+    if let Some(fill) = fill {
+        p.rect_filled(rect, ROUND, fill);
     }
-    let (ink, icon_ink) = if off.is_some() {
+    let (ink, icon_ink) = if violet {
+        (palette::ASK, palette::ASK)
+    } else if off.is_some() {
         let dim = palette::TEXT_FAINT.gamma_multiply(0.6);
         (dim, dim)
     } else if selected {
@@ -669,6 +684,7 @@ pub(super) fn nav(
                 s.discussion_on,
                 None,
                 folded,
+                false,
             );
             super::tutorial::mark(ui, "nav:discussion", talk.rect);
             if talk.clicked() {
@@ -682,6 +698,7 @@ pub(super) fn nav(
                 s.settings_on,
                 None,
                 folded,
+                false,
             )
             .clicked()
             {
@@ -734,6 +751,7 @@ pub(super) fn nav(
                         s.current == Some(e),
                         row.off,
                         folded,
+                        e == Entry::Ask,
                     )
                     .clicked()
                     {
@@ -801,6 +819,7 @@ impl NotesApp {
             View::Tasks => Some(Entry::Tasks),
             View::Orchestra => Some(Entry::Sessions),
             View::Inbox => Some(Entry::Inbox),
+            View::Ask => Some(Entry::Ask),
             View::Debates => Some(Entry::Debates),
             View::Skills => Some(Entry::Skills),
             View::Browser if self.browser_from_session() => Some(Entry::Sessions),
@@ -830,7 +849,7 @@ impl NotesApp {
 
     /// Whether the screen shown is on the second level of navigation: a page (a project's, a
     /// wiki page, a database), its « Aperçu », the trash, the settings, a session followed, a debate. The first
-    /// level is the column's own entries (dashboard, projects, tasks, sessions, inbox, debates);
+    /// level is the column's own entries (questions, dashboard, projects, tasks, sessions, inbox, debates);
     /// a screen of the second level is where one works: the column leaves it room when asked
     /// to (« Repli automatique ») or when the window is narrow.
     fn nav_second_level(&self) -> bool {
@@ -898,7 +917,11 @@ impl NotesApp {
                     count: Count::plain(super::debate_ui::open_count(&self.ws)),
                     off: None,
                 },
-                Entry::Dashboard | Entry::Projects | Entry::Wiki | Entry::Skills => Row::default(),
+                Entry::Ask
+                | Entry::Dashboard
+                | Entry::Projects
+                | Entry::Wiki
+                | Entry::Skills => Row::default(),
             })
             .collect();
         // The dashboard filtered on a team lights the team's row, not « Tableau de bord ».
@@ -943,6 +966,7 @@ impl NotesApp {
     pub(super) fn go_to_entry(&mut self, e: Entry, actions: &mut Vec<Action>) {
         self.leave_settings();
         match e {
+            Entry::Ask => self.view = View::Ask,
             Entry::Dashboard => {
                 self.view = View::Home;
                 self.dashboard_team = None;
@@ -1043,9 +1067,9 @@ mod tests {
 
     fn state() -> NavState {
         let mut rows = vec![Row::default(); Entry::ALL.len()];
-        rows[2].count = Count::Plain(3);
-        rows[4].count = Count::Badge(2);
-        rows[5].off = Some("Les débats arrivent bientôt.");
+        rows[Entry::Tasks as usize].count = Count::Plain(3);
+        rows[Entry::Inbox as usize].count = Count::Badge(2);
+        rows[Entry::Debates as usize].off = Some("Les débats arrivent bientôt.");
         NavState {
             space: "Atelier".into(),
             shared: false,
@@ -1116,6 +1140,7 @@ mod tests {
         let mut h = harness(state(), 700.0);
         let mut last = 0.0;
         for (e, said) in [
+            (Entry::Ask, "Demander à l'IA"),
             (Entry::Dashboard, "Tableau de bord"),
             (Entry::Projects, "Projets"),
             (Entry::Tasks, "Mes tâches, 3"),
@@ -1144,12 +1169,44 @@ mod tests {
     }
 
     #[test]
+    fn asking_the_ai_comes_first_in_violet_folded_or_not() {
+        for (folded, open) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut s = state();
+            s.folded = folded;
+            if open {
+                s.current = Some(Entry::Ask);
+            }
+            let mut h = if folded {
+                folded_harness(s, 700.0)
+            } else {
+                harness(s, 700.0)
+            };
+            let ask = h.get_by_label("Demander à l'IA").rect();
+            assert!(ask.bottom() <= h.get_by_label("Tableau de bord").rect().top());
+            let ground = if open {
+                palette::ASK_ON
+            } else {
+                palette::AI_CARD
+            };
+            let shapes = &h.output().shapes;
+            assert!(
+                shapes.iter().any(|c| matches!(&c.shape,
+                    egui::Shape::Rect(r) if r.fill == ground && r.rect == ask)),
+                "folded: {folded}, open: {open}"
+            );
+            h.get_by_label("Demander à l'IA").click();
+            h.run();
+            assert_eq!(h.state().2, Some(NavPick::Go(Entry::Ask)));
+        }
+    }
+
+    #[test]
     fn a_name_shows_whole_beside_its_counter_or_ends_with_dots() {
         // The text drawn on the inbox's row, whether it was cut, and the room left before
         // the badge.
         let drawn = |count: Count| {
             let mut s = state();
-            s.rows[4].count = count;
+            s.rows[Entry::Inbox as usize].count = count;
             let h = harness(s, 700.0);
             let shapes: Vec<_> = h.output().shapes.iter().map(|c| c.shape.clone()).collect();
             let badge = shapes
@@ -1255,6 +1312,7 @@ mod tests {
         let mut h = folded_harness(s, 700.0);
         // Every entry is still there, by name, on one icon each.
         for said in [
+            "Demander à l'IA",
             "Tableau de bord",
             "Projets",
             "Mes tâches, 3",

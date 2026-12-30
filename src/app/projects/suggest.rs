@@ -74,10 +74,9 @@ pub(super) fn ai_steps(
             },
         );
         if add {
-            for (title, keep) in list.iter() {
-                if *keep {
-                    pr.add_step(title, crate::project::SOURCE_ACCEPTED);
-                }
+            for (title, _) in list.clone().into_iter().filter(|(_, keep)| *keep) {
+                let id = pr.add_step(&title, crate::project::SOURCE_ACCEPTED);
+                ai.proposal_added(page_id, &title, id);
             }
         }
         if add || drop {

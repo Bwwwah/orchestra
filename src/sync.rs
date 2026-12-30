@@ -426,12 +426,12 @@ impl Provider for Agent {
     }
 
     fn run(&self, request: &Request, cancel: &AtomicBool) -> Result<Reply, String> {
-        if self.tool == Tool::Vibe && !request.images.is_empty() {
-            return Err(crate::tr!(
-                "Mistral Vibe ne lit pas les images jointes à une question.",
-                "Mistral Vibe doesn't read the images attached to a question."
-            )
-            .into());
+        if !reads_images(self.tool) && !request.images.is_empty() {
+            return Err(crate::trf!(
+                "{} ne lit pas les images jointes à une question.",
+                "{} doesn't read the images attached to a question.",
+                self.tool.label()
+            ));
         }
         let model = match request.model {
             Some(_) => None,
@@ -522,15 +522,27 @@ fn run_agent(
         }
         None => args,
     };
+    // Its own process group: stopped, what it started stops with it (Codex and Copilot run
+    // behind a Node program).
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
     let mut child = cmd
         .args(args)
         .current_dir(&dir)
         .env("PATH", path)
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| e.to_string())?;
+    // The prompt, whatever its length: a command line is short on some systems, and any
+    // program can read it. In a thread, as the agent may talk before it has read it all.
+    if let Some(mut stdin) = child.stdin.take() {
+        let prompt = request.prompt.to_string();
+        std::thread::spawn(move || {
+            let _ = std::io::Write::write_all(&mut stdin, prompt.as_bytes());
+        });
+    }
     // Read the pipes in threads so a chatty agent can't block on a full pipe.
     let read = |r: Option<Box<dyn std::io::Read + Send>>| {
         std::thread::spawn(move || {
@@ -559,6 +571,7 @@ fn run_agent(
             break st;
         }
         if cancel.load(Ordering::Relaxed) || start.elapsed() > limit {
+            crate::verify::stop_tree(child.id());
             let _ = child.kill();
             let _ = child.wait();
             return Err(if cancel.load(Ordering::Relaxed) {
@@ -569,6 +582,15 @@ fn run_agent(
         }
         std::thread::sleep(Duration::from_millis(300));
     };
+    // What it left running may hold its output open: its answer is there, it doesn't wait.
+    let over = Instant::now();
+    while !(out_t.is_finished() && err_t.is_finished()) {
+        if over.elapsed() > Duration::from_secs(2) {
+            crate::verify::stop_tree(child.id());
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
     let out = out_t.join().unwrap_or_default();
     let err = err_t.join().unwrap_or_default();
     let low = format!("{out}{err}").to_lowercase();
@@ -586,6 +608,13 @@ fn run_agent(
             .and_then(|x| x.as_str())
             .unwrap_or("")
             .to_string();
+        if v.get("subtype").and_then(|x| x.as_str()) == Some("error_max_turns") {
+            return Err(crate::tr!(
+                "l'IA a trop cherché sans conclure : pose une question plus précise",
+                "the AI searched too long without concluding: ask a more precise question"
+            )
+            .into());
+        }
         if v.get("is_error").and_then(|x| x.as_bool()) == Some(true) {
             return Err(crate::richtext::one_line(
                 if result.is_empty() { "erreur" } else { &result },
@@ -1087,17 +1116,17 @@ pub enum Weight {
 /// `auto::codex_servers_off`.
 const CODEX_FILE_FEATURES: [&str; 5] = ["shell_tool", "unified_exec", "view_image", "apps", "plugins"];
 
-/// The command line for one request to an agent. Images: Codex takes them with `--image`;
+/// The command line for one request to an agent, without its prompt, which each reads on its
+/// standard input (`run_agent`). Images: Codex takes them with `--image`;
 /// Claude Code reads them itself, from their folders added with `--add-dir`. A light
 /// or strong question runs on `model` (chosen by the catalog, see `weight_model`),
 /// with low (light) or high (strong) reasoning effort on Codex; without one the agent keeps
-/// its default. A conversation is carried on with `claude -p <reply> --resume <id>` or
-/// `codex exec resume <id> <reply>`. None for a conversation id unsafe on a command line.
+/// its default. A conversation is carried on with `claude -p --resume <id>` or
+/// `codex exec resume <id> -`. None for a conversation id unsafe on a command line.
 /// A request that may open no file (`Request::no_files`) leaves the agent without any tool,
 /// but what it needs to look at the images.
 pub(crate) fn cli_args(tool: Tool, request: &Request, model: Option<&str>) -> Option<Vec<String>> {
     let Request {
-        prompt,
         resume,
         tools,
         denied_tools,
@@ -1118,7 +1147,7 @@ pub(crate) fn cli_args(tool: Tool, request: &Request, model: Option<&str>) -> Op
     let run = agent_of(tool).spec().one_run?;
     Some(match tool {
         Tool::ClaudeCode => {
-            let mut a: Vec<String> = vec![run.into(), prompt.into()];
+            let mut a: Vec<String> = vec![run.into()];
             if let Some(id) = resume {
                 a.push("--resume".into());
                 a.push(id.into());
@@ -1190,17 +1219,16 @@ pub(crate) fn cli_args(tool: Tool, request: &Request, model: Option<&str>) -> Op
                 a.push("--model".into());
                 a.push(m.into());
             }
-            for i in images {
-                a.push(format!("--image={i}"));
-            }
             // The read-only sandbox is set before the subcommand, so it applies whatever
-            // `resume` accepts.
+            // `resume` accepts; the images go with the message, so after it.
             if let Some(id) = resume {
                 a.push("resume".into());
                 a.push(id.into());
             }
-            a.push("--".into());
-            a.push(prompt.into());
+            for i in images {
+                a.push(format!("--image={i}"));
+            }
+            a.extend(["--".into(), "-".into()]);
             a
         }
         // Read-only: in headless mode `--enabled-tools` switches every other tool off, MCP
@@ -1211,12 +1239,7 @@ pub(crate) fn cli_args(tool: Tool, request: &Request, model: Option<&str>) -> Op
             if resume.is_some() || !images.is_empty() {
                 return None;
             }
-            let mut a: Vec<String> = vec![
-                run.into(),
-                prompt.into(),
-                "--max-turns".into(),
-                max_turns.to_string(),
-            ];
+            let mut a: Vec<String> = vec![run.into(), "--max-turns".into(), max_turns.to_string()];
             if no_files {
                 a.extend(["--disabled-tools".into(), "*".into()]);
             } else {
@@ -1235,14 +1258,13 @@ pub(crate) fn cli_args(tool: Tool, request: &Request, model: Option<&str>) -> Op
         Tool::OpenCode | Tool::Kimi | Tool::Qwen => return None,
         // Read-only (`COPILOT_READ_TOOLS`), no MCP server (its own are off, and its folder for
         // questions has none of the person's), nothing asked of anyone; the answer alone on
-        // its output (`-s`). Images go with `--attachment`. No conversation to carry on.
+        // its output (`-s`). Images go with `--attachment`. No conversation to carry on. Its
+        // `-p` wants the prompt beside it: without it, the standard input is the prompt.
         Tool::Copilot => {
             if resume.is_some() {
                 return None;
             }
             let mut a: Vec<String> = vec![
-                run.into(),
-                prompt.into(),
                 "-s".into(),
                 "--no-auto-update".into(),
                 "--no-ask-user".into(),
@@ -1508,10 +1530,105 @@ pub fn ask_only(
     provider::ask_first(&agents, Some(tool.name()), &request).map(|(reply, _)| reply.text)
 }
 
-/// The longest quick question sent to an agent (characters).
-pub const QUESTION_MAX: usize = 1000;
+/// The longest question or reply sent to an AI (characters). A longer one is refused, never cut:
+/// the fields say so before it is sent.
+pub const QUESTION_MAX: usize = 50_000;
 
-/// The prompt of a quick question about a project: a short, direct answer. The AI may propose
+/// Whether `tool` can look at the pictures joined to a question.
+pub fn reads_images(tool: Tool) -> bool {
+    matches!(tool, Tool::ClaudeCode | Tool::Codex | Tool::Copilot)
+}
+
+/// A question, or a reply, as the person sends it.
+#[derive(Clone, Copy)]
+pub struct Question<'a> {
+    pub text: &'a str,
+    /// The AI that answers when none was chosen, if it is there.
+    pub prefer: Option<Tool>,
+    /// The AI and the model the person picked for the conversation (None: automatic).
+    pub chosen: Option<(Tool, Option<&'a str>)>,
+    /// The AI's opinion on an idea and its questions first.
+    pub framing: bool,
+    /// The files of the pictures joined to it.
+    pub images: &'a [String],
+    /// Set when the person stops the AI.
+    pub cancel: &'a AtomicBool,
+}
+
+impl<'a> Question<'a> {
+    /// `text` alone, to whichever AI is there.
+    pub fn new(text: &'a str, cancel: &'a AtomicBool) -> Self {
+        Question {
+            text,
+            prefer: None,
+            chosen: None,
+            framing: false,
+            images: &[],
+            cancel,
+        }
+    }
+
+    /// Its text, whole. Err: there is none, or it is over `most` characters.
+    fn whole(&self, most: usize) -> Result<&'a str, String> {
+        let text = self.text.trim();
+        let n = text.chars().count();
+        if n == 0 {
+            return Err(crate::tr!("question vide", "empty question").into());
+        }
+        if n > most {
+            return Err(crate::trf!(
+                "ton texte fait {n} caractères, et cette IA en accepte {most} au plus : rien n'a été envoyé",
+                "your text is {n} characters long, and this AI takes {most} at most: nothing was sent"
+            ));
+        }
+        Ok(text)
+    }
+
+    /// Those of `agents` it may go to: only the one chosen; else all, but those that can't look
+    /// at its pictures when another one can.
+    fn answerers(&self, agents: Vec<Agent>) -> Vec<Agent> {
+        let mut agents = only_chosen(agents, self.chosen.map(|(t, _)| t));
+        if !self.images.is_empty() && agents.iter().any(|a| reads_images(a.tool)) {
+            agents.retain(|a| reads_images(a.tool));
+        }
+        agents
+    }
+}
+
+/// How long the answer should be, and in what spirit. `code`: about a code project.
+fn answer_rule(code: bool) -> String {
+    let ground = if code {
+        crate::tr!(
+            "fondé sur le vrai code que tu as ouvert, pas sur des suppositions",
+            "based on the real code you opened, not on guesses"
+        )
+    } else {
+        crate::tr!(
+            "fondé sur ce que tu as vraiment lu, pas sur des suppositions",
+            "based on what you really read, not on guesses"
+        )
+    };
+    crate::trf!(
+        "{} Donne un avis franc, {ground}. Si tu n'es pas d'accord avec la personne, dis-le clairement et dis \
+         pourquoi. Écris avec des mots simples. Tiens compte des décisions déjà prises : si ta réponse va contre \
+         l'une d'elles, dis laquelle.",
+        "{} Give a frank opinion, {ground}. If you disagree with the person, say so clearly and say why. Write in \
+         plain words. Take the decisions already made into account: if your answer goes against one, say which.",
+        answer_length()
+    )
+}
+
+/// The length of an answer follows the question.
+fn answer_length() -> &'static str {
+    crate::tr!(
+        "Donne à ta réponse la bonne longueur : quelques phrases pour une question simple ; plus complète, avec des \
+         titres courts si ça aide, pour une idée, un problème ou un long texte. Pas de préambule ni de remplissage.",
+        "Give your answer the right length: a few sentences for a simple question; fuller, with short headings if they \
+         help, for an idea, a problem or a long text. No preamble and no filler."
+    )
+}
+
+/// The prompt of a question about a project (`answer_rule`). The AI may propose
 /// steps freely and asks before any other change: the rule holds for the whole conversation,
 /// which may go on in a terminal, where it has the tools to change things (`handover`).
 /// `code`: a code project (feature ideas, code); otherwise a project of documents —
@@ -1555,7 +1672,7 @@ fn question_prompt(folder: &str, question: &str, code: bool) -> String {
 /// The prompt that opens a framing conversation about an idea: the AI gives its frank
 /// opinion, then asks its questions, and proposes no step yet (read-only).
 fn framing_prompt(folder: &str, idea: &str, code: bool) -> String {
-    let i: String = idea.trim().chars().take(QUESTION_MAX).collect();
+    let i = idea.trim();
     let what = if code {
         crate::tr!("du code et de l'historique", "the code and history")
     } else {
@@ -1563,16 +1680,17 @@ fn framing_prompt(folder: &str, idea: &str, code: bool) -> String {
     };
     crate::trf!(
         "Cadrage d'une idée pour le projet du dossier « {folder} ». Ne modifie RIEN. Regarde {what} du dossier \
-         seulement si c'est utile. Réponds dans la langue de l'idée, en 200 mots au plus : 1) ton avis franc \
-         (l'idée vaut-elle le coup ? points forts, risques) ; 2) puis 3 à 5 questions précises, numérotées, \
-         dont les réponses te manquent pour définir l'objectif, le périmètre et ce qui est hors périmètre. \
+         dès que c'est utile. Réponds dans la langue de l'idée : 1) ton avis (l'idée vaut-elle le coup ? \
+         points forts, risques) ; 2) puis 3 à 5 questions précises, numérotées, \
+         dont les réponses te manquent pour définir l'objectif, le périmètre et ce qui est hors périmètre. {} \
          Ne propose AUCUNE étape et n'écris aucun bloc de code : la personne répondra à tes questions \
          avant tout plan.\n\nIdée :\n{i}",
         "Framing an idea for the project in the folder « {folder} ». Change NOTHING. Look at {what} of the \
-         folder only if it helps. Answer in the idea's language, in 200 words at most: 1) your frank opinion \
+         folder whenever it helps. Answer in the idea's language: 1) your opinion \
          (is the idea worth it? strengths, risks); 2) then 3 to 5 precise, numbered questions whose answers you \
-         lack to define the goal, the scope and what is out of scope. Propose NO step and write no code block: \
-         the person will answer your questions before any plan.\n\nIdea:\n{i}"
+         lack to define the goal, the scope and what is out of scope. {} Propose NO step and write no code block: \
+         the person will answer your questions before any plan.\n\nIdea:\n{i}",
+        answer_rule(code)
     )
 }
 
@@ -1674,36 +1792,35 @@ pub fn split_answer_plan(answer: &str) -> (String, Option<String>) {
 }
 
 fn question_prompt_base(folder: &str, question: &str, code: bool) -> String {
-    let q: String = question.trim().chars().take(QUESTION_MAX).collect();
+    let q = question.trim();
     if !code {
         return crate::trf!(
             "Question rapide sur le projet du dossier « {folder} » (un projet sans code : travail scolaire, \
              démarche administrative ou autre). Ne modifie RIEN sans l'accord de la personne. \
-             Lis les documents du dossier seulement si c'est \
-             utile pour répondre juste. Réponds dans la langue de la question, directement, en 150 mots au plus, \
-             sans préambule, avec des mots simples et sans jargon technique : un avis franc, et si c'est une \
+             Lis les documents du dossier dès que c'est \
+             utile pour répondre juste. Réponds dans la langue de la question, sans jargon technique. {} Si c'est une \
              démarche ou une idée, dis si elle vaut le coup, ce qu'il y aurait à faire et par quoi commencer.\
              \n\nQuestion :\n{q}",
             "Quick question about the project in the folder « {folder} » (a project without code: school work, \
              paperwork or anything else). Change NOTHING without the person's agreement. \
-             Read the folder's documents only if it helps to answer \
-             right. Answer in the question's language, directly, in 150 words at most, no preamble, in plain \
-             words without technical jargon: a frank opinion, and if it's a task or an idea, say whether it's \
-             worth it, what there would be to do and where to start.\n\nQuestion:\n{q}"
+             Read the folder's documents whenever it helps to answer \
+             right. Answer in the question's language, without technical jargon. {} If it's a task or an idea, say \
+             whether it's worth it, what there would be to do and where to start.\n\nQuestion:\n{q}",
+            answer_rule(false)
         );
     }
     crate::trf!(
         "Question rapide sur le projet du dossier « {folder} ». Ne modifie RIEN sans l'accord de la personne. \
          Regarde le code ou l'historique \
-         seulement si c'est utile pour répondre juste. Réponds dans la langue de la question, directement, \
-         en 150 mots au plus, sans préambule : un avis franc, et si c'est une idée de fonctionnalité, \
-         dis si elle vaut le coup, l'ampleur du changement (petit, moyen, gros : ce qu'il toucherait) et où \
-         elle irait dans le code.\n\nQuestion :\n{q}",
+         dès que c'est utile pour répondre juste. Réponds dans la langue de la question. {} Si c'est une idée de \
+         fonctionnalité, dis si elle vaut le coup, l'ampleur du changement (petit, moyen, gros : ce qu'il \
+         toucherait) et où elle irait dans le code.\n\nQuestion :\n{q}",
         "Quick question about the project in the folder « {folder} ». Change NOTHING without the person's agreement. \
          Look at the code or history \
-         only if it helps to answer right. Answer in the question's language, directly, in 150 words at most, \
-         no preamble: a frank opinion, and if it's a feature idea, say whether it's worth it, how big the change \
-         is (small, medium, large: what it would touch) and where it would go in the code.\n\nQuestion:\n{q}"
+         whenever it helps to answer right. Answer in the question's language. {} If it's a feature idea, say \
+         whether it's worth it, how big the change is (small, medium, large: what it would touch) and where it \
+         would go in the code.\n\nQuestion:\n{q}",
+        answer_rule(true)
     )
 }
 
@@ -1744,62 +1861,95 @@ fn only_chosen(agents: Vec<Agent>, chosen: Option<Tool>) -> Vec<Agent> {
     }
 }
 
-/// A quick question about a project, answered in a few lines by an agent (read-only).
-/// `context`: what Orchestra knows of the project, sent before the question. `chosen`: the
-/// AI and model the person picked for the conversation (None: automatic, `prefer` first).
+/// The first question of a conversation about a project, answered by an agent (read-only).
+/// `context`: what Orchestra knows of the project, sent before the question. Without the
+/// project's folder on this computer, the AI works in an empty one and opens no file.
 pub fn ask_question(
     folder: &str,
-    question: &str,
     code: Option<bool>,
-    prefer: Option<Tool>,
-    framing: bool,
     context: &str,
-    chosen: Option<(Tool, Option<&str>)>,
+    q: &Question,
 ) -> Result<QuestionReply, String> {
-    if question.trim().is_empty() {
-        return Err(crate::tr!("question vide", "empty question").into());
-    }
-    let dir = if !folder.trim().is_empty() && crate::project::normalize_folder(folder).is_dir() {
-        crate::project::normalize_folder(folder)
-            .display()
-            .to_string()
-    } else {
-        dirs::home_dir().unwrap_or_default().display().to_string()
-    };
-    let code = crate::project::code_kind(&dir, code);
-    let prompt = with_context(
-        context,
-        if framing {
-            framing_prompt(&dir, question, code)
-        } else {
-            question_prompt(&dir, question, code)
-        },
-    );
-    first_message(dir, &prompt, QUESTION_TOOLS, "", prefer, chosen)
+    let text = q.whole(QUESTION_MAX)?;
+    let place = question_place(folder)?;
+    let asked = question_asked(&place, text, code, q.framing);
+    let look = split::images_said(q.images, split::Sight::Files);
+    let prompt = with_context(context, look + &asked);
+    let (tools, denied_tools) = place.tools();
+    first_message(place.dir, &prompt, tools, denied_tools, q)
 }
 
-/// Send the first message of a conversation, run in `dir` with these tools (`Request::tools`,
-/// `Request::denied_tools`). `prefer` and `chosen` as for `ask_question`.
+/// Where the AI of a project's question works.
+struct Place {
+    dir: String,
+    /// The project's folder; else an empty one, where the AI opens no file.
+    project: bool,
+}
+
+impl Place {
+    /// What the AI may use there, and what it may not.
+    fn tools(&self) -> (&'static str, &'static str) {
+        if self.project {
+            (QUESTION_TOOLS, "")
+        } else {
+            ("", page::DENIED)
+        }
+    }
+}
+
+/// The project's folder when it is on this computer, else Orchestra's empty one: never the
+/// person's home, which a question about a project has no business reading.
+fn question_place(folder: &str) -> Result<Place, String> {
+    let dir = crate::project::normalize_folder(folder);
+    let project = !folder.trim().is_empty() && dir.is_dir();
+    let dir = if project { dir } else { page::empty_folder()? };
+    Ok(Place {
+        dir: dir.display().to_string(),
+        project,
+    })
+}
+
+/// The prompt of a question asked in `place`; `code`: the kind of project the person forced.
+fn question_asked(place: &Place, question: &str, code: Option<bool>, framing: bool) -> String {
+    let write = if framing { framing_prompt } else { question_prompt };
+    if place.project {
+        let code = crate::project::code_kind(&place.dir, code);
+        return write(&place.dir, question, code);
+    }
+    let none = crate::tr!("aucun dossier", "no folder");
+    let said = crate::tr!(
+        "Ce projet n'a pas de dossier sur cet ordinateur : tu ne peux ouvrir aucun de ses fichiers ni lancer de \
+         commande. Réponds d'après ce qu'Orchestra sait de lui, et dis ce qui te manque.",
+        "This project has no folder on this computer: you can't open any of its files or run a command. Answer \
+         from what Orchestra knows of it, and say what you are missing."
+    );
+    format!("{said}\n\n{}", write(none, question, code.unwrap_or(false)))
+}
+
+/// Send the first message of a conversation, the `prompt` made of `q`, run in `dir` with these
+/// tools (`Request::tools`, `Request::denied_tools`).
 fn first_message(
     dir: String,
     prompt: &str,
     tools: &str,
     denied_tools: &str,
-    prefer: Option<Tool>,
-    chosen: Option<(Tool, Option<&str>)>,
+    q: &Question,
 ) -> Result<QuestionReply, String> {
+    let chosen = q.chosen;
     // An AI the person chose answers alone, on its model (none: its default): another one
     // answering in its place would not be what was asked for.
-    let agents = only_chosen(detect_headless(&shell_path()), chosen.map(|(t, _)| t));
+    let agents = q.answerers(detect_headless(&shell_path()));
     let request = Request {
         tools,
         denied_tools,
-        max_turns: QUESTION_TURNS,
+        images: q.images,
+        max_turns: turns(q.images),
         model: chosen.and_then(|(_, m)| m),
+        limit: QUESTION_LIMIT,
         ..Request::new(&dir, prompt)
     };
-    let prefer = chosen.map(|(t, _)| t).or(prefer);
-    let (answer, tool, session) = provider::ask_first(&agents, prefer.map(Tool::name), &request)
+    let prefer = chosen.map(|(t, _)| t).or(q.prefer);
+    let (answer, tool, session) = provider::ask_first_until(&agents, prefer.map(Tool::name), &request, q.cancel)
         .map(|(reply, agent)| (reply.text, agent.tool, reply.session))
         .map_err(|e| match chosen {
             Some((t, _)) if agents.is_empty() => crate::trf!(
@@ -1824,11 +1974,24 @@ fn first_message(
 
 /// What a quick question's AI may use, on the first question and on the replies.
 const QUESTION_TOOLS: &str = "Read,Glob,Grep,Bash(git log:*),Bash(ls:*)";
-const QUESTION_TURNS: u32 = 12;
+/// The most exchanges it may take, and the longest: enough to read a large code. The person can
+/// stop it before.
+const QUESTION_TURNS: u32 = 40;
+const QUESTION_LIMIT: Duration = Duration::from_secs(15 * 60);
+
+/// `QUESTION_TURNS`, and one more to open each picture.
+fn turns(images: &[String]) -> u32 {
+    QUESTION_TURNS + images.len() as u32
+}
 
 /// The request that sends a reply on a quick question's conversation, read-only; on the
 /// conversation of a page without a project, with the same limits as its first question.
-fn followup_request<'a>(folder: &'a str, session: &'a str, reply: &'a str) -> Request<'a> {
+fn followup_request<'a>(
+    folder: &'a str,
+    session: &'a str,
+    reply: &'a str,
+    images: &'a [String],
+) -> Request<'a> {
     let (tools, denied_tools) = if page::is_page_folder(folder) {
         ("", page::DENIED)
     } else {
@@ -1838,24 +2001,18 @@ fn followup_request<'a>(folder: &'a str, session: &'a str, reply: &'a str) -> Re
         resume: Some(session),
         tools,
         denied_tools,
-        max_turns: QUESTION_TURNS,
+        images,
+        max_turns: turns(images),
+        limit: QUESTION_LIMIT,
         ..Request::new(folder, reply)
     }
 }
 
-/// A reply to a quick question's AI, sent on the same conversation (`claude -p --resume`),
-/// run in the folder where that conversation is filed. The new answer keeps the same
-/// conversation to carry on. `model`: the one the person chose for the conversation (None:
-/// the AI's default).
-pub fn ask_followup(
-    resume: &Resume,
-    tool: Tool,
-    reply: &str,
-    model: Option<&str>,
-) -> Result<QuestionReply, String> {
-    if reply.trim().is_empty() {
-        return Err(crate::tr!("réponse vide", "empty reply").into());
-    }
+/// The reply `q` to `tool`, the AI of a question's conversation, sent on that same one
+/// (`claude -p --resume`), run in the folder where it is filed. The new answer keeps the same
+/// conversation to carry on. Of `q.chosen`, only the model counts (None: the AI's default).
+pub fn ask_followup(resume: &Resume, tool: Tool, q: &Question) -> Result<QuestionReply, String> {
+    let text = q.whole(QUESTION_MAX)?;
     if !is_session_id(&resume.session) {
         return Err(cannot_resume().into());
     }
@@ -1867,7 +2024,7 @@ pub fn ask_followup(
             "L'IA de cette conversation n'est plus installée.",
             "The AI of this conversation is no longer installed."
         ))?;
-    let text: String = reply.trim().chars().take(QUESTION_MAX).collect();
+    let text = split::images_said(q.images, split::Sight::Files) + text;
     // A page without a project has no steps to be reminded of.
     let text = if page::is_page_folder(&resume.cwd) {
         text
@@ -1875,10 +2032,10 @@ pub fn ask_followup(
         handover::app_reply(tool, &text)
     };
     let request = Request {
-        model,
-        ..followup_request(&resume.cwd, &resume.session, &text)
+        model: q.chosen.and_then(|(_, m)| m),
+        ..followup_request(&resume.cwd, &resume.session, &text, q.images)
     };
-    let got = provider::send(&agent, &request, &AtomicBool::new(false))
+    let got = provider::send(&agent, &request, q.cancel)
         .and_then(provider::answered)?;
     Ok(QuestionReply {
         answer: got.text.trim().to_string(),
@@ -2175,17 +2332,51 @@ mod tests {
 
     /// The command line of a reply on a conversation.
     fn followup_args(tool: Tool, session: &str, reply: &str) -> Option<Vec<String>> {
-        cli_args(tool, &followup_request("/tmp/x", session, reply), None)
+        cli_args(tool, &followup_request("/tmp/x", session, reply, &[]), None)
     }
 
     /// A reply on the conversation of a page without a project gets no tool either.
     #[test]
     fn a_reply_about_a_page_keeps_its_limits() {
         let id = "0199a2b3-c4d5-7e6f-8a9b-0c1d2e3f4a5b";
-        let page = followup_request("/x/dossier-vide", id, "Et ensuite ?");
+        let page = followup_request("/x/dossier-vide", id, "Et ensuite ?", &[]);
         assert_eq!((page.tools, page.denied_tools), ("", page::DENIED));
-        let project = followup_request("/tmp/x", id, "Et ensuite ?");
+        let project = followup_request("/tmp/x", id, "Et ensuite ?", &[]);
         assert_eq!((project.tools, project.denied_tools), (QUESTION_TOOLS, ""));
+    }
+
+    /// The pictures of a reply are seen on the conversation it carries on.
+    #[test]
+    fn a_reply_takes_its_pictures_along() {
+        let id = "0199a2b3-c4d5-7e6f-8a9b-0c1d2e3f4a5b";
+        let images = ["/images/a.png".to_string()];
+        let request = followup_request("/tmp/x", id, "Et là ?", &images);
+        assert_eq!(request.max_turns, QUESTION_TURNS + 1);
+        let a = cli_args(Tool::ClaudeCode, &request, None).unwrap();
+        assert!(a.windows(2).any(|w| w == ["--resume", id]), "{a:?}");
+        assert!(a.windows(2).any(|w| w == ["--add-dir", "/images"]), "{a:?}");
+        // Codex takes them as options of `resume`.
+        let a = cli_args(Tool::Codex, &request, None).unwrap();
+        assert!(a.ends_with(&["resume", id, "--image=/images/a.png", "--", "-"].map(String::from)), "{a:?}");
+    }
+
+    /// With pictures, the AIs that can't look at them only answer when no other can, or when
+    /// the person chose one.
+    #[test]
+    fn pictures_go_to_an_ai_that_reads_them() {
+        let go = AtomicBool::new(false);
+        let images = ["/images/a.png".to_string()];
+        let who = |found: &[Tool], q: &Question| -> Vec<Tool> {
+            let found = found.iter().map(|&tool| Agent { tool, bin: "/a/x".into() });
+            q.answerers(found.collect()).iter().map(|a| a.tool).collect()
+        };
+        let words = Question::new("Et là ?", &go);
+        let seen = Question { images: &images, ..words };
+        assert_eq!(who(&[Tool::Vibe, Tool::Codex], &words), [Tool::Vibe, Tool::Codex]);
+        assert_eq!(who(&[Tool::Vibe, Tool::Codex], &seen), [Tool::Codex]);
+        assert_eq!(who(&[Tool::Vibe], &seen), [Tool::Vibe]);
+        let chosen = Question { chosen: Some((Tool::Vibe, None)), ..seen };
+        assert_eq!(who(&[Tool::Vibe, Tool::Codex], &chosen), [Tool::Vibe]);
     }
 
     /// Whoever answers about a page without a project gets no tool to open a file with, on the
@@ -2262,7 +2453,7 @@ mod tests {
         let id = "0199a2b3-c4d5-7e6f-8a9b-0c1d2e3f4a5b";
         let reply = Request {
             model: Some("gpt-5.2"),
-            ..followup_request("/tmp/x", id, "et ensuite ?")
+            ..followup_request("/tmp/x", id, "et ensuite ?", &[])
         };
         let c = cli_args(Tool::Codex, &reply, None).unwrap();
         assert_eq!(model(&c).as_deref(), Some("gpt-5.2"));
@@ -2326,7 +2517,7 @@ mod tests {
             x.contains(&"--image=/tmp/x/a.png".to_string())
                 && x.contains(&"--image=/tmp/x/b.jpg".to_string())
         );
-        assert_eq!(x.last().map(String::as_str), Some("p"));
+        assert_eq!(x.last().map(String::as_str), Some("-"));
         // Without images, nothing changes.
         assert!(
             !ask_args(
@@ -2383,8 +2574,8 @@ mod tests {
         );
         assert_eq!(
             x.last().map(String::as_str),
-            Some("p"),
-            "the prompt stays last, after « -- »"
+            Some("-"),
+            "the prompt is read on the standard input"
         );
         // Codex without a light model of its own: its default, with low effort only.
         let x = ask_args(Tool::Codex, "p".into(), "Read", 3, &[], Weight::Light, None);
@@ -2540,20 +2731,35 @@ mod tests {
 
     #[test]
     fn framing_gives_an_opinion_and_questions_but_no_step() {
-        let long = "é".repeat(QUESTION_MAX + 500);
+        let long = "é".repeat(QUESTION_MAX);
         for code in [true, false] {
             let p = framing_prompt("/tmp/x", &long, code);
             assert!(p.contains("/tmp/x"));
             assert!(p.contains("RIEN") || p.contains("NOTHING"));
             assert!(p.contains("AUCUNE étape") || p.contains("NO step"));
             assert!(p.contains("questions"));
-            assert_eq!(
-                p.matches('é').count() - framing_prompt("/tmp/x", "", code).matches('é').count(),
-                QUESTION_MAX,
-                "the idea is cut at QUESTION_MAX"
-            );
+            assert!(p.ends_with(&long), "the idea goes whole");
         }
-        assert!(ask_question("/tmp/x", " ", None, None, true, "", None).is_err());
+        let go = AtomicBool::new(false);
+        let empty = Question { framing: true, ..Question::new(" ", &go) };
+        assert!(ask_question("/tmp/x", None, "", &empty).is_err());
+    }
+
+    /// An answer is as long as its question asks for, frank, and grounded.
+    #[test]
+    fn the_answer_has_no_fixed_length() {
+        let told = [
+            question_prompt("/tmp/x", "?", true),
+            question_prompt("/tmp/x", "?", false),
+            framing_prompt("/tmp/x", "?", true),
+        ];
+        for p in &told {
+            assert!(!p.contains("mots au plus") && !p.contains("words at most"), "{p}");
+            for rule in ["la bonne longueur", "avis franc", "pas d'accord", "mots simples", "décisions déjà prises"] {
+                assert!(p.contains(rule), "{rule}: {p}");
+            }
+        }
+        assert!(told[0].contains("vrai code") && !told[1].contains("vrai code"));
     }
 
     #[test]
@@ -2567,15 +2773,11 @@ mod tests {
 
     #[test]
     fn quick_questions_are_bounded_and_read_only() {
-        let long = "é".repeat(QUESTION_MAX + 500);
+        let long = "é".repeat(QUESTION_MAX);
         for code in [true, false] {
             let p = question_prompt("/tmp/x", &long, code);
             assert!(p.contains("/tmp/x"));
-            assert_eq!(
-                p.matches('é').count() - question_prompt("/tmp/x", "", code).matches('é').count(),
-                QUESTION_MAX,
-                "the question is cut at QUESTION_MAX"
-            );
+            assert!(p.contains(&long), "the question goes whole");
             // Nothing changes without an agreement; only the steps are proposed freely.
             assert!(p.contains("RIEN sans l'accord") || p.contains("NOTHING without"));
             assert!(p.contains("étapes pour le projet sans demander") || p.contains("without asking for agreement"));
@@ -2589,10 +2791,36 @@ mod tests {
         assert!(!p.contains("code »") && !p.contains("dans le code") && !p.contains("in the code"));
         assert!(p.contains("documents"));
         assert!(question_prompt("/tmp/x", "?", true).contains("code"));
-        assert!(
-            ask_question("/tmp/x", "   ", None, None, false, "", None).is_err(),
-            "an empty question never reaches an agent"
-        );
+        // An empty question never reaches an agent, nor one over the limit: it isn't cut.
+        let go = AtomicBool::new(false);
+        let over = long + "é";
+        for (text, why) in [("   ", "vide"), (over.as_str(), "50000 au plus")] {
+            let q = Question::new(text, &go);
+            assert!(ask_question("/tmp/x", None, "", &q).unwrap_err().contains(why));
+            assert!(ask_followup(&Resume::default(), Tool::ClaudeCode, &q).unwrap_err().contains(why));
+        }
+    }
+
+    #[test]
+    fn a_project_without_its_folder_is_never_read_elsewhere() {
+        crate::store::test_data_dir();
+        let home = dirs::home_dir().unwrap().display().to_string();
+        for folder in ["", "  ", "/nulle/part/orchestra"] {
+            let place = question_place(folder).unwrap();
+            assert!(page::is_page_folder(&place.dir), "{folder}: {}", place.dir);
+            assert_eq!(place.tools(), ("", page::DENIED));
+            for framing in [false, true] {
+                let p = question_asked(&place, "Et ensuite ?", None, framing);
+                assert!(p.contains("pas de dossier") && !p.contains(&home), "{p}");
+                assert!(p.contains("Et ensuite ?"), "{p}");
+            }
+        }
+        // The one it has is read, as before.
+        let dir = std::env::temp_dir().display().to_string();
+        let place = question_place(&dir).unwrap();
+        assert_eq!(place.tools(), (QUESTION_TOOLS, ""));
+        let p = question_asked(&place, "?", Some(true), false);
+        assert_eq!(p, question_prompt(&place.dir, "?", true));
     }
 
     /// A quick question's conversation can be carried on: the agent's id is read from its
@@ -2602,18 +2830,17 @@ mod tests {
         let id = "0199a2b3-c4d5-7e6f-8a9b-0c1d2e3f4a5b";
         let a = followup_args(Tool::ClaudeCode, id, "et pour le reste ?").unwrap();
         assert_eq!(a[0], "-p");
-        assert_eq!(a[1], "et pour le reste ?");
+        assert!(!a.iter().any(|x| x.contains("le reste")), "read on the standard input");
         let i = a.iter().position(|x| x == "--resume").unwrap();
         assert_eq!(a[i + 1], id);
         assert!(a.iter().any(|x| x == "json"));
         assert!(!a.iter().any(|x| x.contains("Edit") || x.contains("Write")));
         assert!(followup_args(Tool::ClaudeCode, "abc;ls", "x").is_none());
-        assert!(ask_followup(&Resume::default(), Tool::ClaudeCode, "  ", None).is_err());
         // Codex: same conversation through `exec resume`, still read-only.
         let c = followup_args(Tool::Codex, id, "et ensuite ?").unwrap();
         let i = c.iter().position(|x| x == "resume").unwrap();
         assert_eq!(c[i + 1], id);
-        assert_eq!(c.last().map(String::as_str), Some("et ensuite ?"));
+        assert_eq!(c.last().map(String::as_str), Some("-"));
         assert!(c.iter().position(|x| x == "read-only").unwrap() < i);
         assert!(followup_args(Tool::Codex, "abc;ls", "x").is_none());
     }
@@ -2741,7 +2968,7 @@ mod tests {
         let a = cli_args(Tool::Vibe, &request, None).unwrap().join(" ");
         assert_eq!(
             a,
-            "-p bonjour --max-turns 3 --enabled-tools read_file --enabled-tools grep"
+            "-p --max-turns 3 --enabled-tools read_file --enabled-tools grep"
         );
         assert!(!a.contains("mcp") && !a.contains("auto-approve"));
         let light = Request {
@@ -2758,6 +2985,69 @@ mod tests {
         assert!(cli_args(Tool::Vibe, &resumed, None).is_none());
         assert_eq!(Tool::from_name("vibe"), Some(Tool::Vibe));
         let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// A long prompt reaches the agent whole, on its standard input; stopped by the person, it
+    /// ends at once, with what it started.
+    #[cfg(unix)]
+    #[test]
+    fn a_long_prompt_goes_whole_and_the_agent_can_be_stopped() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("orchestra-stdin-{}", crate::model::new_id()));
+        std::fs::create_dir_all(&base).unwrap();
+        let bin = base.join("claude");
+        let script = |text: &str| {
+            std::fs::write(&bin, text).unwrap();
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let folder = base.display().to_string();
+        let agent = Agent { tool: Tool::ClaudeCode, bin: bin.clone() };
+        let long = "é".repeat(QUESTION_MAX);
+        let request = Request::new(&folder, &long);
+        // It says how many bytes it read, and how many arguments it was given.
+        script("#!/bin/sh\nn=$(wc -c | tr -d ' ')\necho \"{\\\"result\\\":\\\"$n $#\\\"}\"\n");
+        let path = "/usr/bin:/bin";
+        let go = AtomicBool::new(false);
+        let args = cli_args(Tool::ClaudeCode, &request, None).unwrap();
+        let said = run_agent(&agent, &request, args.clone(), path, &go).unwrap().text;
+        assert_eq!(said, format!("{} {}", QUESTION_MAX * 2, args.len()));
+
+        // Its answer doesn't wait for what it leaves running, which holds its output.
+        script("#!/bin/sh\nsleep 30 &\necho '{\"result\":\"fini\"}'\n");
+        let start = Instant::now();
+        let said = run_agent(&agent, &request, args.clone(), path, &go).unwrap().text;
+        assert_eq!(said, "fini");
+        assert!(start.elapsed() < Duration::from_secs(15));
+
+        // One that works through another program, as Codex does behind Node.
+        script("#!/bin/sh\nsleep 30 &\necho $! > pid\nwait\n");
+        let stop = AtomicBool::new(false);
+        let start = Instant::now();
+        let got = std::thread::scope(|s| {
+            s.spawn(|| {
+                while std::fs::read_to_string(base.join("pid")).map_or(true, |p| p.trim().is_empty()) {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                stop.store(true, Ordering::Relaxed);
+            });
+            run_agent(&agent, &request, args, path, &stop)
+        });
+        assert_eq!(got.unwrap_err(), "arrêté");
+        assert!(start.elapsed() < Duration::from_secs(20));
+        let pid = std::fs::read_to_string(base.join("pid")).unwrap();
+        let alive = || {
+            let ps = std::process::Command::new("ps").args(["-o", "stat=", "-p", pid.trim()]).output().unwrap();
+            let state = String::from_utf8_lossy(&ps.stdout).trim().to_string();
+            !state.is_empty() && !state.starts_with('Z')
+        };
+        for _ in 0..100 {
+            if !alive() {
+                let _ = std::fs::remove_dir_all(&base);
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("what the agent started goes on");
     }
 
     // The stand-in is a shell script: Unix only.

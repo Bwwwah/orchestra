@@ -1,6 +1,6 @@
 //! « Tableau du matin », the home screen (`View::Home`): a
-//! greeting with the day's date and the space it covers, « Nouvel objectif »; the card « À
-//! traiter » (the questions waiting for the person, the mockups to choose, the plans to
+//! greeting with the day's date and the space it covers; the field to ask the AI
+//! (`ask_ui::card`); the card « À traiter » (the questions waiting for the person, the mockups to choose, the plans to
 //! validate, the failures, each with its button) beside « Hier en résumé »; the band « Flux des tâches » (the open steps
 //! of every project, team after team, up to the merge); one column per team (who works in
 //! it, its steps in progress, blocked and finished, its tasks, its skills); and the AIs'
@@ -18,8 +18,7 @@ const PAD: f32 = 32.0;
 const MAX_W: f32 = 1160.0;
 /// Between two cards.
 const GAP: f32 = 16.0;
-/// Below this width, « À traiter » and « Hier en résumé » go one under the other, and the
-/// head's button under the greeting.
+/// Below this width, « À traiter » and « Hier en résumé » go one under the other.
 const TWO_CARDS_W: f32 = 760.0;
 /// The narrowest a team's column gets before there is one column less per row.
 const COLUMN_MIN_W: f32 = 200.0;
@@ -86,8 +85,6 @@ fn local_days(ms: u64) -> i64 {
 /// What a click on the screen asks, done once it is drawn.
 #[derive(Clone, Debug, PartialEq)]
 enum Asked {
-    /// « Nouvel objectif »: a new project, from what the person wants to obtain.
-    NewGoal,
     /// A message of the inbox (a question to answer, a failure).
     Message(String),
     /// « Tout voir »: the inbox.
@@ -836,54 +833,27 @@ fn cut(ui: &mut egui::Ui, text: &str, font: FontId, color: Color32, lines: usize
     }
 }
 
-/// The head: the greeting, the date and the space, « Nouvel objectif ».
-fn head(ui: &mut egui::Ui, m: &Morning, width: f32) -> bool {
-    let words = |ui: &mut egui::Ui| {
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 4.0;
-            ui.add(
-                egui::Label::new(
-                    RichText::new(&m.hello)
-                        .font(typo::title(typo::SCREEN_TITLE))
-                        .color(palette::TEXT),
-                )
-                .wrap(),
-            );
-            ui.add(
-                egui::Label::new(
-                    RichText::new(format!("{} · {}", m.date, m.scope))
-                        .font(typo::text(typo::TEXT))
-                        .color(palette::TEXT_SECOND),
-                )
-                .wrap(),
-            );
-        });
-    };
-    let button = |ui: &mut egui::Ui| {
-        let r = kit::button(ui, crate::tr!("+ Nouvel objectif", "+ New goal"), true).on_hover_text(
-            crate::tr!(
-                "Créer un projet à partir de ce que tu veux obtenir",
-                "Create a project from what you want to obtain"
-            ),
+/// The head: the greeting, the date and the space.
+fn head(ui: &mut egui::Ui, m: &Morning) {
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        ui.add(
+            egui::Label::new(
+                RichText::new(&m.hello)
+                    .font(typo::title(typo::SCREEN_TITLE))
+                    .color(palette::TEXT),
+            )
+            .wrap(),
         );
-        crate::app::tutorial::mark(ui, "morning:goal", r.rect);
-        r.clicked()
-    };
-    if width >= TWO_CARDS_W {
-        ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                let clicked = button(ui);
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), words);
-                clicked
-            })
-            .inner
-        })
-        .inner
-    } else {
-        words(ui);
-        ui.add_space(8.0);
-        button(ui)
-    }
+        ui.add(
+            egui::Label::new(
+                RichText::new(format!("{} · {}", m.date, m.scope))
+                    .font(typo::text(typo::TEXT))
+                    .color(palette::TEXT_SECOND),
+            )
+            .wrap(),
+        );
+    });
 }
 
 /// One row of « À traiter »; true: its button clicked.
@@ -1287,8 +1257,14 @@ fn grid(width: f32, n: usize) -> (usize, f32) {
     (cols, (width - GAP * (cols as f32 - 1.0)) / cols as f32)
 }
 
-/// The whole screen, centred; `usage` draws the AIs' use of their subscriptions in its card.
-fn screen(ui: &mut egui::Ui, m: &Morning, usage: impl FnOnce(&mut egui::Ui)) -> Option<Asked> {
+/// The whole screen, centred; `ask` draws the card to ask the AI, `usage` the AIs' use of
+/// their subscriptions in its card.
+fn screen(
+    ui: &mut egui::Ui,
+    m: &Morning,
+    ask: impl FnOnce(&mut egui::Ui),
+    usage: impl FnOnce(&mut egui::Ui),
+) -> Option<Asked> {
     let avail = ui.available_width();
     let margin = if avail < 600.0 { 16.0 } else { PAD };
     let width = (avail - 2.0 * margin).clamp(240.0, MAX_W);
@@ -1299,10 +1275,9 @@ fn screen(ui: &mut egui::Ui, m: &Morning, usage: impl FnOnce(&mut egui::Ui)) -> 
         ui.vertical(|ui| {
             ui.set_width(width);
             ui.spacing_mut().item_spacing.y = GAP;
-            if head(ui, m, width) {
-                asked = Some(Asked::NewGoal);
-            }
-            ui.add_space(4.0);
+            head(ui, m);
+            let card = ui.scope(ask).response.rect;
+            crate::app::tutorial::mark(ui, "morning:ask", card);
             if width >= TWO_CARDS_W {
                 let left = ((width - GAP) * 0.58).floor();
                 let right = width - GAP - left;
@@ -1576,11 +1551,15 @@ impl NotesApp {
         let now = crate::model::wall_ms();
         self.digest_tick(&ctx, now);
         let m = self.morning(&ctx, now);
+        // The conversations, read from their file the first time.
+        self.chats();
+        let (mut ask, mut act) = (std::mem::take(&mut self.ask), None);
         let asked = egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .id_salt("morning")
             .show(ui, |ui| {
-                screen(ui, &m, |ui| {
+                let field = |ui: &mut egui::Ui| act = self.ask_card(ui, &mut ask);
+                screen(ui, &m, field, |ui| {
                     if self.subscription_rows(ui, now) == 0 {
                         faint(
                             ui,
@@ -1593,11 +1572,11 @@ impl NotesApp {
                 })
             })
             .inner;
+        self.ask = ask;
+        if let Some(act) = act {
+            self.ask_act(&ctx, act, None, actions);
+        }
         match asked {
-            Some(Asked::NewGoal) => {
-                self.new_project = Some(projects::NewProject::default());
-                self.view = View::Projects;
-            }
             Some(Asked::Message(id)) => {
                 crate::app::orch_ui::show_message(&ctx, &id);
                 actions.push(Action::ShowInbox);
@@ -1912,7 +1891,10 @@ mod tests {
                     return;
                 }
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    if let Some(a) = screen(ui, m, |ui| {
+                    let ask = |ui: &mut egui::Ui| {
+                        ui.label("Champ de l'IA");
+                    };
+                    if let Some(a) = screen(ui, m, ask, |ui| {
                         ui.label("Claude Code 42 %");
                     }) {
                         *asked = Some(a);
@@ -1951,12 +1933,11 @@ mod tests {
             h.state().2,
             Some(Asked::Step("p1".into(), "Brancher l'export".into()))
         );
-        for _ in 0..24 {
-            h.step();
-        }
-        h.get_by_label("+ Nouvel objectif").click();
-        h.run();
-        assert_eq!(h.state().2, Some(Asked::NewGoal));
+        // The field to ask the AI comes first, right under the greeting.
+        let top = |label: &str| h.get_by_label(label).rect().top();
+        assert!(top("Bonjour Camille") < top("Champ de l'IA"));
+        assert!(top("Champ de l'IA") < top("À traiter"));
+        assert!(h.query_by_label("+ Nouvel objectif").is_none());
     }
 
     /// Waiting for several teams, a card stays as wide as the others of its column.

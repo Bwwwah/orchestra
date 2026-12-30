@@ -1,9 +1,8 @@
 //! The right-hand panel of a page. In a project: the team discussion (opened by the page bar's
-//! « people » icon) or the AI conversation (opened by the floating ball, a kept conversation or
-//! a session carried on), one at a time under its title. The AI conversation is the project's
-//! (`conversation`); one click away, the AI's own sessions read live from Claude Code / Codex
-//! and, for a project without code, the panel's former conversation (`side_chat`). On a page
-//! that belongs to no project: the AI conversation about that page, and nothing else.
+//! « people » icon) or the AI's own sessions read live from Claude Code / Codex (opened from the
+//! project's « Demander à l'IA » tab, which holds its conversations), one at a time under its
+//! title. On a page that belongs to no project: the AI conversation about that page
+//! (`conversation`), and nothing else.
 
 use super::chrome::relative_time;
 use super::*;
@@ -13,8 +12,20 @@ use std::sync::Arc;
 
 const BLUE: Color32 = super::style::BLUE;
 
-/// « Reprendre la session avec l'IA » of a quick question: its AI conversation, to show in
-/// this panel (« Conversation IA »), asked from a card deep in the project page.
+/// What the panel shows (`NotesApp::side_tab`): a project's team discussion, the AI
+/// conversation of a page outside any project, a project's AI sessions.
+pub(super) const DISCUSSION: u8 = 0;
+pub(super) const CONVERSATION: u8 = 1;
+pub(super) const SESSIONS: u8 = 2;
+
+/// Whether the panel has `tab` to show on a page, of a project or not. What it hasn't stays
+/// out of sight, and is back on the next page that has it.
+fn has(tab: u8, in_project: bool) -> bool {
+    in_project != (tab == CONVERSATION)
+}
+
+/// « Voir la session de l'IA » of a conversation: the session of the AI that answered it, to
+/// show in this panel.
 #[derive(Clone, Default)]
 pub struct ConversationRequest {
     pub project: String,
@@ -42,12 +53,34 @@ fn pending_key() -> egui::Id {
 pub struct ThreadReply {
     pub project: String,
     pub text: String,
+    /// The pictures joined to it, by their names (`task_images`).
+    pub pictures: Vec<String>,
     /// The reply asks for the validated plan, which is written into the project's notes.
     pub plan: bool,
 }
 
 pub fn reply_key() -> egui::Id {
     egui::Id::unique("side-quick-thread-reply")
+}
+
+/// Send `text` and its `pictures` as a reply on project `project`'s thread; `plan`: it asks for
+/// the validated plan.
+pub(super) fn reply(
+    ctx: &egui::Context,
+    project: &str,
+    text: String,
+    pictures: Vec<String>,
+    plan: bool,
+) {
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<Vec<ThreadReply>>(reply_key())
+            .push(ThreadReply {
+                project: project.to_string(),
+                text,
+                pictures,
+                plan,
+            })
+    });
 }
 
 fn thread_key() -> egui::Id {
@@ -71,8 +104,8 @@ pub(super) fn user_bubble(ui: &mut egui::Ui, text: &str, t: &Tone) {
         });
 }
 
-/// Open this panel on the question/answer thread of a project's quick question, the cursor
-/// in its reply field.
+/// Show the conversation of a project or a page (`show_conversation`), the cursor in its
+/// reply field.
 pub fn open_thread(ctx: &egui::Context, project: &str) {
     ctx.data_mut(|d| {
         d.insert_temp(thread_key(), project.to_string());
@@ -81,13 +114,10 @@ pub fn open_thread(ctx: &egui::Context, project: &str) {
 }
 
 /// A quick question and its answer as a thread of messages: the question in a bubble, the
-/// answer (Markdown) below it, or the error that came instead. `in_project`: the answer can be
-/// turned into a task, a decision or a page of the project.
+/// answer (Markdown) below it, or the error that came instead.
 fn thread(
     ui: &mut egui::Ui,
-    pid: &str,
-    (q, a, by, steps): (&str, &Result<String, String>, &str, usize),
-    in_project: bool,
+    (q, a, by): (&str, &Result<String, String>, &str),
     t: &Tone,
 ) {
     user_bubble(ui, q, t);
@@ -104,32 +134,13 @@ fn thread(
             match a {
                 Ok(md) => {
                     super::rich::markdown(ui, md, 13.5, t);
-                    // Each answer of the thread proposes its steps in the Steps box.
-                    if steps > 0 {
-                        let s = crate::i18n::plural(steps);
+                    if !by.is_empty() {
                         ui.label(
-                            RichText::new(crate::trf!(
-                                "{} tâche{s} proposée{s} dans l'onglet Tâches : cochez celles à garder.",
-                                "{} task{s} proposed in the Tasks tab: tick the ones to keep.",
-                                steps
-                            ))
-                            .size(12.5)
-                            .color(super::style::GREEN),
+                            RichText::new(crate::trf!("réponse de {}", "answer by {}", by))
+                                .size(11.5)
+                                .color(t.tertiary),
                         );
                     }
-                    ui.horizontal_wrapped(|ui| {
-                        if !by.is_empty() {
-                            ui.label(
-                                RichText::new(crate::trf!("réponse de {}", "answer by {}", by))
-                                    .size(11.5)
-                                    .color(t.tertiary),
-                            );
-                            ui.add_space(6.0);
-                        }
-                        if in_project {
-                            message_actions(ui, pid, md, by, t);
-                        }
-                    });
                 }
                 Err(e) => {
                     ui.add(
@@ -148,7 +159,14 @@ fn thread(
 
 /// Under an answer of the AI: « + Tâche », « + Décision », « + Page » turn it, in one click,
 /// into a task, a decision or a page of the project. Once done, « ✓ » replaces the « + ».
-fn message_actions(ui: &mut egui::Ui, pid: &str, md: &str, by: &str, t: &Tone) {
+pub(super) fn message_actions(
+    ui: &mut egui::Ui,
+    pid: &str,
+    chat: &str,
+    md: &str,
+    by: &str,
+    t: &Tone,
+) {
     use super::chat_actions::{self, Kind};
     let items = [
         (
@@ -195,6 +213,7 @@ fn message_actions(ui: &mut egui::Ui, pid: &str, md: &str, by: &str, t: &Tone) {
                 ui.ctx(),
                 chat_actions::Action {
                     project: pid.to_string(),
+                    chat: chat.to_string(),
                     kind,
                     text: md.to_string(),
                     by: by.to_string(),
@@ -204,7 +223,8 @@ fn message_actions(ui: &mut egui::Ui, pid: &str, md: &str, by: &str, t: &Tone) {
     }
 }
 
-pub fn open_conversation(
+/// Show the AI's session `resume`, of project `project`, in this panel.
+pub(super) fn open_session(
     ctx: &egui::Context,
     project: &str,
     title: &str,
@@ -224,7 +244,7 @@ pub fn open_conversation(
     });
 }
 
-/// What the panel's AI conversation does about a conversation asked for and not yet listed
+/// What the panel does about a session asked for and not yet listed
 /// among the project's sessions (`listed`): show it, wait for it, or give up on the panel.
 #[derive(Debug, PartialEq)]
 enum Waiting {
@@ -285,13 +305,13 @@ pub(super) fn face(ui: &mut egui::Ui, name: &str) {
     );
 }
 
-/// The panel's top line: the title of what it shows (`tab`: 0 the team discussion, 1 the AI
-/// conversation) and the cross. True when the cross is clicked.
+/// The panel's top line: the title of what it shows and the cross. True when the cross is
+/// clicked.
 fn panel_head(ui: &mut egui::Ui, tab: u8, t: &Tone) -> bool {
-    let title = if tab == 0 {
-        crate::tr!("Discussion du projet", "Project discussion")
-    } else {
-        crate::tr!("Conversation IA", "AI conversation")
+    let title = match tab {
+        DISCUSSION => crate::tr!("Discussion du projet", "Project discussion"),
+        SESSIONS => crate::tr!("Sessions de l'IA", "The AI's sessions"),
+        _ => crate::tr!("Conversation IA", "AI conversation"),
     };
     ui.horizontal(|ui| {
         ui.set_min_height(30.0);
@@ -310,6 +330,24 @@ fn panel_head(ui: &mut egui::Ui, tab: u8, t: &Tone) -> bool {
         .inner
     })
     .inner
+}
+
+/// The button that stops the AI while it answers.
+pub(super) fn stop_label() -> &'static str {
+    crate::tr!("Arrêter", "Stop")
+}
+
+/// Why `text` can't be sent to an AI: it is too long. None: it can.
+pub(super) fn too_long(text: &str) -> Option<String> {
+    use crate::sync::QUESTION_MAX;
+    let n = text.trim().chars().count();
+    (n > QUESTION_MAX).then(|| {
+        crate::trf!(
+            "Texte trop long : {n} caractères, {QUESTION_MAX} au plus. Retires-en {} pour l'envoyer.",
+            "Text too long: {n} characters, {QUESTION_MAX} at most. Remove {} to send it.",
+            n - QUESTION_MAX
+        )
+    })
 }
 
 /// A text box that sends on Enter (Maj+Entrée: new line). Returns the text to send.
@@ -355,9 +393,16 @@ pub(super) fn composer_beside(
         if focus && enabled {
             r.request_focus();
         }
-        let enter = r.has_focus() && ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift);
+        let over = too_long(draft);
+        if let Some(why) = &over {
+            let why = RichText::new(why).size(12.0).color(super::style::palette::DANGER);
+            ui.add(egui::Label::new(why).wrap());
+        }
+        let enter = over.is_none()
+            && r.has_focus()
+            && ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let clickable = !draft.trim().is_empty();
+            let clickable = over.is_none() && !draft.trim().is_empty();
             let clicked = ui
                 .add_enabled_ui(clickable, |ui| {
                     super::style::primary(ui, crate::tr!("Envoyer", "Send"))
@@ -385,24 +430,18 @@ impl NotesApp {
     pub(super) fn take_conversation_request(&mut self, ctx: &egui::Context) {
         if let Some(p) = ctx.data_mut(|d| d.remove_temp::<String>(thread_key())) {
             self.show_conversation(&p);
-            self.panel_sessions = None;
-            self.ai_session = None;
         }
         let Some(r) = ctx.data_mut(|d| d.remove_temp::<ConversationRequest>(conversation_key()))
         else {
             return;
         };
         self.side_open = true;
-        self.side_tab = 1;
-        self.panel_sessions = Some(r.project.clone());
-        // A project without code shows its own conversation unless a session is asked for.
-        self.talks.sessions_of = Some(r.project.clone());
+        self.side_tab = SESSIONS;
         self.ai_session = Some(r.resume.session.clone());
         ctx.data_mut(|d| d.insert_temp(pending_key(), r));
     }
 
-    /// The right-hand panel, when open. A page that belongs to no project has no discussion:
-    /// open on it, the panel is out of sight there and back in the next project.
+    /// The right-hand panel, when open and with something to show on this page (`has`).
     pub(super) fn side_panel(&mut self, ui: &mut egui::Ui, page_fill: Color32) {
         if !self.side_open || self.view != View::Page || self.settings_shown() {
             return;
@@ -417,7 +456,7 @@ impl NotesApp {
             .ws
             .project_of(&cur)
             .map(|p| (p.display_title(), p.project.clone().unwrap_or_default()));
-        if project.is_none() && self.side_tab == 0 {
+        if !has(self.side_tab, project.is_some()) {
             return;
         }
         let t = tone(ui.visuals().dark_mode);
@@ -441,11 +480,11 @@ impl NotesApp {
                     .hline(r.x_range(), r.center().y, egui::Stroke::new(1.0, t.border));
                 ui.add_space(6.0);
                 match &project {
-                    Some((title, pr)) if self.side_tab == 0 => {
+                    Some((title, pr)) if self.side_tab == DISCUSSION => {
                         self.discussion(ui, &pid, title, pr, &t)
                     }
-                    Some((_, pr)) => self.ai_conversation(ui, &pid, pr, &t),
-                    None => self.conversation_view(ui, &pid, None, &t),
+                    Some(_) => self.ai_sessions(ui, &pid, &t),
+                    None => self.conversation_view(ui, &pid, &t),
                 }
             });
         self.side_w = resp.response.rect.width();
@@ -603,44 +642,15 @@ impl NotesApp {
         self.dirty_since.get_or_insert_with(Instant::now);
     }
 
-    /// The thread of the project's conversation with a field under it to answer the AI.
-    /// False when the project has no answer yet. A reply sent is queued as a `ThreadReply`,
-    /// for whoever carries the conversation on.
-    /// `in_project`: false on a page that belongs to no project, where the thread and its reply
-    /// field stand alone: no session to resume, no task, no plan, no effort to choose.
-    pub(super) fn thread_view(
-        &mut self,
-        ui: &mut egui::Ui,
-        pid: &str,
-        t: &Tone,
-        in_project: bool,
-    ) -> bool {
+    /// The thread of the conversation about page `pid`, which belongs to no project, with a
+    /// field under it to answer the AI. False when there is no answer yet. A reply sent is
+    /// queued as a `ThreadReply`, for whoever carries the conversation on.
+    pub(super) fn thread_view(&mut self, ui: &mut egui::Ui, pid: &str, t: &Tone) -> bool {
         let Some(a) = self.ai.answers.get(pid) else {
             return false;
         };
         let busy = self.ai.asking(pid).is_some();
-        let resume = a.resume.clone().filter(|_| in_project);
-        let question = a.question.clone();
-        if let Some(resume) = resume {
-            if super::projects::quiet_link(
-                ui,
-                crate::tr!("Reprendre la session avec l'IA", "Resume the session with the AI"),
-                t,
-            )
-            .on_hover_text(crate::tr!(
-                "Quitter ce fil pour la session Claude Code ou Codex de l'IA qui a répondu, avec tout son contexte ; vous lui écrivez ensuite par son terminal.",
-                "Leave this thread for the Claude Code or Codex session of the AI that answered, with all its context; you then write to it through its terminal."
-            ))
-            .clicked()
-            {
-                open_conversation(
-                    ui.ctx(),
-                    pid,
-                    &super::projects::resume_title(&question),
-                    resume,
-                );
-            }
-        } else if a.resume.is_none() {
+        if a.resume.is_none() {
             ui.label(
                 RichText::new(crate::tr!(
                     "Pas de session IA à reprendre pour cette réponse.",
@@ -651,9 +661,6 @@ impl NotesApp {
             );
         }
         ui.add_space(6.0);
-        let Some(a) = self.ai.answers.get(pid) else {
-            return false;
-        };
         let composer_h = 122.0;
         egui::ScrollArea::vertical()
             .id_salt(("quick-thread", pid))
@@ -661,12 +668,11 @@ impl NotesApp {
             .auto_shrink([false, false])
             .stick_to_bottom(true)
             .show(ui, |ui| {
-                for (q, ans, by, n) in &a.earlier {
-                    thread(ui, pid, (q, ans, by, *n), in_project, t);
+                for (q, ans, by, ..) in &a.earlier {
+                    thread(ui, (q, ans, by), t);
                     ui.add_space(10.0);
                 }
-                let last = (a.question.as_str(), &a.answer, a.by.as_str(), a.steps);
-                thread(ui, pid, last, in_project, t);
+                thread(ui, (&a.question, &a.answer, &a.by), t);
                 // A reply being sent: its bubble shows at once, the answer follows.
                 if let Some(q) = self.ai.asking(pid).filter(|q| *q != a.question) {
                     ui.add_space(10.0);
@@ -682,6 +688,9 @@ impl NotesApp {
                                 .size(12.5)
                                 .color(t.tertiary),
                         );
+                        if super::projects::quiet_link(ui, stop_label(), t).clicked() {
+                            self.ai.stop(pid);
+                        }
                     });
                 }
             });
@@ -696,178 +705,14 @@ impl NotesApp {
             .data_mut(|d| d.remove_temp::<bool>(thread_focus_key()))
             .unwrap_or(false);
         if let Some(text) = composer_focused(ui, &mut self.thread_draft, hint, !busy, focus) {
-            ui.ctx().data_mut(|d| {
-                d.get_temp_mut_or_default::<Vec<ThreadReply>>(reply_key())
-                    .push(ThreadReply {
-                        project: pid.to_string(),
-                        text,
-                        plan: false,
-                    })
-            });
-        }
-        if !in_project {
-            return true;
-        }
-        // The validated plan turned into proposed steps, ticked by the person before any is added.
-        if ui
-            .add_enabled_ui(!busy, |ui| {
-                // Grey: « Valider le plan », next to it, is the framing's one blue action.
-                super::projects::quiet_link(ui, crate::tr!("Proposer les tâches", "Propose the tasks"), t)
-                    .on_hover_text(crate::tr!(
-                        "L'IA propose les tâches du plan validé dans l'onglet Tâches ; vous cochez celles à ajouter.",
-                        "The AI proposes the validated plan's tasks in the Tasks tab; you tick the ones to add."
-                    ))
-            })
-            .inner
-            .clicked()
-        {
-            ui.ctx().data_mut(|d| {
-                d.get_temp_mut_or_default::<Vec<ThreadReply>>(reply_key())
-                    .push(ThreadReply {
-                        project: pid.to_string(),
-                        text: crate::sync::plan_steps_request(),
-                        plan: false,
-                    })
-            });
-        }
-        // Once the questions are answered: the AI writes the plan into the project's notes.
-        if ui
-            .add_enabled_ui(!busy, |ui| {
-                super::projects::action_link(ui, crate::tr!("Valider le plan", "Validate the plan"))
-                    .on_hover_text(crate::tr!(
-                        "L'IA écrit l'objectif, le périmètre et le hors périmètre dans les notes du projet.",
-                        "The AI writes the goal, scope and out-of-scope into the project's notes."
-                    ))
-            })
-            .inner
-            .clicked()
-        {
-            ui.ctx().data_mut(|d| {
-                d.get_temp_mut_or_default::<Vec<ThreadReply>>(reply_key())
-                    .push(ThreadReply {
-                        project: pid.to_string(),
-                        text: crate::sync::plan_request().to_string(),
-                        plan: true,
-                    })
-            });
-        }
-        // The end of the framing: how much effort the project's sessions will put in.
-        let mut saving = self.project_saving(pid);
-        let before = saving;
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(crate::tr!("Effort", "Effort")).size(12.5).color(t.secondary));
-            egui::ComboBox::from_id_salt(("frame-saving", pid))
-                .selected_text(RichText::new(saving.label()).size(12.5))
-                .width(100.0)
-                .show_ui(ui, |ui| {
-                    for s in crate::model::Saving::ALL {
-                        ui.selectable_value(&mut saving, s, s.label());
-                    }
-                })
-                .response
-                .on_hover_text(crate::tr!(
-                    "Économe = modèle plus léger et peu de réflexion, Qualité = modèle plus haut et plus de réflexion. Gardé pour les prochaines sessions du projet (modifiable dans le lancement autonome).",
-                    "Economical = lighter model and little thinking, Quality = higher model and more thinking. Kept for the project's next sessions (also editable in the project's launch settings)."
-                ));
-        });
-        if saving != before {
-            self.set_project_saving(pid, saving);
+            reply(ui.ctx(), pid, text, vec![], false);
         }
         true
     }
 
-    /// The panel's AI conversation: the project's conversation or, when asked, the AI's own
-    /// sessions.
-    fn ai_conversation(
-        &mut self,
-        ui: &mut egui::Ui,
-        pid: &str,
-        pr: &crate::project::Project,
-        t: &Tone,
-    ) {
-        if self.panel_sessions.as_deref() == Some(pid) {
-            if super::projects::quiet_link(ui, crate::tr!("‹ Conversation", "‹ Conversation"), t)
-                .on_hover_text(crate::tr!(
-                    "Revenir à la conversation du projet avec l'IA",
-                    "Back to the project's conversation with the AI"
-                ))
-                .clicked()
-            {
-                self.panel_sessions = None;
-                self.talks.sessions_of = None;
-                ui.ctx().request_repaint();
-                return;
-            }
-            ui.add_space(4.0);
-            self.ai_sessions(ui, pid, pr, t);
-            return;
-        }
-        self.other_conversations(ui, pid, pr, t);
-        self.conversation_view(ui, pid, Some(pr), t);
-    }
-
-    /// Above the panel's conversation, the ways to the AI's own sessions and, for a project
-    /// without code, to the panel's former conversation, when there are any.
-    fn other_conversations(
-        &mut self,
-        ui: &mut egui::Ui,
-        pid: &str,
-        pr: &crate::project::Project,
-        t: &Tone,
-    ) {
-        let live = self.agents.by_project.get(pid).map_or(0, |l| l.len());
-        let former = !pr.is_code() && self.has_former_talk(pid);
-        if live == 0 && !former {
-            return;
-        }
-        ui.horizontal_wrapped(|ui| {
-            if live > 0
-                && super::projects::quiet_link(
-                    ui,
-                    &crate::trf!("Sessions de l'IA ({})", "The AI's sessions ({})", live),
-                    t,
-                )
-                .on_hover_text(crate::tr!(
-                    "Les sessions Claude Code ou Codex du dossier du projet, avec tout leur contexte ; vous leur écrivez par leur terminal.",
-                    "The Claude Code or Codex sessions of the project's folder, with all their context; you write to them through their terminal."
-                ))
-                .clicked()
-            {
-                self.panel_sessions = Some(pid.to_string());
-                self.talks.sessions_of = Some(pid.to_string());
-                self.ai_session = None;
-            }
-            if former
-                && super::projects::quiet_link(
-                    ui,
-                    crate::tr!("Conversation précédente du volet", "The panel's former conversation"),
-                    t,
-                )
-                .on_hover_text(crate::tr!(
-                    "La conversation que ce volet avait avant l'actuelle, gardée sur cet ordinateur.",
-                    "The conversation this panel had before the current one, kept on this computer."
-                ))
-                .clicked()
-            {
-                self.panel_sessions = Some(pid.to_string());
-                self.talks.sessions_of = None;
-            }
-        });
-        ui.add_space(2.0);
-    }
-
-    /// The AI's own sessions in the project's folder (a project without code: the panel's
-    /// former conversation, its sessions when asked).
-    fn ai_sessions(
-        &mut self,
-        ui: &mut egui::Ui,
-        pid: &str,
-        pr: &crate::project::Project,
-        t: &Tone,
-    ) {
+    /// The AI's own sessions in the project's folder.
+    fn ai_sessions(&mut self, ui: &mut egui::Ui, pid: &str, t: &Tone) {
         let live: Vec<SessionInfo> = self.agents.by_project.get(pid).cloned().unwrap_or_default();
-        // A project without code has its former conversation here, without a terminal.
-        let talks = !pr.is_code();
         // A conversation carried on: its session shows up in the list within seconds.
         let pending = ui
             .ctx()
@@ -909,10 +754,6 @@ impl NotesApp {
                     );
                 }
             }
-        }
-        if talks && (self.talks.sessions_of.as_deref() != Some(pid) || live.is_empty()) {
-            self.project_talk(ui, pid, t);
-            return;
         }
         if live.is_empty() {
             ui.add_space(16.0);
@@ -1106,7 +947,6 @@ impl NotesApp {
                     }
                 }
             }
-            let _ = pr;
             ui.label(
                 RichText::new(crate::trf!(
                     "{} message{p}",
@@ -1124,9 +964,23 @@ impl NotesApp {
 
 #[cfg(test)]
 mod tests {
+    use super::{CONVERSATION, DISCUSSION, SESSIONS};
     use super::{CONVERSATION_WAIT_S as W, ChatMsg, Waiting, panel_head, waiting};
     use crate::project::ProjectMember;
     use egui_kittest::kittest::Queryable;
+
+    /// A project's conversations are in its tab: the panel is for a page without one.
+    #[test]
+    fn the_panel_holds_a_conversation_only_outside_a_project() {
+        let shown = |in_project| {
+            [DISCUSSION, CONVERSATION, SESSIONS]
+                .into_iter()
+                .filter(|tab| super::has(*tab, in_project))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(shown(true), [DISCUSSION, SESSIONS]);
+        assert_eq!(shown(false), [CONVERSATION]);
+    }
 
     /// One title, the name of what is shown: the other view is neither named nor one click away.
     #[test]
@@ -1134,8 +988,9 @@ mod tests {
         let names = [
             crate::tr!("Discussion du projet", "Project discussion"),
             crate::tr!("Conversation IA", "AI conversation"),
+            crate::tr!("Sessions de l'IA", "The AI's sessions"),
         ];
-        for tab in [0u8, 1] {
+        for tab in [DISCUSSION, CONVERSATION, SESSIONS] {
             let t = super::tone(false);
             let mut fonts = false;
             let mut h = egui_kittest::Harness::builder()
@@ -1153,7 +1008,8 @@ mod tests {
                 );
             h.run();
             let shown = tab as usize;
-            assert!(h.query_by_label(names[1 - shown]).is_none());
+            let others = names.iter().filter(|n| **n != names[shown]);
+            assert!(others.into_iter().all(|n| h.query_by_label(n).is_none()));
             h.get_by_label(names[shown]).click();
             h.run();
             assert!(!*h.state());

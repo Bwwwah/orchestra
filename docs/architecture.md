@@ -93,7 +93,7 @@ découpé par zone :
 | `app/mockup_choice.rs` | le choix d'une maquette : l'écran qui les compare, sa forme courte dans la boîte de réception, et ce que chaque clic change dans le projet ; `mockup_choice/made.rs` : la maquette et l'écran réalisé côte à côte, avant la fusion |
 | `app/chrome.rs` | bande du haut (Retour, Suivant), en-tête de page |
 | `app/places.rs` | l'historique des écrans, l'écran rouvert au démarrage |
-| `app/morning.rs` | l'accueil, « Tableau du matin » |
+| `app/morning.rs` | l'accueil, « Tableau du matin » ; son champ pour demander à l'IA est dessiné par `app/ask_ui.rs` (`card`) |
 | `app/projects.rs`, `app/projects/` | « Projets » (`choice.rs`), la page d'un projet et ses onglets, ses réglages (`settings_panel.rs`) |
 | `app/ai_fill.rs` | « Remplir avec l'IA », « Suggérer des étapes », texte → étapes |
 | `app/ai_ui.rs` | les IA installées / branchées, l'utilisation de l'abonnement |
@@ -104,13 +104,15 @@ découpé par zone :
 | `app/term_ui.rs` | le terminal intégré (dock en bas) |
 | `app/settings.rs`, `app/settings/` | l'écran des réglages, un fichier par onglet |
 | `app/skills_ui.rs`, `app/skills_ui/` | l'écran Skills, un projet à la fois ; qui choisit les skills d'un projet (`Project::skill_picker`) et la reprise de l'ancien réglage sont dans `skills/picker.rs` |
-| `app/ai_bubble.rs` | la bulle IA, en bas à droite |
+| `app/ai_bubble.rs` | la bulle IA, en bas à droite des écrans qui n'ont pas leur propre champ pour demander à l'IA |
 | `app/search.rs`, `app/slash.rs`, `app/database.rs`, `app/rich.rs` | recherche, menu `/`, bases, texte riche |
-| `app/live_ui.rs`, `app/side.rs` | travail en direct, panneau latéral d'une page (discussion du projet, conversation IA) |
+| `app/live_ui.rs`, `app/side.rs` | travail en direct, panneau latéral d'une page : discussion du projet, sessions de l'IA lues en direct, ou, hors d'un projet, conversation avec l'IA (`app/conversation.rs`) |
 | `app/team_talk.rs` | le volet « Discussion », sur tous les écrans : canaux de l'espace, cartes d'étape, mention d'une IA (demande en lecture seule, réponse publiée dans le canal), `/tâche` |
 | `app/debate_ui.rs` | l'écran « Débats » : la liste, puis un débat en deux colonnes (une par rôle), sa synthèse et ce que la personne en fait |
 | `app/debate_tasks.rs` | ce qu'un débat tranché fait de la tâche dont il parle : les sous-tâches proposées d'après la synthèse, et le message qui les annonce |
-| `app/side_chat.rs`, `sync/talk.rs` | la conversation d'un projet sans code avec une IA : l'historique sur cet ordinateur et la demande envoyée |
+| `app/ask_ui.rs`, `app/ask_ui/` | l'écran « Demander à l'IA » : les conversations de tous les projets et la conversation ouverte ; le même en deuxième onglet de la page d'un projet, sur ce projet seul (`ask_tab`, `AskUi::scope`), dessiné par-dessus la place que `project_panel` lui laisse (`Cx::ask_room`) ; le choix de l'IA et du modèle (`ai.rs`) ; le projet d'une nouvelle question (`Data::target` : choisi à la main, nommé dans le texte, filtre, dernier utilisé, ou aucun) et ce que l'IA lira. Sans projet, ou sans son dossier sur cet ordinateur, l'IA travaille dans un dossier vide, sans outil (`sync/page.rs`) |
+| `app/chat_history.rs` | les conversations avec l'IA et ce qu'elles ont donné (`conversations.json`, sur cet ordinateur seulement), les mêmes dans l'écran et dans l'onglet d'un projet ; les demandes et leurs réponses passent par `app/ai_fill.rs` (`ai_tick`), quel que soit l'écran affiché |
+| `app/side_chat.rs`, `sync/talk.rs` | la reprise, une seule fois, des anciennes conversations du volet (`conversations/<projet>.json`, laissées telles quelles), et la réponse à une conversation sans session d'IA à reprendre : l'échange est renvoyé avec le message |
 | `app/icons.rs` | les icônes, dessinées en traits (pas de police d'icônes) |
 
 Le travail long (appel d'une IA, `git`, téléchargement) tourne dans un fil à part ; la fenêtre

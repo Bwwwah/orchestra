@@ -8,20 +8,20 @@
 
 use super::openai::OpenAi;
 use super::provider::{self, Request};
-use super::{brief, detect_headless, shell_path};
+use super::split::{Sight, images_said};
+use super::{QUESTION_LIMIT, QUESTION_MAX, Question, answer_rule, brief, detect_headless, shell_path, turns};
 use crate::sessions::Tool;
 use std::path::Path;
-use std::time::Duration;
 
-/// The longest message a person sends (characters).
-pub const MESSAGE_MAX: usize = 4000;
-
-/// What goes with a message to Claude Code or Codex (characters): their command line takes
-/// the whole question, which some systems keep short.
+/// What goes with a message to Claude Code or Codex (characters), the message not counted: they
+/// read the rest themselves.
 const AGENT_BUDGET: usize = 24_000;
 
-/// The longest an answer may take.
-const LIMIT: Duration = Duration::from_secs(5 * 60);
+/// The longest message for a model told at most `budget` characters: the rest is for the
+/// project and the exchanges so far.
+fn message_max(budget: usize) -> usize {
+    QUESTION_MAX.min(budget / 4 * 3)
+}
 
 /// One message of the conversation.
 #[derive(Clone, Copy, Debug)]
@@ -76,16 +76,18 @@ fn recent(history: &[Said], max: usize) -> String {
 /// The question sent for `message`: what the AI is asked to be, the project, the exchanges so
 /// far, then the message, last so that a server that cuts a request too long for it cuts the
 /// beginning. `folder`: what the folder holds, for a model that can't open it. `reads`: the AI
-/// reads the folder itself.
+/// reads the folder itself. `look`: what is said of the pictures joined (`images_said`).
+/// `budget`: the most characters, the message counted.
 fn prompt(
     about: &About,
     folder: Option<&Path>,
     reads: bool,
     history: &[Said],
+    look: &str,
     message: &str,
     budget: usize,
 ) -> String {
-    let message: String = message.trim().chars().take(MESSAGE_MAX).collect();
+    let message = message.trim();
     // The start must stay as it is: these sessions are told apart by it (`is_internal_prompt`).
     let mut out = crate::tr!(
         "Tu es l'assistant d'un projet dans Orchestra, un tableau de bord. Ce n'est pas forcément un projet de code : \
@@ -105,6 +107,8 @@ fn prompt(
          line, written « Theme: action », one action per step, 10 at most; the person will tick those to keep."
     )
     .to_string();
+    out.push('\n');
+    out.push_str(&answer_rule(false));
     out.push(' ');
     out.push_str(if reads {
         crate::tr!(
@@ -142,27 +146,25 @@ fn prompt(
         ));
     }
     out.push_str(&format!(
-        "\n{}\n{message}",
+        "\n{look}{}\n{message}",
         crate::tr!("Nouveau message de la personne :", "The person's new message:")
     ));
     out
 }
 
-/// The answer to `message` and who gave it. With `model` (the one chosen in the settings) it
+/// The answer to `q` and who gave it. With `model` (the one chosen in the settings) it
 /// alone answers; else an agent of this computer (Claude Code, Codex, Mistral Vibe, GitHub
-/// Copilot CLI, the last two read-only), `prefer` first. `folder`: the project's, "" or
+/// Copilot CLI, the last two read-only), `q.prefer` first. `folder`: the project's, "" or
 /// gone when it has none.
 pub fn reply(
     folder: &str,
     about: &About,
     history: &[Said],
-    message: &str,
-    prefer: Option<Tool>,
+    q: &Question,
     model: Option<&OpenAi>,
 ) -> Result<(String, String), String> {
-    if message.trim().is_empty() {
-        return Err(crate::tr!("message vide", "empty message").into());
-    }
+    let most = model.map_or(QUESTION_MAX, |m| message_max(m.brief_budget()));
+    let message = q.whole(most)?;
     let root = Some(folder.trim())
         .filter(|f| !f.is_empty())
         .map(crate::project::normalize_folder)
@@ -174,13 +176,22 @@ pub fn reply(
             root.as_deref(),
             false,
             history,
+            &images_said(q.images, Sight::Joined),
             message,
             model.brief_budget(),
         );
         let dir = root.map(|d| d.display().to_string()).unwrap_or_default();
-        return super::ask_model(model, &Request::new(&dir, &text));
+        let request = Request {
+            images: q.images,
+            ..Request::new(&dir, &text)
+        };
+        return provider::send(model, &request, q.cancel)
+            .and_then(provider::answered)
+            .map(|reply| (reply.text, provider::Provider::label(model).to_string()));
     }
-    let text = prompt(about, None, root.is_some(), history, message, AGENT_BUDGET);
+    let look = images_said(q.images, Sight::Files);
+    let budget = AGENT_BUDGET + message.chars().count();
+    let text = prompt(about, None, root.is_some(), history, &look, message, budget);
     // Without a folder of its own, the agent works in an empty one: it has nothing to read.
     let dir = match &root {
         Some(d) => d.clone(),
@@ -188,19 +199,21 @@ pub fn reply(
     }
     .display()
     .to_string();
-    let agents = detect_headless(&shell_path());
-    provider::ask_first(&agents, prefer.map(Tool::name), &request(&dir, &text))
+    let agents = q.answerers(detect_headless(&shell_path()));
+    let request = request(&dir, &text, q.images);
+    provider::ask_first_until(&agents, q.prefer.map(Tool::name), &request, q.cancel)
         .map(|(reply, agent)| (reply.text, agent.tool.label().to_string()))
 }
 
 /// The request to Claude Code or Codex. Claude Code reads the files of the folder it runs in
-/// without being allowed anything: reading elsewhere stays refused.
-fn request<'a>(folder: &'a str, prompt: &'a str) -> Request<'a> {
+/// without being allowed anything: reading elsewhere stays refused, but for the pictures'.
+fn request<'a>(folder: &'a str, prompt: &'a str, images: &'a [String]) -> Request<'a> {
     Request {
         tools: "WebSearch",
         denied_tools: "Bash,Edit,Write,NotebookEdit,WebFetch,mcp__orchestra",
-        max_turns: 20,
-        limit: LIMIT,
+        images,
+        max_turns: turns(images),
+        limit: QUESTION_LIMIT,
         ..Request::new(folder, prompt)
     }
 }
@@ -208,6 +221,19 @@ fn request<'a>(folder: &'a str, prompt: &'a str) -> Request<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicBool;
+
+    /// The question sent for a message without pictures.
+    fn prompt(
+        about: &About,
+        folder: Option<&Path>,
+        reads: bool,
+        history: &[Said],
+        message: &str,
+        budget: usize,
+    ) -> String {
+        super::prompt(about, folder, reads, history, "", message, budget)
+    }
 
     fn said(mine: bool, text: &str) -> Said<'_> {
         Said { mine, text }
@@ -276,14 +302,15 @@ mod tests {
             notes: long.clone(),
         };
         let history = [said(true, &long), said(false, &long)];
-        let message = "y".repeat(MESSAGE_MAX * 2);
         let fixed = prompt(&About::default(), None, false, &[], "", 0).chars().count();
         for budget in [8_000, 24_000, 60_000] {
+            // The longest one allowed still leaves room for the project.
+            let message = "y".repeat(message_max(budget));
             let text = prompt(&about, None, false, &history, &message, budget);
             let n = text.chars().count();
             assert!(n <= budget + fixed + 200, "{n} characters for {budget}");
-            // The message is cut at its own limit, never further.
-            assert!(text.ends_with(&"y".repeat(MESSAGE_MAX)));
+            // The message is never cut.
+            assert!(text.contains(&"x".repeat(200)) && text.ends_with(&message));
         }
     }
 
@@ -298,17 +325,29 @@ mod tests {
         );
         let model = OpenAi::new(super::super::openai::Service::Ollama, &url, "m");
         let folder = dir.display().to_string();
-        let got = reply(&folder, &about(), &[], "Par quoi ?", None, Some(&model)).unwrap();
+        // A picture joined goes with it.
+        std::fs::write(dir.join("etna.png"), b"abc").unwrap();
+        let images = [dir.join("etna.png").display().to_string()];
+        let go = AtomicBool::new(false);
+        let q = Question {
+            images: &images,
+            ..Question::new("Par quoi ?", &go)
+        };
+        let got = reply(&folder, &about(), &[], &q, Some(&model)).unwrap();
         assert_eq!(got, ("Par le plan.".to_string(), "Ollama".to_string()));
         let (_, body) = rx.recv().unwrap();
         assert!(body.contains("Les volcans d'Italie") && body.contains("Parler de l'Etna"), "{body}");
+        assert!(body.contains("data:image/png;base64,YWJj") && body.contains("Des images sont jointes"), "{body}");
         let _ = std::fs::remove_dir_all(dir);
-        assert!(reply("", &about(), &[], "  ", None, Some(&model)).is_err());
+        // Nothing to send, or more than this model takes: said, never cut.
+        let refused = |text: &str| reply("", &about(), &[], &Question::new(text, &go), Some(&model)).unwrap_err();
+        assert!(refused("  ").contains("vide"));
+        assert!(refused(&"é".repeat(6_001)).contains("6000 au plus"));
     }
 
     #[test]
     fn an_agent_is_given_nothing_that_writes() {
-        let r = request("/x", "?");
+        let r = request("/x", "?", &[]);
         assert_eq!(r.tools, "WebSearch");
         for tool in ["Bash", "Edit", "Write", "mcp__orchestra"] {
             assert!(r.denied_tools.split(',').any(|d| d == tool), "{tool}");

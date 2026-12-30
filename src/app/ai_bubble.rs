@@ -1,16 +1,18 @@
 //! The AI bubble: a violet round button at the bottom
-//! right of every screen, which opens a 360 px panel to ask the AI a quick question about the
-//! screen shown. The panel says which AI answers and on what screen, offers two questions
+//! right of the screens that have no field of their own to ask the AI, which opens a 360 px
+//! panel to ask it a quick question about the screen shown. The panel says which AI answers and on what screen, offers two questions
 //! that fit the screen, and keeps the answer private: a button shares it in the team
 //! discussion of the project it was asked about. The question goes out like the ⌘K palette's
 //! (`search::start_ask`), with the screen in it. The bubble stands in the room left to the
 //! screen, so it moves left by the discussion's width when that panel is open.
-//! On the pages of a code project a click opens the project's AI in the built-in terminal
-//! instead (`term_ui::terminal_click`), and a right click asks the question.
+//! On a project's pages, two buttons under the field: « Ouvrir en grand », the project's
+//! « Demander à l'IA » tab with the text typed, and « Terminal », the project's AI in the
+//! built-in terminal (`term_ui::terminal_click`), when it can open there.
 
 use super::icons::Icon;
 use super::parts::kit;
 use super::style::{palette, typo};
+use super::term_ui::TermClick;
 use super::*;
 
 /// The bubble's width, and its distance from the screen's edges.
@@ -23,11 +25,12 @@ const PANEL_GAP: f32 = 12.0;
 const PANEL_MAX_H: f32 = 560.0;
 /// Room inside the panel.
 const PAD: f32 = 16.0;
+/// The field grows with its text up to this height.
+const FIELD_MAX_H: f32 = 110.0;
 
 /// The screen a question is asked from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Screen {
-    Dashboard,
     Projects,
     Tasks,
     Sessions,
@@ -43,8 +46,7 @@ pub(super) enum Screen {
 
 impl Screen {
     #[cfg(test)]
-    pub const ALL: [Screen; 10] = [
-        Screen::Dashboard,
+    pub const ALL: [Screen; 9] = [
         Screen::Projects,
         Screen::Tasks,
         Screen::Sessions,
@@ -59,7 +61,6 @@ impl Screen {
     /// Its name, as the navigation column says it.
     pub fn label(self) -> &'static str {
         match self {
-            Screen::Dashboard => crate::tr!("Tableau de bord", "Dashboard"),
             Screen::Projects => crate::tr!("Projets", "Projects"),
             Screen::Tasks => crate::tr!("Mes tâches", "My tasks"),
             Screen::Sessions => crate::tr!("Sessions IA", "AI sessions"),
@@ -75,13 +76,6 @@ impl Screen {
     /// The two questions the panel offers on this screen.
     pub fn suggestions(self) -> [&'static str; 2] {
         match self {
-            Screen::Dashboard => [
-                crate::tr!(
-                    "Qu'est-ce qui attend une décision de ma part ?",
-                    "What is waiting for a decision from me?"
-                ),
-                crate::tr!("Qu'est-ce qui a avancé hier ?", "What moved on yesterday?"),
-            ],
             Screen::Projects => [
                 crate::tr!(
                     "Sur quel projet travailler en premier ?",
@@ -210,6 +204,20 @@ pub struct Bubble {
     shared: bool,
     /// Put the cursor in the field at the next frame.
     focus: bool,
+    /// The field's height at the last frame: the answer over it leaves it its room.
+    field_h: f32,
+}
+
+/// What the bubble is told besides its own state.
+struct Around<'a> {
+    /// The AI that answers.
+    ai: Option<&'static str>,
+    /// No AI of this computer can answer.
+    none_plugged: bool,
+    /// The search window is open: Escape is for it.
+    searching: bool,
+    /// What the « Terminal » button does on the project's pages; None: no such button.
+    terminal: &'a dyn Fn() -> Option<TermClick>,
 }
 
 /// Where the bubble stands in `room`, what the side panel, the terminal and the columns leave
@@ -436,20 +444,25 @@ fn faint_link(ui: &mut egui::Ui, text: &str) -> egui::Response {
 }
 
 /// What a click in the panel asks for.
-#[derive(Default)]
+#[derive(Debug, Default, PartialEq)]
 struct Out {
     send: Option<String>,
     close: bool,
     share: bool,
     again: bool,
     plug: bool,
+    /// The conversation of a page outside the projects.
     conversation: bool,
+    /// The project's « Demander à l'IA » tab, with the text typed.
+    big: bool,
+    terminal: Option<TermClick>,
 }
 
 impl NotesApp {
     /// The screen shown, as the panel tells it. None where the bubble isn't drawn: the
-    /// settings, the Design team's, the mockups to choose, which it would cover, and « Aperçu »,
-    /// whose web view it would hide.
+    /// settings, the Design team's, the mockups to choose, which it would cover, « Aperçu »,
+    /// whose web view it would hide, the dashboard and « Demander à l'IA » (the screen and a
+    /// project's tab), which have their own field.
     pub(super) fn bubble_here(&self) -> Option<Here> {
         if self.settings_tab.is_some() {
             return None;
@@ -461,8 +474,11 @@ impl NotesApp {
             project: None,
         };
         Some(match self.view {
-            View::Browser | View::DesignTeam | View::Mockups => return None,
-            View::Home => space(Screen::Dashboard),
+            View::Home
+            | View::Ask
+            | View::Browser
+            | View::DesignTeam
+            | View::Mockups => return None,
             View::Projects => space(Screen::Projects),
             View::Tasks => space(Screen::Tasks),
             View::Orchestra => space(Screen::Sessions),
@@ -481,6 +497,9 @@ impl NotesApp {
             View::Page => {
                 let cur = self.current.as_deref()?;
                 let page = self.ws.page(cur)?;
+                if page.project.is_some() && projects::asks_ai(&self.ctx, cur) {
+                    return None;
+                }
                 match self.ws.project_of(cur) {
                     Some(pr) => Here {
                         screen: Screen::Project,
@@ -515,56 +534,65 @@ impl NotesApp {
         let Some(here) = self.bubble_here() else {
             return false;
         };
-        let Some(spot) = bubble_spot(room) else {
+        let mut bubble = std::mem::take(&mut self.bubble);
+        let ai = self.ask_ai_name();
+        let around = Around {
+            ai,
+            none_plugged: self.ais.none_plugged() || ai.is_none(),
+            searching: self.search_open,
+            terminal: &|| here.project.as_deref().and_then(|p| self.terminal_click(p)),
+        };
+        let out = bubble.show(ctx, room, &here, &around);
+        self.bubble = bubble;
+        let Some(out) = out else {
             return false;
         };
-        let b = &self.bubble;
-        let dot = bubble_dot(b.open, b.ask.running, b.unread);
-        // An open panel is closed and an answer that waits is read first, as elsewhere.
-        let terminal = (here.screen == Screen::Project && !b.open && !b.unread)
-            .then(|| here.project.as_deref().and_then(|p| self.terminal_click(p)))
-            .flatten();
-        let tip = match &terminal {
-            Some(t) => crate::trf!(
-                "{}\nClic droit : poser une question rapide à l'IA",
-                "{}\nRight click: ask the AI a quick question",
-                t.tip()
-            ),
-            None => bubble_tip(b.open, b.ask.running, b.unread).to_string(),
-        };
-        let icon = if b.open { Icon::Close } else { Icon::Sparkle };
-        let resp = bubble_button(ctx, spot, dot, &tip, icon);
-        if let Some(t) = terminal.filter(|_| resp.clicked()) {
-            self.apply_terminal_click(ctx, t);
-        } else if resp.clicked() || resp.secondary_clicked() {
-            self.bubble.open = !self.bubble.open;
-            self.bubble.focus = self.bubble.open;
-        }
-        if self.bubble.open && !self.search_open && ctx.input(|i| i.key_pressed(Key::Escape)) {
-            self.bubble.open = false;
-        }
-        if !self.bubble.open {
-            return true;
-        }
-        self.bubble.unread = false;
-        let out = self.bubble_panel(ctx, room, spot, &here);
         self.bubble_apply(ctx, out, here);
         true
     }
+}
 
-    fn bubble_panel(
+impl Bubble {
+    /// The button at the bottom right of `room`, which opens and closes the panel, and the
+    /// panel. None without the room for them.
+    fn show(
+        &mut self,
+        ctx: &egui::Context,
+        room: egui::Rect,
+        here: &Here,
+        around: &Around,
+    ) -> Option<Out> {
+        let spot = bubble_spot(room)?;
+        let dot = bubble_dot(self.open, self.ask.running, self.unread);
+        let tip = bubble_tip(self.open, self.ask.running, self.unread);
+        let icon = if self.open { Icon::Close } else { Icon::Sparkle };
+        if bubble_button(ctx, spot, dot, tip, icon).clicked() {
+            self.open = !self.open;
+            self.focus = self.open;
+        }
+        if self.open && !around.searching && ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.open = false;
+        }
+        if !self.open {
+            return Some(Out::default());
+        }
+        self.unread = false;
+        Some(self.panel(ctx, room, spot, here, around))
+    }
+
+    fn panel(
         &mut self,
         ctx: &egui::Context,
         room: egui::Rect,
         spot: egui::Rect,
         here: &Here,
+        around: &Around,
     ) -> Out {
         let (corner, max_h) = panel_anchor(room, spot);
         let width = panel_width(room);
-        let ai = self.ask_ai_name();
-        let none_plugged = self.ais.none_plugged() || ai.is_none();
+        let (ai, none_plugged) = (around.ai, around.none_plugged);
         let mut out = Out::default();
-        let b = &mut self.bubble;
+        let b = self;
         egui::Area::new(egui::Id::unique("ai-bubble-panel"))
             .order(egui::Order::Foreground)
             .pivot(egui::Align2::RIGHT_BOTTOM)
@@ -693,29 +721,67 @@ impl NotesApp {
                             .corner_radius(10.0)
                             .inner_margin(egui::Margin::symmetric(10, 8))
                             .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    let edit = ui.add_enabled(
-                                        !none_plugged,
-                                        egui::TextEdit::singleline(&mut b.draft)
-                                            .id_salt("ai-bubble-field")
-                                            .hint_text(faces::hint(ui, crate::tr!(
-                                                "Pose ta question…",
-                                                "Ask your question…"
-                                            )))
-                                            .font(typo::text(13.5))
-                                            .text_color(palette::TEXT)
-                                            .frame(egui::Frame::NONE)
-                                            .char_limit(crate::sync::talk::MESSAGE_MAX)
-                                            .desired_width(inner - 20.0 - 34.0),
+                                ui.vertical(|ui| {
+                                    // Without the frame's margins and its border.
+                                    let width = inner - 22.0;
+                                    ui.set_width(width);
+                                    let hint = crate::tr!(
+                                        "Pose ta question…",
+                                        "Ask your question…"
                                     );
+                                    let newline = egui::KeyboardShortcut::new(
+                                        egui::Modifiers::SHIFT,
+                                        Key::Enter,
+                                    );
+                                    let field = egui::ScrollArea::vertical()
+                                        .id_salt("ai-bubble-scroll")
+                                        .max_width(width - 34.0)
+                                        .max_height(FIELD_MAX_H)
+                                        .auto_shrink([false, true])
+                                        .show(ui, |ui| {
+                                            ui.add_enabled(
+                                                !none_plugged,
+                                                egui::TextEdit::multiline(&mut b.draft)
+                                                    .id_salt("ai-bubble-field")
+                                                    .hint_text(faces::hint(ui, hint))
+                                                    .font(typo::text(13.5))
+                                                    .text_color(palette::TEXT)
+                                                    .frame(egui::Frame::NONE)
+                                                    .return_key(newline)
+                                                    .desired_rows(2)
+                                                    .desired_width(f32::INFINITY),
+                                            )
+                                        });
+                                    let edit = field.inner;
+                                    // `inner_rect` is the room offered, not what the text takes.
+                                    b.field_h = field.content_size.y.clamp(26.0, FIELD_MAX_H);
                                     if std::mem::take(&mut b.focus) && !none_plugged {
                                         edit.request_focus();
                                     }
-                                    let enter = edit.lost_focus()
-                                        && ui.input(|i| i.key_pressed(Key::Enter));
-                                    let filled = !b.draft.trim().is_empty();
-                                    let (r, resp) = ui.allocate_exact_size(
-                                        egui::Vec2::splat(26.0),
+                                    let enter = edit.has_focus()
+                                        && ui.input(|i| {
+                                            i.key_pressed(Key::Enter) && !i.modifiers.shift
+                                        });
+                                    let over = super::side::too_long(&b.draft);
+                                    let filled = over.is_none() && !b.draft.trim().is_empty();
+                                    if let Some(why) = over {
+                                        let why = RichText::new(why)
+                                            .font(typo::text(typo::CAPTION))
+                                            .color(palette::DANGER);
+                                        ui.add(egui::Label::new(why).wrap());
+                                    }
+                                    // Beside the field, at its foot however tall it is.
+                                    let foot = egui::pos2(
+                                        ui.max_rect().right(),
+                                        field.inner_rect.top() + b.field_h,
+                                    );
+                                    let r = egui::Rect::from_min_max(
+                                        foot - egui::Vec2::splat(26.0),
+                                        foot,
+                                    );
+                                    let resp = ui.interact(
+                                        r,
+                                        egui::Id::unique("ai-bubble-send"),
                                         if ready && filled {
                                             egui::Sense::click()
                                         } else {
@@ -751,26 +817,40 @@ impl NotesApp {
                         let answered = b.ask.answer.is_some();
                         if here.page.is_some() || answered {
                             ui.horizontal(|ui| {
-                                if here.page.is_some() {
-                                    let full = match here.screen {
-                                        Screen::Project => crate::tr!(
-                                            "Ouvrir la conversation du projet",
-                                            "Open the project's conversation"
-                                        ),
-                                        _ => crate::tr!(
+                                if here.screen == Screen::Project {
+                                    out.big = link(
+                                        ui,
+                                        crate::tr!("Ouvrir en grand", "Open full size"),
+                                        true,
+                                        true,
+                                    )
+                                    .on_hover_text(crate::tr!(
+                                        "Continuer dans l'onglet « Demander à l'IA » du projet, avec le texte déjà tapé.",
+                                        "Go on in the project's « Ask the AI » tab, with the text already typed."
+                                    ))
+                                    .clicked();
+                                    if let Some(t) = (around.terminal)() {
+                                        let label = crate::tr!("Terminal", "Terminal");
+                                        if link(ui, label, false, true)
+                                            .on_hover_text(t.tip())
+                                            .clicked()
+                                        {
+                                            out.terminal = Some(t);
+                                        }
+                                    }
+                                } else if here.page.is_some() {
+                                    out.conversation = faint_link(
+                                        ui,
+                                        crate::tr!(
                                             "Ouvrir la conversation de la page",
                                             "Open the page's conversation"
                                         ),
-                                    };
-                                    if faint_link(ui, full)
-                                        .on_hover_text(crate::tr!(
-                                            "Pour un échange plus long, avec son historique, dans le volet de droite.",
-                                            "For a longer exchange, with its history, in the right-hand panel."
-                                        ))
-                                        .clicked()
-                                    {
-                                        out.conversation = true;
-                                    }
+                                    )
+                                    .on_hover_text(crate::tr!(
+                                        "Pour un échange plus long, avec son historique, dans le volet de droite.",
+                                        "For a longer exchange, with its history, in the right-hand panel."
+                                    ))
+                                    .clicked();
                                 }
                                 if answered {
                                     ui.with_layout(
@@ -794,10 +874,23 @@ impl NotesApp {
             });
         out
     }
+}
 
+impl NotesApp {
     fn bubble_apply(&mut self, ctx: &egui::Context, out: Out, here: Here) {
         if out.close {
             self.bubble.open = false;
+        }
+        if out.big
+            && let Some(pid) = &here.project
+        {
+            self.bubble.open = false;
+            let typed = std::mem::take(&mut self.bubble.draft);
+            self.open_ask_tab_with(pid, &typed);
+        }
+        if let Some(t) = out.terminal {
+            self.bubble.open = false;
+            self.apply_terminal_click(ctx, t);
         }
         if out.again {
             self.bubble.ask.answer = None;
@@ -917,7 +1010,7 @@ fn answer(ui: &mut egui::Ui, b: &mut Bubble, out: &mut Out, inner: f32, here: &H
         }
         Some(Ok((text, by))) => {
             // What is left for the answer once the rest of the panel is drawn.
-            let room = (ui.available_height() - 150.0).max(80.0);
+            let room = (ui.available_height() - 140.0 - b.field_h).max(80.0);
             egui::ScrollArea::vertical()
                 .id_salt("ai-bubble-answer")
                 .max_height(room)
@@ -1069,5 +1162,177 @@ mod tests {
         assert_eq!(bubble_dot(false, false, true), Some(palette::SENT_BACK));
         assert_eq!(bubble_dot(false, true, false), Some(palette::ACCENT_LIGHT));
         assert_eq!(bubble_dot(false, false, false), None);
+    }
+
+    use crate::auto::Agent;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    struct S {
+        ready: bool,
+        bubble: Bubble,
+        here: Here,
+        /// What the project's terminal button would do; None: no such button.
+        terminal: Option<TermClick>,
+        out: Out,
+    }
+
+    const ROOM: egui::Vec2 = egui::vec2(900.0, 700.0);
+
+    fn harness(here: Here, terminal: Option<TermClick>) -> Harness<'static, S> {
+        let s = S {
+            ready: false,
+            bubble: Bubble::default(),
+            here,
+            terminal,
+            out: Out::default(),
+        };
+        let mut h = Harness::builder().with_size(ROOM).build_ui_state(
+            |ui, s: &mut S| {
+                if !s.ready {
+                    crate::app::setup_fonts(ui.ctx());
+                    s.ready = true;
+                    return;
+                }
+                let around = Around {
+                    ai: Some("Claude Code"),
+                    none_plugged: false,
+                    searching: false,
+                    terminal: &|| s.terminal.clone(),
+                };
+                let room = egui::Rect::from_min_size(egui::Pos2::ZERO, ROOM);
+                let out = s.bubble.show(ui.ctx(), room, &s.here, &around);
+                let out = out.expect("room for the bubble");
+                if out != Out::default() {
+                    s.out = out;
+                }
+            },
+            s,
+        );
+        h.run_steps(6);
+        h
+    }
+
+    fn click(h: &mut Harness<'static, S>, name: &str) {
+        h.get_by_role_and_label(egui::Role::Button, name).click();
+        h.run_steps(24);
+    }
+
+    /// Opens the panel with one click on the bubble.
+    fn ask(h: &mut Harness<'static, S>) {
+        click(h, "Poser une question rapide à l'IA");
+        assert!(h.state().bubble.open);
+        assert_eq!(h.state().out, Out::default(), "a click only asks");
+    }
+
+    fn has(h: &Harness<'static, S>, name: &str) -> bool {
+        h.query_by_role_and_label(egui::Role::Button, name).is_some()
+    }
+
+    fn write(h: &mut Harness<'static, S>, text: &str) {
+        h.get_by_role(egui::Role::MultilineTextInput).focus();
+        h.run_steps(3);
+        h.get_by_role(egui::Role::MultilineTextInput)
+            .type_text(text);
+        h.run_steps(3);
+    }
+
+    fn project() -> Here {
+        Here {
+            page: Some("p1".into()),
+            project: Some("p1".into()),
+            ..here(Screen::Project, "Orchestra")
+        }
+    }
+
+    #[test]
+    fn in_a_code_project_a_click_asks_and_a_button_opens_the_terminal() {
+        let open = TermClick::Open(Agent::ClaudeCode, "/code/orchestra".into());
+        let mut h = harness(project(), Some(open.clone()));
+        ask(&mut h);
+        assert!(has(&h, "Ouvrir en grand"));
+        click(&mut h, "Terminal");
+        assert_eq!(h.state().out.terminal, Some(open));
+    }
+
+    #[test]
+    fn a_project_without_a_terminal_only_opens_the_question_in_full() {
+        let mut h = harness(project(), None);
+        ask(&mut h);
+        assert!(!has(&h, "Terminal"));
+        write(&mut h, "Un thème clair ?");
+        click(&mut h, "Ouvrir en grand");
+        assert!(h.state().out.big);
+        // Kept for the tab, not sent.
+        assert_eq!(h.state().bubble.draft, "Un thème clair ?");
+        assert_eq!(h.state().out.send, None);
+    }
+
+    #[test]
+    fn elsewhere_a_click_asks_without_the_project_buttons() {
+        for s in Screen::ALL.into_iter().filter(|s| *s != Screen::Project) {
+            // A debate is about a project, but isn't its page.
+            let place = Here {
+                project: (s == Screen::Debates).then(|| "p1".to_string()),
+                ..here(s, "Orchestra")
+            };
+            let mut h = harness(place, Some(TermClick::Hide));
+            ask(&mut h);
+            assert!(!has(&h, "Terminal") && !has(&h, "Ouvrir en grand"), "{s:?}");
+        }
+    }
+
+    #[test]
+    fn the_field_takes_several_lines_and_enter_sends() {
+        let mut h = harness(project(), None);
+        ask(&mut h);
+        write(&mut h, "Une ligne");
+        h.key_press_modifiers(egui::Modifiers::SHIFT, Key::Enter);
+        h.run_steps(3);
+        assert_eq!(h.state().out.send, None);
+        write(&mut h, "puis une autre");
+        h.key_press(Key::Enter);
+        h.run_steps(3);
+        let sent = Some("Une ligne\npuis une autre".to_string());
+        assert_eq!(h.state().out.send, sent);
+        assert_eq!(h.state().bubble.draft, "");
+    }
+
+    #[test]
+    fn the_field_is_as_tall_as_its_text_up_to_a_limit() {
+        let mut h = harness(project(), None);
+        ask(&mut h);
+        let room = |h: &Harness<'static, S>| h.state().bubble.field_h;
+        let two_lines = room(&h);
+        assert!((30.0..50.0).contains(&two_lines), "{two_lines}");
+        h.state_mut().bubble.draft = "Une\nDeux\nTrois\nQuatre".into();
+        h.run_steps(6);
+        let four_lines = room(&h);
+        assert!(four_lines > two_lines && four_lines < FIELD_MAX_H, "{four_lines}");
+        h.state_mut().bubble.draft = "Une\n".repeat(30);
+        h.run_steps(6);
+        assert_eq!(room(&h), FIELD_MAX_H);
+        // And back, once sent.
+        h.state_mut().bubble.draft.clear();
+        h.run_steps(6);
+        assert_eq!(room(&h), two_lines);
+    }
+
+    /// A long question under a long answer: the head of the panel stays on screen.
+    #[test]
+    fn the_panel_stays_in_the_room_whatever_is_written() {
+        let mut h = harness(project(), Some(TermClick::Hide));
+        ask(&mut h);
+        let b = &mut h.state_mut().bubble;
+        b.ask.question = "Où en est-on ?".into();
+        b.ask.answer = Some(Ok(("Une phrase.\n\n".repeat(80), "Claude Code".into())));
+        b.draft = "Une ligne\n".repeat(30);
+        h.run_steps(12);
+        let spot = bubble_spot(egui::Rect::from_min_size(egui::Pos2::ZERO, ROOM)).unwrap();
+        let head = h.get_by_role_and_label(egui::Role::Button, "Fermer").rect();
+        let foot = h.get_by_role_and_label(egui::Role::Button, "Terminal").rect();
+        assert!(foot.bottom() < spot.top(), "{foot:?}");
+        assert!(foot.bottom() - head.top() <= PANEL_MAX_H, "{head:?} {foot:?}");
+        assert!(h.query_by_label("Nouvelle question").is_some());
     }
 }
