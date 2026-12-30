@@ -25,6 +25,9 @@ pub struct SavedExchange {
     pub failed: bool,
     pub by: String,
     pub steps: usize,
+    /// The pictures joined to the question, by their names (`task_images`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pictures: Vec<String>,
 }
 
 /// A project's conversation: its exchanges in order, and how to carry it on.
@@ -106,9 +109,13 @@ impl SavedChat {
             steps: last.steps,
             resume: self.resume.clone(),
             tool: crate::sessions::Tool::from_name(&self.tool),
+            pictures: last.pictures.clone(),
             earlier: earlier
                 .iter()
-                .map(|e| (e.question.clone(), result(e), e.by.clone(), e.steps))
+                .map(|e| {
+                    let (question, by) = (e.question.clone(), e.by.clone());
+                    (question, result(e), by, e.steps, e.pictures.clone())
+                })
                 .collect(),
             chat: self.id.clone(),
             model: Some(self.model.clone()).filter(|m| !m.is_empty()),
@@ -118,7 +125,7 @@ impl SavedChat {
 
 /// Every exchange of a thread, the earlier ones first.
 fn exchanges_of(a: &QuickAnswer) -> Vec<SavedExchange> {
-    let saved = |(q, r, by, steps): &Exchange| SavedExchange {
+    let saved = |(q, r, by, steps, pictures): &Exchange| SavedExchange {
         question: q.clone(),
         answer: match r {
             Ok(s) | Err(s) => s.clone(),
@@ -126,6 +133,7 @@ fn exchanges_of(a: &QuickAnswer) -> Vec<SavedExchange> {
         failed: r.is_err(),
         by: by.clone(),
         steps: *steps,
+        pictures: pictures.clone(),
     };
     a.earlier
         .iter()
@@ -134,6 +142,7 @@ fn exchanges_of(a: &QuickAnswer) -> Vec<SavedExchange> {
             a.answer.clone(),
             a.by.clone(),
             a.steps,
+            a.pictures.clone(),
         )))
         .map(saved)
         .collect()
@@ -170,6 +179,12 @@ impl Chats {
         }
         let bytes = serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?;
         crate::store::write_atomic(path, &bytes)
+    }
+
+    /// The pictures of every question, by their names.
+    pub fn pictures(&self) -> std::collections::HashSet<String> {
+        let exchanges = self.chats.iter().flat_map(|c| &c.exchanges);
+        exchanges.flat_map(|e| e.pictures.iter().cloned()).collect()
     }
 
     /// A project's conversations, the latest first.
@@ -300,6 +315,7 @@ mod tests {
                 cmd: "claude --resume s1".into(),
             }),
             tool: Some(crate::sessions::Tool::ClaudeCode),
+            pictures: vec![format!("{q}.png")],
             earlier,
             chat: chat.into(),
             model: None,
@@ -321,6 +337,7 @@ mod tests {
                 Ok("Oui.".into()),
                 "Claude Code".into(),
                 0,
+                vec!["un.png".into()],
             )],
             &id,
         );
@@ -335,6 +352,10 @@ mod tests {
         assert_eq!(back.question, "Et la synchro ?");
         assert_eq!(back.answer, Err("Délai dépassé".into()));
         assert_eq!(back.earlier, next.earlier);
+        assert_eq!(back.pictures, ["Et la synchro ?.png"]);
+        let mut pictures: Vec<String> = c.pictures().into_iter().collect();
+        pictures.sort();
+        assert_eq!(pictures, ["Et la synchro ?.png", "un.png"]);
         assert_eq!(back.tool, Some(crate::sessions::Tool::ClaudeCode));
         assert_eq!(back.resume, next.resume);
         assert_eq!(back.chat, id);

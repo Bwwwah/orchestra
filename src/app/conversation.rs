@@ -270,6 +270,9 @@ impl NotesApp {
                     .size(12.5)
                     .color(t.tertiary),
                 );
+                if super::projects::quiet_link(ui, super::side::stop_label(), t).clicked() {
+                    self.ai.stop(pid);
+                }
             });
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(500));
@@ -290,7 +293,7 @@ impl NotesApp {
                     question: text,
                     prefer: None,
                     framing,
-                    images: vec![],
+                    pictures: vec![],
                 },
             );
         }

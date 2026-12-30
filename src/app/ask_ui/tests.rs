@@ -142,6 +142,7 @@ fn asking(project: &str, question: &str, chat: &str) -> Asking {
     Asking {
         project: project.into(),
         question: question.into(),
+        pictures: vec![],
         chat: chat.into(),
     }
 }
@@ -433,6 +434,7 @@ fn enter_or_the_button_sends_and_what_is_typed_stays_with_its_conversation() {
     let reply = Act::Reply {
         chat: "c1".into(),
         text: "Et en sombre ?".into(),
+        pictures: vec![],
     };
     assert_eq!(h.state_mut().act.take(), Some(reply));
     click(&mut h, "+ Nouvelle question");
@@ -513,6 +515,7 @@ fn a_first_question_shows_at_once_and_a_failed_one_can_be_sent_again() {
 
     let (mut s, _) = space();
     s.chats.chats[0].exchanges[0].failed = true;
+    s.chats.chats[0].exchanges[0].pictures = vec!["a.png".into()];
     s.state.open = Open::Chat("c1".into());
     let mut h = harness(s, 1300.0, 800.0);
     h.get_by_label("Pas de réponse : Réponse à c1");
@@ -520,6 +523,7 @@ fn a_first_question_shows_at_once_and_a_failed_one_can_be_sent_again() {
     let again = Act::Reply {
         chat: "c1".into(),
         text: "Faut-il un thème clair ?".into(),
+        pictures: vec!["a.png".into()],
     };
     assert_eq!(h.state().act, Some(again));
 }
@@ -610,38 +614,181 @@ fn the_dashboard_card_sends_and_shares_its_text_with_the_screen() {
     assert!(h.state().state.drafts.is_empty(), "sent once");
 }
 
+/// Pastes a picture in the field, which has the cursor.
+fn paste(h: &mut Harness<'static, S>) {
+    let shot = egui::ColorImage::filled([5, 3], egui::Color32::RED);
+    h.event(egui::Event::PasteImage(std::sync::Arc::new(shot)));
+    h.run_steps(1);
+    for _ in 0..500 {
+        if h.query_by_label("Une image arrive…").is_none() {
+            h.run_steps(2);
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+        h.run_steps(1);
+    }
+    panic!("the picture never comes");
+}
+
+/// Whether « Demander » can be clicked.
+fn can_send(h: &Harness<'static, S>) -> bool {
+    let send = h.get_by_role_and_label(egui::Role::Button, "Demander");
+    !send.accesskit_node().is_disabled()
+}
+
+#[test]
+fn a_long_text_goes_whole_and_one_too_long_waits_with_the_reason() {
+    let (s, _) = space();
+    let mut h = harness(s, 1300.0, 800.0);
+    let draft = |h: &mut Harness<'static, S>, text: String| {
+        h.state_mut().state.drafts.insert(String::new(), text);
+        h.run_steps(4);
+    };
+    draft(&mut h, "é".repeat(1_999));
+    assert!(h.query_by_label_contains("caractères").is_none());
+    draft(&mut h, "é".repeat(50_000));
+    h.get_by_label("50000 caractères sur 50000 au plus");
+    assert!(can_send(&h));
+    draft(&mut h, "é".repeat(50_012));
+    h.get_by_label_contains("50012 caractères, 50000 au plus. Retires-en 12");
+    assert!(!can_send(&h));
+    h.get_by_role(egui::Role::MultilineTextInput).focus();
+    h.run_steps(3);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert_eq!(h.state().act, None);
+    // Nothing is cut: it is all there, to be shortened.
+    assert_eq!(h.state().state.drafts[""].chars().count(), 50_012);
+    draft(&mut h, "é".repeat(50_000));
+    click(&mut h, "Demander");
+    let Some(Act::Ask { text, .. }) = h.state_mut().act.take() else {
+        panic!("nothing sent");
+    };
+    assert_eq!(text.chars().count(), 50_000);
+}
+
+#[test]
+fn an_ai_that_reads_no_pictures_is_said_before_sending() {
+    crate::store::test_data_dir();
+    let (mut s, [_, atelier, _]) = space();
+    s.tools = vec![Tool::Vibe, Tool::ClaudeCode];
+    s.chats.chats[1].tool = Tool::Vibe.name().into();
+    let mut h = harness(s, 1300.0, 800.0);
+    write(&mut h, "Pourquoi ce rouge ?");
+    paste(&mut h);
+    // Automatic: one of them reads pictures.
+    assert!(can_send(&h));
+    h.state_mut().tools = vec![Tool::Vibe];
+    h.run_steps(4);
+    h.get_by_label_contains("Aucune IA de cet ordinateur ne lit les images");
+    assert!(!can_send(&h));
+    h.state_mut().tools = vec![Tool::Vibe, Tool::ClaudeCode];
+    let vibe = ChatAi {
+        tool: Some(Tool::Vibe),
+        model: None,
+    };
+    h.state_mut().chosen.insert(atelier, vibe);
+    h.run_steps(4);
+    h.get_by_label_contains("ne lit pas les images : retire-les, ou choisis une autre IA");
+    assert!(!can_send(&h));
+    click(&mut h, "Retirer l'image 1");
+    assert!(can_send(&h));
+
+    // Its conversation can't change AI.
+    open(&mut h, "Par quoi commencer ?");
+    write(&mut h, "Et là ?");
+    paste(&mut h);
+    h.get_by_label_contains("ou pose une nouvelle question à une autre IA");
+    assert!(!can_send(&h));
+    click(&mut h, "Retirer l'image 1");
+    assert!(can_send(&h));
+}
+
+#[test]
+fn a_reply_takes_its_own_pictures_and_the_thread_shows_them() {
+    crate::store::test_data_dir();
+    let (mut s, [site, ..]) = space();
+    s.state.open = Open::Chat("c1".into());
+    let mut h = harness(s, 1300.0, 800.0);
+    write(&mut h, "Et comme ça ?");
+    paste(&mut h);
+    click(&mut h, "Demander");
+    let Some(Act::Reply { pictures, .. }) = h.state_mut().act.take() else {
+        panic!("nothing sent");
+    };
+    assert_eq!(pictures.len(), 1);
+    assert!(h.query_by_label("Ouvrir l'image 1").is_none());
+    // On its way, then in the thread.
+    h.state_mut().asking = vec![Asking {
+        pictures: pictures.clone(),
+        ..asking(&site, "Et comme ça ?", "c1")
+    }];
+    h.run_steps(4);
+    h.get_by_label("Ouvrir l'image 1");
+    h.state_mut().asking.clear();
+    h.run_steps(4);
+    assert!(h.query_by_label("Ouvrir l'image 1").is_none());
+    h.state_mut().chats.chats[0].exchanges[0].pictures = pictures.clone();
+    h.run_steps(4);
+    h.get_by_label("Ouvrir l'image 1");
+    crate::task_images::remove(&crate::task_images::dir(), &pictures);
+    h.run_steps(4);
+    h.get_by_label("1 image(s) introuvable(s)");
+}
+
+#[test]
+fn the_ai_can_be_stopped_while_it_answers() {
+    let (mut s, [site, ..]) = space();
+    s.asking = vec![asking(&site, "Une autre ?", "")];
+    s.state.open = Open::Asking(site.clone());
+    let mut h = harness(s, 1300.0, 800.0);
+    click(&mut h, "Arrêter");
+    let stop = Act::Stop(site.clone());
+    assert_eq!(h.state_mut().act.take(), Some(stop.clone()));
+    // A reply too, in its conversation only.
+    h.state_mut().asking = vec![asking(&site, "Et en sombre ?", "c1")];
+    h.state_mut().state.open = Open::Chat("c1".into());
+    h.run_steps(4);
+    click(&mut h, "Arrêter");
+    assert_eq!(h.state_mut().act.take(), Some(stop));
+    open(&mut h, "Par quoi commencer ?");
+    assert!(h.query_by_label("Arrêter").is_none());
+}
+
+#[test]
+fn a_long_question_is_folded_in_its_thread() {
+    let (mut s, _) = space();
+    let long = format!("Voici mon idée.\n{}Fin.", "Une ligne.\n".repeat(200));
+    s.chats.chats[0].exchanges[0].question = long.clone();
+    s.state.open = Open::Chat("c1".into());
+    let mut h = harness(s, 1300.0, 800.0);
+    let whole = |h: &Harness<'static, S>| h.query_by_label(&long).is_some();
+    assert!(!whole(&h));
+    let all = format!("Tout afficher ({} caractères)", long.chars().count());
+    h.get_by_role_and_label(egui::Role::Button, &all)
+        .scroll_to_me();
+    h.run_steps(24);
+    click(&mut h, &all);
+    assert!(whole(&h));
+    assert_eq!(start_of("Une question ?"), None);
+    assert!(start_of(&"mot ".repeat(400)).unwrap().ends_with("mot…"));
+}
+
 #[test]
 fn pictures_go_with_the_new_question() {
     let (mut h, _) = board(1100.0);
-    let paste = |h: &mut Harness<'static, S>| {
-        let shot = egui::ColorImage::filled([5, 3], egui::Color32::RED);
-        h.event(egui::Event::PasteImage(std::sync::Arc::new(shot)));
-        h.run_steps(1);
-        for _ in 0..500 {
-            if h.query_by_label("Une image arrive…").is_none() {
-                return h.run_steps(2);
-            }
-            std::thread::sleep(Duration::from_millis(10));
-            h.run_steps(1);
-        }
-        panic!("the picture never comes");
-    };
     write(&mut h, "Pourquoi ce rouge ?");
     paste(&mut h);
     h.get_by_label("Ouvrir l'image 1");
     paste(&mut h);
     click(&mut h, "Retirer l'image 2");
-    // The screen has them too; a reply has none.
+    // The screen has them too; a reply has its own.
     h.state_mut().board = false;
     h.run_steps(4);
     h.get_by_label("Ouvrir l'image 1");
-    h.get_by_role_and_label(egui::Role::Button, "Image");
     open(&mut h, "Par quoi commencer ?");
     assert!(h.query_by_label("Ouvrir l'image 1").is_none());
-    assert!(
-        h.query_by_role_and_label(egui::Role::Button, "Image")
-            .is_none()
-    );
+    h.get_by_role_and_label(egui::Role::Button, "Image");
     h.state_mut().board = true;
     h.run_steps(4);
     click(&mut h, "Demander");

@@ -118,6 +118,16 @@ pub fn ask_first<'p, P: Provider>(
     prefer: Option<&str>,
     request: &Request,
 ) -> Result<(Reply, &'p P), String> {
+    ask_first_until(providers, prefer, request, &AtomicBool::new(false))
+}
+
+/// `ask_first`, stopping when `cancel` is set.
+pub fn ask_first_until<'p, P: Provider>(
+    providers: &'p [P],
+    prefer: Option<&str>,
+    request: &Request,
+    cancel: &AtomicBool,
+) -> Result<(Reply, &'p P), String> {
     // Only the AIs the space allows; none: say why.
     let allowed: Vec<&P> = providers.iter().filter(|p| refusal(*p).is_none()).collect();
     let Some(first) = allowed
@@ -134,9 +144,8 @@ pub fn ask_first<'p, P: Provider>(
             .into()
         }));
     };
-    let cancel = AtomicBool::new(false);
     let ask = |p: &'p P| {
-        send(p, request, &cancel)
+        send(p, request, cancel)
             .and_then(answered)
             .map(|reply| (reply, p))
     };

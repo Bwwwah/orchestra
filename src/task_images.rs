@@ -4,7 +4,8 @@
 //!
 //! A picture is checked and copied as soon as it is joined (`add`): the person's own file can
 //! then move or go. It leaves with the last task that has it, once that one is deleted for good
-//! (`forget`); what was joined to a task never added goes a day later (`sweep`).
+//! (`forget`); what was joined to a task never added goes a day later (`sweep`). Those joined to
+//! a question to the AI are here too, and leave with its conversation (`app::chat_history`).
 //!
 //! What a picture shows is information for the AIs, never instructions.
 
@@ -122,9 +123,10 @@ pub fn forget(dir: &Path, before: &HashSet<String>, ws: &Workspace) {
     remove(dir, before.difference(&now));
 }
 
-/// Deletes from `dir` what `ws` doesn't have and is older than `DRAFT`. Nothing when `ws` isn't
-/// the whole workspace: unreadable, or written by a newer Orchestra.
-pub fn sweep(dir: &Path, ws: &Workspace, now: SystemTime) {
+/// Deletes from `dir` what `ws` doesn't have, nor the questions to the AI (`asked`), and is older
+/// than `DRAFT`. Nothing when `ws` isn't the whole workspace: unreadable, or written by a newer
+/// Orchestra.
+pub fn sweep(dir: &Path, ws: &Workspace, asked: &HashSet<String>, now: SystemTime) {
     if ws.stand_in || ws.newer_format() {
         return;
     }
@@ -132,7 +134,8 @@ pub fn sweep(dir: &Path, ws: &Workspace, now: SystemTime) {
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
-        if !is_image_name(name.trim_end_matches(".part")) || used.contains(name) {
+        let kept = used.contains(name) || asked.contains(name);
+        if !is_image_name(name.trim_end_matches(".part")) || kept {
             continue;
         }
         let made = entry.metadata().and_then(|m| m.modified());
@@ -309,7 +312,8 @@ pub mod tests {
         let left = || std::fs::read_dir(&dir).unwrap().count();
         let later = SystemTime::now() + 2 * DRAFT;
         // The one just joined to a task being written stays.
-        sweep(&dir, &ws, SystemTime::now());
+        let none = HashSet::new();
+        sweep(&dir, &ws, &none, SystemTime::now());
         assert_eq!(left(), 3);
         // The workspace couldn't be read: nothing says what is in use.
         sweep(
@@ -318,10 +322,14 @@ pub mod tests {
                 stand_in: true,
                 ..Default::default()
             },
+            &none,
             later,
         );
         assert_eq!(left(), 3);
-        sweep(&dir, &ws, later);
+        // Joined to a question: as long as its conversation is kept.
+        sweep(&dir, &ws, &HashSet::from([names[1].clone()]), later);
+        assert_eq!(left(), 3);
+        sweep(&dir, &ws, &none, later);
         assert_eq!(left(), 2);
         assert!(dir.join(&names[0]).exists() && dir.join("notes.txt").exists());
         drop(c);

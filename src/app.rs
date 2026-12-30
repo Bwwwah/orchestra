@@ -654,6 +654,7 @@ impl NotesApp {
                                 steps: 0,
                                 resume,
                                 tool: None,
+                                pictures: vec![],
                                 earlier: vec![],
                                 chat: String::new(),
                                 model: None,
@@ -730,7 +731,8 @@ impl NotesApp {
         app.take_snapshot();
         // What has been in the trash 30 days goes for good (after the snapshot: it is saved).
         app.delete_with(|ws| ws.purge_trash(now_ms()));
-        crate::task_images::sweep(&crate::task_images::dir(), &app.ws, std::time::SystemTime::now());
+        let (images, asked) = (crate::task_images::dir(), app.chats().pictures());
+        crate::task_images::sweep(&images, &app.ws, &asked, std::time::SystemTime::now());
         setup_fonts(&cc.egui_ctx);
         setup_style(&cc.egui_ctx);
         // Apply the chosen theme before the first frame (not the system's).
@@ -741,9 +743,9 @@ impl NotesApp {
     }
 
     /// Deletes for good with `delete`, which gives the pages gone: their versions go too, and
-    /// the pictures that no task has any more.
+    /// the pictures that no task nor question to the AI has any more.
     fn delete_with(&mut self, delete: impl FnOnce(&mut Workspace) -> Vec<String>) {
-        let images = crate::task_images::in_use(&self.ws);
+        let images = &crate::task_images::in_use(&self.ws) - &self.chats().pictures();
         forget_versions(&delete(&mut self.ws));
         crate::task_images::forget(&crate::task_images::dir(), &images, &self.ws);
     }

@@ -6,9 +6,10 @@ use super::chat_history::NO_PROJECT;
 use super::*;
 use crate::model::{AiTask, TextModel};
 use crate::sessions::Tool;
-use crate::sync::Fill;
 use crate::sync::openai::OpenAi;
+use crate::sync::{Fill, Question};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub(super) type Slot<T> = Arc<Mutex<Option<T>>>;
@@ -53,9 +54,8 @@ pub enum AiReq {
         prefer: Option<Tool>,
         /// Framing: the AI gives its opinion on an idea and asks its questions, no step yet.
         framing: bool,
-        /// Joined pictures (file paths): for a project's or a general question, not sent with
-        /// a page's.
-        images: Vec<String>,
+        /// Joined pictures, by their names (`task_images`).
+        pictures: Vec<String>,
     },
     /// Find who should do what the person asks for: a team, or several that follow each other
     /// (`ai_sort`).
@@ -79,7 +79,9 @@ pub struct QuickAnswer {
     pub resume: Option<crate::sync::Resume>,
     /// The AI that answered, to send replies to the same one.
     pub tool: Option<Tool>,
-    /// The exchanges before this one in the thread (question, answer, who answered).
+    /// The pictures joined to the question, by their names (`task_images`).
+    pub pictures: Vec<String>,
+    /// The exchanges before this one in the thread.
     pub earlier: Vec<Exchange>,
     /// Its conversation in the project's history (`chat_history`), empty until kept there.
     pub chat: String,
@@ -98,8 +100,9 @@ pub struct ChatAi {
     pub model: Option<String>,
 }
 
-/// One earlier exchange of a quick question's thread: question, answer, who answered.
-pub type Exchange = (String, Result<String, String>, String, usize);
+/// One earlier exchange of a quick question's thread: question, answer, who answered, how many
+/// steps it proposed, the question's pictures.
+pub type Exchange = (String, Result<String, String>, String, usize, Vec<String>);
 
 fn req_key() -> egui::Id {
     egui::Id::unique("ai-fill-requests")
@@ -142,8 +145,51 @@ impl From<crate::sync::QuestionReply> for Answered {
 pub(super) struct Asking {
     pub project: String,
     pub question: String,
+    /// The pictures joined to it, by their names.
+    pub pictures: Vec<String>,
     /// The conversation it is a reply in; empty for a first question.
     pub chat: String,
+}
+
+/// A question the AI is answering.
+struct Sent {
+    /// As the thread shows it.
+    question: String,
+    pictures: Vec<String>,
+    /// Set to stop the AI.
+    cancel: Arc<AtomicBool>,
+    slot: AnswerSlot,
+}
+
+/// The files of `pictures`, for the AI. Err: one is gone, and the AI must not answer without it.
+fn files_of(pictures: &[String]) -> Result<Vec<String>, String> {
+    let images = crate::project::StepImages::of(pictures.to_vec());
+    let files = crate::task_images::paths(&crate::task_images::dir(), &images);
+    if files.len() < pictures.len() {
+        return Err(crate::tr!(
+            "une image jointe n'est plus sur cet ordinateur : pose à nouveau ta question avec l'image",
+            "a joined picture is no longer on this computer: ask your question again with the picture"
+        )
+        .into());
+    }
+    Ok(files.iter().map(|p| p.display().to_string()).collect())
+}
+
+/// What `ask` answers, given the files of `pictures`; that the person stopped it, if they did.
+pub(super) fn asked_with(
+    pictures: &[String],
+    cancel: &AtomicBool,
+    ask: impl FnOnce(&[String]) -> Result<Answered, String>,
+) -> Result<Answered, String> {
+    let got = files_of(pictures).and_then(|files| ask(&files));
+    match got {
+        Err(_) if cancel.load(Ordering::Relaxed) => Err(crate::tr!(
+            "tu as arrêté l'IA avant la fin",
+            "you stopped the AI before the end"
+        )
+        .into()),
+        got => got,
+    }
 }
 
 /// A page filled by an AI, and who did it, once done.
@@ -178,8 +224,8 @@ pub struct AiJobs {
     plannings: HashMap<String, PlanSlot>,
     /// The maestro's last plan per project, shown in the Objectif block until dismissed.
     pub plans: HashMap<String, Vec<crate::maestro::PlanStep>>,
-    /// Quick questions being answered, per project (with the question).
-    questions: HashMap<String, (String, AnswerSlot)>,
+    /// Questions and replies being answered, per project.
+    questions: HashMap<String, Sent>,
     /// The last answer per project, shown in the question box until closed.
     pub answers: HashMap<String, QuickAnswer>,
     /// The AI and model chosen for each project's next conversation; none: automatic. Kept
@@ -214,15 +260,22 @@ pub(super) fn model_via(s: &crate::model::Settings, task: AiTask) -> Option<&'st
 impl AiJobs {
     /// The question being answered for this project, if any.
     pub fn asking(&self, page_id: &str) -> Option<&str> {
-        self.questions.get(page_id).map(|(q, _)| q.as_str())
+        self.questions.get(page_id).map(|s| s.question.as_str())
+    }
+    /// Stops the AI answering for this project: its question comes back without an answer.
+    pub fn stop(&self, page_id: &str) {
+        if let Some(sent) = self.questions.get(page_id) {
+            sent.cancel.store(true, Ordering::Relaxed);
+        }
     }
     /// The questions and replies on their way.
     pub(super) fn askings(&self) -> Vec<Asking> {
         self.questions
             .iter()
-            .map(|(project, (question, _))| Asking {
+            .map(|(project, sent)| Asking {
                 project: project.clone(),
-                question: question.clone(),
+                question: sent.question.clone(),
+                pictures: sent.pictures.clone(),
                 chat: self
                     .carried
                     .get(project)
@@ -576,10 +629,14 @@ impl NotesApp {
         }
     }
 
-    /// Forget conversation `id`; the thread shown leaves with it.
+    /// Forget conversation `id`; the thread shown and its pictures leave with it.
     pub(super) fn forget_chat(&mut self, pid: &str, id: &str) {
+        let before = self.chats().pictures();
         self.chats().remove(id);
         self.save_chats();
+        let mut kept = self.chats().pictures();
+        kept.extend(crate::task_images::in_use(&self.ws));
+        crate::task_images::remove(&crate::task_images::dir(), before.difference(&kept));
         if self.ai.answers.get(pid).is_some_and(|a| a.chat == id) {
             self.ai.answers.remove(pid);
         }
@@ -692,12 +749,14 @@ impl NotesApp {
                     question,
                     prefer,
                     framing,
-                    images,
+                    pictures,
                 } => {
                     if self.ai.questions.contains_key(&page_id) || question.trim().is_empty() {
                         continue;
                     }
-                    let q = question.clone();
+                    let (text, joined) = (question.clone(), pictures.clone());
+                    let cancel = Arc::new(AtomicBool::new(false));
+                    let stop = cancel.clone();
                     let code = self.code_forced(&page_id);
                     // What only the dashboard knows (state of play, steps, decisions, pages;
                     // outside a project, the page itself), sent with the first question; the
@@ -714,32 +773,33 @@ impl NotesApp {
                     let model = chosen.tool.and(chosen.model.clone());
                     let pick = model.clone();
                     let slot = spawn(ctx, move || {
-                        let ai = chosen.tool.map(|t| (t, pick.as_deref()));
-                        if general {
-                            return crate::sync::page::ask_general(
-                                "", &q, prefer, framing, ai, &images,
-                            )
-                            .map(Answered::from);
-                        }
-                        if outside {
-                            return crate::sync::page::ask(&context, &q, prefer, framing, ai)
-                                .map(Answered::from);
-                        }
-                        crate::sync::ask_question(
-                            &folder,
-                            &q,
-                            code,
-                            prefer,
-                            framing,
-                            &context,
-                            ai,
-                            &images,
-                        )
-                        .map(Answered::from)
+                        asked_with(&joined, &stop, |images| {
+                            let q = Question {
+                                prefer,
+                                chosen: chosen.tool.map(|t| (t, pick.as_deref())),
+                                framing,
+                                images,
+                                ..Question::new(&text, &stop)
+                            };
+                            let got = if general {
+                                crate::sync::page::ask_general("", &q)
+                            } else if outside {
+                                crate::sync::page::ask(&context, &q)
+                            } else {
+                                crate::sync::ask_question(&folder, code, &context, &q)
+                            };
+                            got.map(Answered::from)
+                        })
                     });
                     self.ai.asked_model.insert(page_id.clone(), model);
                     self.ai.answers.remove(&page_id);
-                    self.ai.questions.insert(page_id, (question, slot));
+                    let sent = Sent {
+                        question,
+                        pictures,
+                        cancel,
+                        slot,
+                    };
+                    self.ai.questions.insert(page_id, sent);
                 }
             }
         }
@@ -758,16 +818,24 @@ impl NotesApp {
             let Some(prev) = self.ai.answers.get(&r.project).cloned() else {
                 continue;
             };
-            let text = r.text.clone();
+            let (text, joined) = (r.text.clone(), r.pictures.clone());
+            let cancel = Arc::new(AtomicBool::new(false));
+            let stop = cancel.clone();
             let model = prev.model.clone();
             let asked_model = model.clone();
             let slot = match (prev.resume.clone(), prev.tool) {
                 (Some(resume), Some(tool)) => Some(spawn(ctx, move || {
-                    crate::sync::ask_followup(&resume, tool, &text, model.as_deref())
-                        .map(Answered::from)
+                    asked_with(&joined, &stop, |images| {
+                        let q = Question {
+                            chosen: Some((tool, model.as_deref())),
+                            images,
+                            ..Question::new(&text, &stop)
+                        };
+                        crate::sync::ask_followup(&resume, tool, &q).map(Answered::from)
+                    })
                 })),
                 // No session to carry on: the exchange so far goes with the message.
-                _ => self.answer_from_thread(ctx, &r.project, &prev, text),
+                _ => self.answer_from_thread(ctx, &r.project, &prev, text, joined, stop),
             };
             let Some(slot) = slot else {
                 self.fail(crate::tr!(
@@ -785,18 +853,29 @@ impl NotesApp {
             } else {
                 r.text
             };
-            self.ai.questions.insert(r.project, (shown, slot));
+            let sent = Sent {
+                question: shown,
+                pictures: r.pictures,
+                cancel,
+                slot,
+            };
+            self.ai.questions.insert(r.project, sent);
         }
         // Answered quick questions.
         let done: Vec<String> = self
             .ai
             .questions
             .iter()
-            .filter(|(_, (_, s))| s.lock_or_recover().is_some())
+            .filter(|(_, s)| s.slot.lock_or_recover().is_some())
             .map(|(k, _)| k.clone())
             .collect();
         for id in done {
-            let (question, slot) = self.ai.questions.remove(&id).unwrap();
+            let Sent {
+                question,
+                pictures,
+                slot,
+                ..
+            } = self.ai.questions.remove(&id).unwrap();
             let res = slot.lock_or_recover().take().unwrap();
             let carried = self.ai.carried.remove(&id);
             let by = res.as_ref().map(|r| r.by.clone()).unwrap_or_default();
@@ -848,7 +927,7 @@ impl NotesApp {
             let earlier: Vec<Exchange> = carried
                 .map(|mut c| {
                     let mut e = std::mem::take(&mut c.earlier);
-                    e.push((c.question, c.answer, c.by, c.steps));
+                    e.push((c.question, c.answer, c.by, c.steps, c.pictures));
                     e
                 })
                 .unwrap_or_default();
@@ -861,6 +940,7 @@ impl NotesApp {
                 steps: n,
                 resume,
                 tool,
+                pictures,
                 earlier,
                 chat,
                 model,
@@ -1053,6 +1133,47 @@ impl NotesApp {
 
 #[cfg(test)]
 mod tests {
+    use super::{Answered, AtomicBool, Ordering, asked_with};
+
+    #[test]
+    fn stopping_reaches_the_ai_and_is_said_unless_the_answer_came() {
+        let mut jobs = super::AiJobs::default();
+        let sent = super::Sent {
+            question: "Un ?".into(),
+            pictures: vec![],
+            cancel: Default::default(),
+            slot: Default::default(),
+        };
+        let cancel = sent.cancel.clone();
+        jobs.questions.insert("p".into(), sent);
+        jobs.stop("autre");
+        assert!(!cancel.load(Ordering::Relaxed));
+        jobs.stop("p");
+        assert!(cancel.load(Ordering::Relaxed));
+
+        let failed = |cancel: &AtomicBool| asked_with(&[], cancel, |_| Err("panne".into()));
+        assert_eq!(failed(&AtomicBool::new(false)).err().unwrap(), "panne");
+        let said = failed(&cancel).err().unwrap();
+        assert!(said.contains("tu as arrêté l'IA"), "{said}");
+        let came = asked_with(&[], &cancel, |_| {
+            Ok(Answered {
+                answer: "Oui.".into(),
+                by: String::new(),
+                tool: None,
+                resume: None,
+            })
+        });
+        assert_eq!(came.ok().unwrap().answer, "Oui.");
+    }
+
+    #[test]
+    fn a_question_never_goes_without_a_picture_that_is_gone() {
+        crate::store::test_data_dir();
+        let gone = [format!("{}.png", "0".repeat(32))];
+        let got = asked_with(&gone, &AtomicBool::new(false), |_| panic!("asked"));
+        assert!(got.err().unwrap().contains("n'est plus sur cet ordinateur"));
+    }
+
     #[test]
     fn cancelling_task_proposals_discards_a_late_result() {
         let mut jobs = super::AiJobs::default();

@@ -318,6 +318,28 @@ pub(super) fn count(images: &StepImages) -> Option<String> {
     }
 }
 
+/// Under a question sent to the AI: its pictures, by their names, small and from the right.
+pub(in crate::app) fn sent(ui: &mut egui::Ui, names: &[String]) {
+    let paths = task_images::paths(&task_images::dir(), &StepImages::of(names.to_vec()));
+    let right = egui::Layout::right_to_left(egui::Align::Min).with_main_wrap(true);
+    let row = egui::vec2(ui.available_width(), DRAFT_SIZE.y);
+    ui.allocate_ui_with_layout(row, right, |ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+        // Drawn from the right: the first one is the leftmost.
+        for (i, p) in paths.iter().enumerate().rev() {
+            thumbnail(ui, p, DRAFT_SIZE, i + 1);
+        }
+        if paths.len() < names.len() {
+            let missing = names.len() - paths.len();
+            let said = crate::trf!(
+                "{missing} image(s) introuvable(s)",
+                "{missing} picture(s) missing"
+            );
+            ui.label(words(&said, typo::text(typo::CAPTION), palette::TEXT_FAINT));
+        }
+    });
+}
+
 /// In a task's details: its pictures, and those this computer doesn't have.
 pub(super) fn details(ui: &mut egui::Ui, images: &StepImages) {
     let paths = task_images::paths(&task_images::dir(), images);

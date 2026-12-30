@@ -53,6 +53,8 @@ fn pending_key() -> egui::Id {
 pub struct ThreadReply {
     pub project: String,
     pub text: String,
+    /// The pictures joined to it, by their names (`task_images`).
+    pub pictures: Vec<String>,
     /// The reply asks for the validated plan, which is written into the project's notes.
     pub plan: bool,
 }
@@ -61,13 +63,21 @@ pub fn reply_key() -> egui::Id {
     egui::Id::unique("side-quick-thread-reply")
 }
 
-/// Send `text` as a reply on project `project`'s thread; `plan`: it asks for the validated plan.
-pub(super) fn reply(ctx: &egui::Context, project: &str, text: String, plan: bool) {
+/// Send `text` and its `pictures` as a reply on project `project`'s thread; `plan`: it asks for
+/// the validated plan.
+pub(super) fn reply(
+    ctx: &egui::Context,
+    project: &str,
+    text: String,
+    pictures: Vec<String>,
+    plan: bool,
+) {
     ctx.data_mut(|d| {
         d.get_temp_mut_or_default::<Vec<ThreadReply>>(reply_key())
             .push(ThreadReply {
                 project: project.to_string(),
                 text,
+                pictures,
                 plan,
             })
     });
@@ -322,6 +332,24 @@ fn panel_head(ui: &mut egui::Ui, tab: u8, t: &Tone) -> bool {
     .inner
 }
 
+/// The button that stops the AI while it answers.
+pub(super) fn stop_label() -> &'static str {
+    crate::tr!("Arrêter", "Stop")
+}
+
+/// Why `text` can't be sent to an AI: it is too long. None: it can.
+pub(super) fn too_long(text: &str) -> Option<String> {
+    use crate::sync::QUESTION_MAX;
+    let n = text.trim().chars().count();
+    (n > QUESTION_MAX).then(|| {
+        crate::trf!(
+            "Texte trop long : {n} caractères, {QUESTION_MAX} au plus. Retires-en {} pour l'envoyer.",
+            "Text too long: {n} characters, {QUESTION_MAX} at most. Remove {} to send it.",
+            n - QUESTION_MAX
+        )
+    })
+}
+
 /// A text box that sends on Enter (Maj+Entrée: new line). Returns the text to send.
 pub(super) fn composer(
     ui: &mut egui::Ui,
@@ -365,9 +393,16 @@ pub(super) fn composer_beside(
         if focus && enabled {
             r.request_focus();
         }
-        let enter = r.has_focus() && ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift);
+        let over = too_long(draft);
+        if let Some(why) = &over {
+            let why = RichText::new(why).size(12.0).color(super::style::palette::DANGER);
+            ui.add(egui::Label::new(why).wrap());
+        }
+        let enter = over.is_none()
+            && r.has_focus()
+            && ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let clickable = !draft.trim().is_empty();
+            let clickable = over.is_none() && !draft.trim().is_empty();
             let clicked = ui
                 .add_enabled_ui(clickable, |ui| {
                     super::style::primary(ui, crate::tr!("Envoyer", "Send"))
@@ -633,7 +668,7 @@ impl NotesApp {
             .auto_shrink([false, false])
             .stick_to_bottom(true)
             .show(ui, |ui| {
-                for (q, ans, by, _) in &a.earlier {
+                for (q, ans, by, ..) in &a.earlier {
                     thread(ui, (q, ans, by), t);
                     ui.add_space(10.0);
                 }
@@ -653,6 +688,9 @@ impl NotesApp {
                                 .size(12.5)
                                 .color(t.tertiary),
                         );
+                        if super::projects::quiet_link(ui, stop_label(), t).clicked() {
+                            self.ai.stop(pid);
+                        }
                     });
                 }
             });
@@ -667,7 +705,7 @@ impl NotesApp {
             .data_mut(|d| d.remove_temp::<bool>(thread_focus_key()))
             .unwrap_or(false);
         if let Some(text) = composer_focused(ui, &mut self.thread_draft, hint, !busy, focus) {
-            reply(ui.ctx(), pid, text, false);
+            reply(ui.ctx(), pid, text, vec![], false);
         }
         true
     }

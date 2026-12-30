@@ -23,6 +23,7 @@ use super::projects::task_pictures;
 use super::style::{palette, typo};
 use super::*;
 use crate::model::Saving;
+use crate::project::IMAGES_MAX;
 use crate::sessions::Tool;
 use crate::sync::QUESTION_MAX;
 
@@ -40,6 +41,13 @@ const ROW_H: f32 = 70.0;
 const FIELD_MAX_H: f32 = 180.0;
 /// The list of the projects a question can be about.
 const PROJECTS_W: f32 = 270.0;
+/// From this many characters on, the field says how many are written, and the most it takes.
+const COUNT_FROM: usize = 2_000;
+/// Where a question may name its project: its first characters.
+const NAMED_IN: usize = 2_000;
+/// What a thread shows of a long question until asked for the rest.
+const START_LINES: usize = 14;
+const START_CHARS: usize = 1_200;
 
 /// What the middle of the screen shows.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -101,11 +109,14 @@ pub(super) enum Act {
     },
     /// « Mes questions », from the dashboard: this screen, on its list.
     Questions,
-    /// A reply in a conversation.
+    /// A reply in a conversation; `pictures` as in `Ask`.
     Reply {
         chat: String,
         text: String,
+        pictures: Vec<String>,
     },
+    /// The AI answering about this project stops.
+    Stop(String),
     OpenProject(String),
     /// The « Liste détaillée » of the project's tasks, where the steps proposed wait.
     Tasks(String),
@@ -237,7 +248,13 @@ impl Data<'_> {
         }
         let project = |id: &str| self.page(id).is_some_and(|p| p.project.is_some());
         let there = |id: &String| id == NO_PROJECT || project(id);
+        // Only how it begins: what a long pasted text names is not what the question is about.
         let text = state.drafts.get("").map_or("", |t| t);
+        let end = text
+            .char_indices()
+            .nth(NAMED_IN)
+            .map_or(text.len(), |(i, _)| i);
+        let text = &text[..end];
         state
             .project
             .clone()
@@ -530,15 +547,58 @@ fn hinted_button(ui: &mut egui::Ui, label: &str, hint: &str) -> bool {
     r.inner
 }
 
-/// What the person asked, in a bubble on the right.
-fn question(ui: &mut egui::Ui, text: &str) {
+/// The beginning of a long question; None when it is short enough to show whole.
+fn start_of(text: &str) -> Option<String> {
+    let lines: Vec<&str> = text.lines().take(START_LINES + 1).collect();
+    let more = lines.len() > START_LINES;
+    let start = lines[..lines.len().min(START_LINES)].join("\n");
+    if start.chars().count() > START_CHARS {
+        let start: String = start.chars().take(START_CHARS).collect();
+        return Some(format!("{}…", start.trim_end()));
+    }
+    more.then(|| format!("{}\n…", start.trim_end()))
+}
+
+/// What the person asked, on the right: its text, folded when it is long, and its pictures.
+fn question(ui: &mut egui::Ui, text: &str, pictures: &[String]) {
+    let text = text.trim();
+    if let Some(start) = start_of(text) {
+        let key = egui::Id::unique(("ask-question-whole", text));
+        let whole = ui.data(|d| d.get_temp::<bool>(key)).unwrap_or_default();
+        bubble(ui, if whole { text } else { &start });
+        let label = if whole {
+            crate::tr!("Réduire", "Show less").to_string()
+        } else {
+            let n = text.chars().count();
+            crate::trf!(
+                "Tout afficher ({n} caractères)",
+                "Show all ({n} characters)"
+            )
+        };
+        ui.add_space(4.0);
+        let row = egui::vec2(ui.available_width(), 24.0);
+        let right = egui::Layout::right_to_left(egui::Align::Center);
+        let clicked = ui
+            .allocate_ui_with_layout(row, right, |ui| super::team_talk::small_button(ui, &label))
+            .inner;
+        if clicked {
+            ui.data_mut(|d| d.insert_temp(key, !whole));
+        }
+    } else {
+        bubble(ui, text);
+    }
+    if !pictures.is_empty() {
+        ui.add_space(6.0);
+        task_pictures::sent(ui, pictures);
+    }
+}
+
+fn bubble(ui: &mut egui::Ui, text: &str) {
     let pad = egui::vec2(14.0, 10.0);
     let w = ui.available_width();
     let most = (w * 0.82 - 2.0 * pad.x).max(60.0);
     let (font, ink) = (typo::text(typo::TEXT), palette::TEXT);
-    let words = ui
-        .painter()
-        .layout(text.trim().to_string(), font, ink, most);
+    let words = ui.painter().layout(text.to_string(), font, ink, most);
     let size = words.size() + 2.0 * pad;
     let (line, _) = ui.allocate_exact_size(egui::vec2(w, size.y), egui::Sense::hover());
     let rect = egui::Rect::from_min_size(egui::pos2(line.right() - size.x, line.top()), size);
@@ -589,9 +649,10 @@ fn answer(ui: &mut egui::Ui, c: &SavedChat, e: &SavedExchange, in_project: bool)
     act
 }
 
-/// The AI is at work.
-fn wait(ui: &mut egui::Ui) {
-    ui.horizontal(|ui| {
+/// The AI is at work on a question about `project`; it can be stopped.
+fn wait(ui: &mut egui::Ui, project: &str) -> Option<Act> {
+    let mut act = None;
+    ui.horizontal_wrapped(|ui| {
         ui.add(egui::Spinner::new().size(14.0).color(palette::ACCENT_LIGHT));
         words(
             ui,
@@ -602,8 +663,39 @@ fn wait(ui: &mut egui::Ui) {
             typo::text(13.0),
             palette::TEXT_SECOND,
         );
+        if super::team_talk::small_button(ui, super::side::stop_label()) {
+            act = Some(Act::Stop(project.to_string()));
+        }
     });
     ui.ctx().request_repaint_after(Duration::from_millis(500));
+    act
+}
+
+/// Why the AI `tool` (None: automatic) can't be sent pictures; `begun`: its conversation has
+/// begun, and keeps it.
+fn blind(tool: Option<Tool>, begun: bool, tools: &[Tool]) -> Option<String> {
+    use crate::sync::reads_images;
+    match tool {
+        Some(t) if reads_images(t) => None,
+        Some(t) if begun => Some(crate::trf!(
+            "{} ne lit pas les images : retire-les, ou pose une nouvelle question à une autre IA.",
+            "{} doesn't read pictures: remove them, or ask another AI a new question.",
+            t.label()
+        )),
+        Some(t) => Some(crate::trf!(
+            "{} ne lit pas les images : retire-les, ou choisis une autre IA.",
+            "{} doesn't read pictures: remove them, or choose another AI.",
+            t.label()
+        )),
+        None if begun || tools.is_empty() || tools.iter().any(|t| reads_images(*t)) => None,
+        None => Some(
+            crate::tr!(
+                "Aucune IA de cet ordinateur ne lit les images : retire-les pour envoyer ta question.",
+                "No AI on this computer reads pictures: remove them to send your question."
+            )
+            .into(),
+        ),
+    }
 }
 
 /// Over a conversation: its first question, its project (not in its own `tab`), and « … ».
@@ -876,7 +968,6 @@ fn field(ui: &mut egui::Ui, state: &mut AskUi, data: &Data, to: To) -> Option<Ac
                             .font(typo::text(typo::TEXT))
                             .text_color(palette::TEXT)
                             .frame(egui::Frame::NONE)
-                            .char_limit(QUESTION_MAX)
                             .return_key(newline)
                             .desired_rows(2)
                             .desired_width(f32::INFINITY),
@@ -889,38 +980,42 @@ fn field(ui: &mut egui::Ui, state: &mut AskUi, data: &Data, to: To) -> Option<Ac
             }
             let enter = edit.has_focus()
                 && ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift);
-            // Pictures go with the first question only.
             let pictures_key = pictures_key(&key);
-            let (mut pictures, coming) = if first {
-                task_pictures::joined(ui, &pictures_key, edit.id)
-            } else {
-                Default::default()
+            let (mut pictures, coming) = task_pictures::joined(ui, &pictures_key, edit.id);
+            task_pictures::strip(ui, &pictures_key, &mut pictures, coming);
+            // What stops it is said here, before it is sent: nothing is cut nor left out.
+            let over = super::side::too_long(&draft);
+            let tool = match &to {
+                To::Chat(c) => Tool::from_name(&c.tool),
+                _ => data.chosen.get(&project).and_then(|ai| ai.tool),
             };
-            if first {
-                task_pictures::strip(ui, &pictures_key, &mut pictures, coming);
+            let unseen = (!pictures.is_empty())
+                .then(|| blind(tool, !first, &data.tools))
+                .flatten();
+            let stops = [&over, &unseen].into_iter().flatten();
+            for why in stops {
+                words(ui, why, typo::text(typo::CAPTION), palette::DANGER);
             }
-            let ready = asked.is_none() && !coming && !draft.trim().is_empty();
-            if draft.chars().count() >= QUESTION_MAX {
-                words(
-                    ui,
-                    &crate::trf!(
-                        "{QUESTION_MAX} caractères au plus : la suite n'est pas gardée.",
-                        "{QUESTION_MAX} characters at most: the rest isn't kept."
-                    ),
-                    typo::text(typo::CAPTION),
-                    palette::BLOCKED,
-                );
+            if over.is_none() && draft.len() >= COUNT_FROM {
+                let n = draft.trim().chars().count();
+                if n >= COUNT_FROM {
+                    let said = crate::trf!(
+                        "{n} caractères sur {QUESTION_MAX} au plus",
+                        "{n} characters of {QUESTION_MAX} at most"
+                    );
+                    words(ui, &said, typo::text(typo::CAPTION), palette::TEXT_FAINT);
+                }
             }
+            let free = asked.is_none() && !coming && pictures.len() <= IMAGES_MAX;
+            let ready = free && over.is_none() && unseen.is_none() && !draft.trim().is_empty();
             ui.horizontal_wrapped(|ui| {
                 // Short of room, a button goes to the next line rather than cut its words.
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                if first {
-                    if state.scope.is_none() {
-                        act = project_choice(ui, state, data, &project, &name, &draft);
-                    }
-                    let image = kit::button(ui, crate::tr!("Image", "Picture"), false);
-                    task_pictures::choices(image, &pictures_key);
+                if first && state.scope.is_none() {
+                    act = project_choice(ui, state, data, &project, &name, &draft);
                 }
+                let image = kit::button(ui, crate::tr!("Image", "Picture"), false);
+                task_pictures::choices(image, &pictures_key);
                 // On the dashboard, the short way; not while a reply is on its way either,
                 // which comes back with the model it was asked of.
                 if !board && (first || asked.is_none()) {
@@ -960,9 +1055,7 @@ fn field(ui: &mut egui::Ui, state: &mut AskUi, data: &Data, to: To) -> Option<Ac
                     send = Some((text, opinion, std::mem::take(&mut pictures)));
                 }
             });
-            if first {
-                task_pictures::keep(ui, &pictures_key, pictures);
-            }
+            task_pictures::keep(ui, &pictures_key, pictures);
         });
     if !draft.is_empty() {
         state.drafts.insert(key.clone(), draft);
@@ -980,7 +1073,11 @@ fn field(ui: &mut egui::Ui, state: &mut AskUi, data: &Data, to: To) -> Option<Ac
                 opinion,
                 pictures,
             },
-            To::Chat(_) => Act::Reply { chat: key, text },
+            To::Chat(_) => Act::Reply {
+                chat: key,
+                text,
+                pictures,
+            },
         });
     }
     act
@@ -1026,15 +1123,13 @@ fn conversation(ui: &mut egui::Ui, state: &mut AskUi, data: &Data) -> Option<Act
             column(ui, |ui| match (&open, chat) {
                 (_, Some(c)) => thread(ui, c, data),
                 (Open::Asking(pid), _) => {
-                    if let Some(a) = data.asked(pid) {
-                        if !tab {
-                            about_line(ui, pid, &data.name(pid).unwrap_or_default());
-                        }
-                        question(ui, &a.question);
-                        ui.add_space(6.0);
-                        wait(ui);
+                    let a = data.asked(pid)?;
+                    if !tab {
+                        about_line(ui, pid, &data.name(pid).unwrap_or_default());
                     }
-                    None
+                    question(ui, &a.question, &a.pictures);
+                    ui.add_space(6.0);
+                    wait(ui, pid)
                 }
                 _ => {
                     welcome(ui, tab);
@@ -1054,7 +1149,7 @@ fn thread(ui: &mut egui::Ui, c: &SavedChat, data: &Data) -> Option<Act> {
     for (i, e) in c.exchanges.iter().enumerate() {
         ui.push_id(i, |ui| {
             if !e.question.is_empty() {
-                question(ui, &e.question);
+                question(ui, &e.question, &e.pictures);
                 ui.add_space(10.0);
             }
             act = act.take().or(answer(ui, c, e, in_project));
@@ -1063,9 +1158,9 @@ fn thread(ui: &mut egui::Ui, c: &SavedChat, data: &Data) -> Option<Act> {
     }
     let asked = data.asked(&c.project);
     if let Some(a) = asked.filter(|a| a.chat == c.id) {
-        question(ui, &a.question);
+        question(ui, &a.question, &a.pictures);
         ui.add_space(6.0);
-        wait(ui);
+        act = act.or(wait(ui, &c.project));
     } else if let Some(e) = c.exchanges.last().filter(|e| e.failed && asked.is_none())
         && !data.no_ai
         && super::team_talk::small_button(ui, crate::tr!("Réessayer", "Try again"))
@@ -1073,6 +1168,7 @@ fn thread(ui: &mut egui::Ui, c: &SavedChat, data: &Data) -> Option<Act> {
         act = Some(Act::Reply {
             chat: c.id.clone(),
             text: e.question.clone(),
+            pictures: e.pictures.clone(),
         });
     } else if asked.is_none()
         && in_project
@@ -1311,9 +1407,16 @@ impl NotesApp {
         self.with_ask_data(None, |data| card(ui, ask, data))
     }
 
-    /// Sends `text` in conversation `chat`; `plan`: it asks for the plan, written in the
-    /// project's notes. Not while the project's AI answers.
-    fn ask_reply(&mut self, ctx: &egui::Context, chat: &str, text: String, plan: bool) {
+    /// Sends `text` and its `pictures` in conversation `chat`; `plan`: it asks for the plan,
+    /// written in the project's notes. Not while the project's AI answers.
+    fn ask_reply(
+        &mut self,
+        ctx: &egui::Context,
+        chat: &str,
+        text: String,
+        pictures: Vec<String>,
+        plan: bool,
+    ) {
         let Some(c) = self.chats().get(chat) else {
             return;
         };
@@ -1327,7 +1430,7 @@ impl NotesApp {
         {
             self.ai.answers.insert(project.clone(), a);
         }
-        super::side::reply(ctx, &project, text, plan);
+        super::side::reply(ctx, &project, text, pictures, plan);
         ctx.request_repaint();
     }
 
@@ -1350,9 +1453,6 @@ impl NotesApp {
                 opinion,
                 pictures,
             } => {
-                let images = crate::project::StepImages::of(pictures);
-                let images = crate::task_images::paths(&crate::task_images::dir(), &images);
-                let images = images.iter().map(|p| p.display().to_string()).collect();
                 let page = self.ws.page(&project);
                 let folder = page
                     .and_then(|p| p.project.as_ref())
@@ -1368,7 +1468,7 @@ impl NotesApp {
                         question: text,
                         prefer,
                         framing: opinion,
-                        images,
+                        pictures,
                     },
                 );
                 self.asker(tab).show(Open::Asking(project));
@@ -1377,12 +1477,18 @@ impl NotesApp {
                 }
                 ctx.request_repaint();
             }
-            Act::Reply { chat, text } => self.ask_reply(ctx, &chat, text, false),
+            Act::Reply {
+                chat,
+                text,
+                pictures,
+            } => self.ask_reply(ctx, &chat, text, pictures, false),
+            Act::Stop(project) => self.ai.stop(&project),
             Act::ProposeTasks(chat) => {
-                self.ask_reply(ctx, &chat, crate::sync::plan_steps_request(), false)
+                self.ask_reply(ctx, &chat, crate::sync::plan_steps_request(), vec![], false)
             }
             Act::WritePlan(chat) => {
-                self.ask_reply(ctx, &chat, crate::sync::plan_request().to_string(), true)
+                let ask = crate::sync::plan_request().to_string();
+                self.ask_reply(ctx, &chat, ask, vec![], true)
             }
             Act::Ai { project, chat, ai } => self.set_chat_ai(&project, &chat, ai),
             Act::Effort(project, saving) => self.set_project_saving(&project, saving),

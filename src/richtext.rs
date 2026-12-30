@@ -198,7 +198,9 @@ fn in_code_span(chars: &[char], i: usize) -> bool {
 /// One short line: for step titles and session names. Removes list markers, checkboxes,
 /// heading marks and emphasis, keeps the first line, cuts at `max` characters.
 pub fn one_line(text: &str, max: usize) -> String {
-    let first = clean(text, 10_000)
+    // Only how it begins is read: a pasted text can be long.
+    let end = text.char_indices().nth(10_000).map_or(text.len(), |(i, _)| i);
+    let first = clean(&text[..end], usize::MAX)
         .lines()
         .find(|l| !l.trim().is_empty())
         .unwrap_or("")
@@ -576,6 +578,8 @@ mod tests {
         );
         assert_eq!(one_line("2. Écrire les tests", 80), "Écrire les tests");
         assert_eq!(one_line(&"a".repeat(20), 10), "aaaaaaaaa…");
+        // Even when its first line is longer than what is read of it.
+        assert_eq!(one_line(&"a".repeat(50_000), 10), "aaaaaaaaa…");
         assert_eq!(
             step_title(
                 "Refaire la page **Orchestration**\navec une barre\n\nen haut",

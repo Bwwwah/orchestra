@@ -3,15 +3,18 @@
 //! conversations (`chat_history`) once, and its file is left as it is. Here too: a message
 //! answered from the exchange alone, for a conversation no AI has kept a session of.
 
-use super::ai_fill::{Answered, QuickAnswer, Slot, spawn};
+use super::ai_fill::{Answered, QuickAnswer, Slot, asked_with, spawn};
 use super::chat_history::{Chats, NO_PROJECT, SavedChat, SavedExchange};
 use super::*;
 use crate::project::{Project, StepStatus};
 use crate::sessions::Tool;
+use crate::sync::Question;
 use crate::sync::openai::OpenAi;
 use crate::sync::talk::{About, Said};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 /// One message of a former conversation, as its file holds it.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -165,7 +168,7 @@ fn said(a: &QuickAnswer) -> Vec<(bool, String)> {
     let last = (&a.question, &a.answer);
     a.earlier
         .iter()
-        .map(|(q, r, _, _)| (q, r))
+        .map(|(q, r, ..)| (q, r))
         .chain(std::iter::once(last))
         .flat_map(|(q, r)| [Some((true, q.clone())), r.clone().ok().map(|r| (false, r))])
         .flatten()
@@ -197,35 +200,54 @@ fn page_and_exchange(page: &str, before: &[(bool, String)]) -> String {
 }
 
 impl NotesApp {
-    /// Sends `message` on the thread `a` of project (or page, or `NO_PROJECT`) `pid`, which has no session to
-    /// carry on: the exchange so far goes with it. None when the page is gone.
+    /// Sends `message` and its `pictures` on the thread `a` of project (or page, or `NO_PROJECT`)
+    /// `pid`, which has no session to carry on: the exchange so far goes with it. `stop`: set
+    /// when the person stops the AI. None when the page is gone.
     pub(super) fn answer_from_thread(
         &self,
         ctx: &egui::Context,
         pid: &str,
         a: &QuickAnswer,
         message: String,
+        pictures: Vec<String>,
+        stop: Arc<AtomicBool>,
     ) -> Option<Slot<Result<Answered, String>>> {
-        let before = said(a);
-        if pid == NO_PROJECT {
-            let before = page_and_exchange("", &before);
+        let mut before = said(a);
+        // Sent again after a failure: once is enough.
+        if a.answer.is_err() && a.question.trim() == message.trim() {
+            before.pop();
+        }
+        let page = self.ws.page(pid);
+        let general = pid == NO_PROJECT;
+        if general || super::ai_fill::outside_project(&self.ws, pid) {
+            let context = if general {
+                String::new()
+            } else {
+                super::chat_context::page_context(&self.ws, pid)
+            };
+            let context = if before.is_empty() {
+                context
+            } else {
+                page_and_exchange(&context, &before)
+            };
             let (tool, model) = (a.tool, a.model.clone());
             return Some(spawn(ctx, move || {
-                let ai = tool.map(|t| (t, model.as_deref()));
-                crate::sync::page::ask_general(&before, &message, None, false, ai, &[])
-                    .map(Answered::from)
+                asked_with(&pictures, &stop, |images| {
+                    let q = Question {
+                        chosen: tool.map(|t| (t, model.as_deref())),
+                        images,
+                        ..Question::new(&message, &stop)
+                    };
+                    let got = if general {
+                        crate::sync::page::ask_general(&context, &q)
+                    } else {
+                        crate::sync::page::ask(&context, &q)
+                    };
+                    got.map(Answered::from)
+                })
             }));
         }
-        let page = self.ws.page(pid)?;
-        if super::ai_fill::outside_project(&self.ws, pid) {
-            let context = super::chat_context::page_context(&self.ws, pid);
-            let context = page_and_exchange(&context, &before);
-            let (tool, model) = (a.tool, a.model.clone());
-            return Some(spawn(ctx, move || {
-                let ai = tool.map(|t| (t, model.as_deref()));
-                crate::sync::page::ask(&context, &message, None, false, ai).map(Answered::from)
-            }));
-        }
+        let page = page?;
         let pr = page.project.as_ref()?;
         let folder = pr.folder.clone();
         let about = About {
@@ -250,13 +272,21 @@ impl NotesApp {
             } else {
                 None
             };
-            crate::sync::talk::reply(&folder, &about, &history, &message, prefer, model.as_ref())
-                .map(|(answer, by)| Answered {
-                    answer,
-                    by,
-                    tool: None,
-                    resume: None,
-                })
+            asked_with(&pictures, &stop, |images| {
+                let q = Question {
+                    prefer,
+                    images,
+                    ..Question::new(&message, &stop)
+                };
+                crate::sync::talk::reply(&folder, &about, &history, &q, model.as_ref()).map(
+                    |(answer, by)| Answered {
+                        answer,
+                        by,
+                        tool: None,
+                        resume: None,
+                    },
+                )
+            })
         }))
     }
 }
@@ -318,7 +348,8 @@ mod tests {
             steps: 0,
             resume: None,
             tool: None,
-            earlier: vec![("Un ?".into(), Ok("Oui.".into()), "Codex".into(), 0)],
+            pictures: vec![],
+            earlier: vec![("Un ?".into(), Ok("Oui.".into()), "Codex".into(), 0, vec![])],
             chat: "c".into(),
             model: None,
         };

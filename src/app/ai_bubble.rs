@@ -747,7 +747,6 @@ impl Bubble {
                                                     .font(typo::text(13.5))
                                                     .text_color(palette::TEXT)
                                                     .frame(egui::Frame::NONE)
-                                                    .char_limit(crate::sync::talk::MESSAGE_MAX)
                                                     .return_key(newline)
                                                     .desired_rows(2)
                                                     .desired_width(f32::INFINITY),
@@ -763,7 +762,14 @@ impl Bubble {
                                         && ui.input(|i| {
                                             i.key_pressed(Key::Enter) && !i.modifiers.shift
                                         });
-                                    let filled = !b.draft.trim().is_empty();
+                                    let over = super::side::too_long(&b.draft);
+                                    let filled = over.is_none() && !b.draft.trim().is_empty();
+                                    if let Some(why) = over {
+                                        let why = RichText::new(why)
+                                            .font(typo::text(typo::CAPTION))
+                                            .color(palette::DANGER);
+                                        ui.add(egui::Label::new(why).wrap());
+                                    }
                                     // Beside the field, at its foot however tall it is.
                                     let foot = egui::pos2(
                                         ui.max_rect().right(),
