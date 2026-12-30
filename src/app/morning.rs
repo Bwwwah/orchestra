@@ -1574,7 +1574,7 @@ impl NotesApp {
             .inner;
         self.ask = ask;
         if let Some(act) = act {
-            self.ask_act(&ctx, act, actions);
+            self.ask_act(&ctx, act, None, actions);
         }
         match asked {
             Some(Asked::Message(id)) => {

@@ -248,9 +248,9 @@ impl NotesApp {
         self.launch_settings = None;
         self.project_settings = Default::default();
         self.sync_dialog = None;
-        self.panel_sessions = None;
         self.ai_session = None;
         self.ask = Default::default();
+        self.ask_tabs.clear();
         self.ai.proposals.clear();
         self.ai.forget_answers();
         // The new space's conversations are read at the next tick.

@@ -1,7 +1,8 @@
-//! A project's conversation with the AI: the field of the first question, then the AI's answer
-//! and the rest of the exchange, with the field to reply under it. It is drawn in the
-//! right-hand panel (`side`), which the floating ball opens (`chrome`). A page that belongs to
-//! no project has its own, without what only a project has (tasks, plan, effort, terminal).
+//! The conversation with the AI about a page that belongs to no project: the field of the first
+//! question, then the AI's answer and the rest of the exchange, with the field to reply under
+//! it. It is drawn in the right-hand panel (`side`), which the floating ball opens. A project's
+//! conversations are in its « Demander à l'IA » tab instead (`ask_ui`), which takes from here
+//! the AIs and models to choose from.
 
 use super::*;
 use crate::sessions::Tool;
@@ -18,8 +19,6 @@ pub(super) fn talk_page(ws: &crate::model::Workspace, cur: &str) -> Option<Strin
 /// A link of a conversation's head.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum HeadLink {
-    /// « Ouvrir dans un terminal »: the answer's session, in the built-in terminal.
-    Terminal,
     /// « Nouvelle conversation ».
     New,
     /// « Historique (n) ▾ ».
@@ -28,18 +27,10 @@ pub(super) enum HeadLink {
 
 /// The links of a conversation's head, from left to right: what can be done with the
 /// exchange, so none before the first answer. `answered`: the AI answered at least once;
-/// `busy`: it is answering; `others`: other kept conversations to take up again; `terminal`:
-/// the answer left a session and the project has the Terminal module.
-pub(super) fn head_links(
-    answered: bool,
-    busy: bool,
-    others: bool,
-    terminal: bool,
-) -> Vec<HeadLink> {
+/// `busy`: it is answering; `others`: other kept conversations to take up again. No terminal:
+/// there, the AI would lose the limits it has outside a project.
+pub(super) fn head_links(answered: bool, busy: bool, others: bool) -> Vec<HeadLink> {
     let mut out = vec![];
-    if answered && terminal {
-        out.push(HeadLink::Terminal);
-    }
     if answered && !busy {
         out.push(HeadLink::New);
     }
@@ -50,38 +41,27 @@ pub(super) fn head_links(
 }
 
 impl NotesApp {
-    /// Show project `pid`'s conversation in the right-hand panel.
+    /// Show the conversation of project (or page) `pid`: the tab of a project's page, the
+    /// right-hand panel elsewhere.
     pub(super) fn show_conversation(&mut self, pid: &str) {
-        self.side_open = true;
-        self.side_tab = 1;
-        // The conversation itself, not the AI's sessions the panel may have shown before.
-        if self.panel_sessions.as_deref() == Some(pid) {
-            self.panel_sessions = None;
+        if self.ws.page(pid).is_some_and(|p| p.project.is_some()) {
+            self.open_ask_tab(pid);
+            return;
         }
+        self.side_open = true;
+        self.side_tab = super::side::CONVERSATION;
     }
 
-    /// Project `pid`'s conversation: its head, then the thread with its reply field, or,
-    /// before any answer, the field for the first question and the earlier conversations.
-    /// `pr` is None for a page that belongs to no project, here as in its parts below.
-    pub(super) fn conversation_view(
-        &mut self,
-        ui: &mut egui::Ui,
-        pid: &str,
-        pr: Option<&crate::project::Project>,
-        t: &Tone,
-    ) {
-        self.conversation_head(ui, pid, pr, t);
+    /// Page `pid`'s conversation: its head, then the thread with its reply field, or, before
+    /// any answer, the field for the first question and the earlier conversations.
+    pub(super) fn conversation_view(&mut self, ui: &mut egui::Ui, pid: &str, t: &Tone) {
+        self.conversation_head(ui, pid, t);
         ui.add_space(6.0);
-        // The thread fills the room down to its reply field, and what follows it (« Proposer
-        // les tâches », « Valider le plan », the effort) stays in view. `thread_view` keeps
-        // 122 px under its thread for the field alone; the links and the effort under it need
-        // about 110 more, plus a bottom margin. Without a project there are none.
-        let under = if pr.is_some() { 140.0 } else { 0.0 };
-        let width = ui.available_width();
-        let room = egui::vec2(width, (ui.available_height() - under).max(200.0));
+        // The thread fills the room down to its reply field.
+        let room = egui::vec2(ui.available_width(), ui.available_height().max(200.0));
         let shown = ui
             .allocate_ui_with_layout(room, egui::Layout::top_down(egui::Align::Min), |ui| {
-                self.thread_view(ui, pid, t, pr.is_some())
+                self.thread_view(ui, pid, t)
             })
             .inner;
         if shown {
@@ -91,56 +71,35 @@ impl NotesApp {
             }
             return;
         }
-        self.first_question(ui, pid, pr, t);
+        self.first_question(ui, pid, t);
     }
 
     /// The AI menu and, under it, what can be done with the whole exchange: the panel is
     /// narrow, the links have a line of their own, from the right.
-    fn conversation_head(
-        &mut self,
-        ui: &mut egui::Ui,
-        pid: &str,
-        pr: Option<&crate::project::Project>,
-        t: &Tone,
-    ) {
+    fn conversation_head(&mut self, ui: &mut egui::Ui, pid: &str, t: &Tone) {
         let busy = self.ai.asking(pid).is_some();
         ui.horizontal(|ui| {
-            self.ai_menu(ui, pid, pr.is_some(), busy, t);
+            self.ai_menu(ui, pid, busy, t);
         });
         // Before the first answer there is no link, so no empty line either.
         if self.ai.answers.contains_key(pid) {
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    self.head_actions(ui, pid, pr, t);
+                    self.head_actions(ui, pid, t);
                 });
             });
         }
     }
 
     /// The links of a conversation's head (`head_links`), drawn in a right-to-left layout.
-    fn head_actions(
-        &mut self,
-        ui: &mut egui::Ui,
-        pid: &str,
-        pr: Option<&crate::project::Project>,
-        t: &Tone,
-    ) {
+    fn head_actions(&mut self, ui: &mut egui::Ui, pid: &str, t: &Tone) {
         let busy = self.ai.asking(pid).is_some();
-        let answer = self.ai.answers.get(pid).cloned();
+        let answer = self.ai.answers.get(pid);
+        let answered = answer.is_some();
+        let shown = answer.map(|a| a.chat.clone()).unwrap_or_default();
         let past = self.past_chats(pid);
-        let shown = answer.as_ref().map(|a| a.chat.clone()).unwrap_or_default();
-        let resume = answer
-            .as_ref()
-            .and_then(|a| a.resume.clone())
-            // Not outside a project: in a terminal, the AI would lose the limits it has there.
-            .filter(|_| pr.is_some_and(|pr| pr.has_module(crate::project::Module::Terminal)));
-        let links = head_links(
-            answer.is_some(),
-            busy,
-            past.iter().any(|c| c.id != shown),
-            resume.is_some(),
-        );
-        for link in links.into_iter().rev() {
+        let others = past.iter().any(|c| c.id != shown);
+        for link in head_links(answered, busy, others).into_iter().rev() {
             match link {
                 HeadLink::History => self.history_menu(ui, pid, &past, &shown, t),
                 HeadLink::New => {
@@ -159,29 +118,6 @@ impl NotesApp {
                         self.thread_draft.clear();
                     }
                 }
-                HeadLink::Terminal => {
-                    let (Some(a), Some(resume)) = (&answer, &resume) else {
-                        continue;
-                    };
-                    if super::projects::quiet_link(
-                        ui,
-                        crate::tr!("Ouvrir dans un terminal", "Open in a terminal"),
-                        t,
-                    )
-                    .on_hover_text(crate::tr!(
-                        "Reprendre cette conversation dans le terminal intégré",
-                        "Carry this conversation on in the built-in terminal"
-                    ))
-                    .clicked()
-                    {
-                        super::term_ui::request(
-                            ui.ctx(),
-                            &super::projects::resume_title(&a.question),
-                            &resume.cwd,
-                            Some(resume.cmd.clone()),
-                        );
-                    }
-                }
             }
         }
     }
@@ -189,7 +125,7 @@ impl NotesApp {
     /// The AIs of this computer a conversation can go to: those installed that the space
     /// allows and that answer questions (Antigravity doesn't yet). Plugged into Orchestra or
     /// not: a question runs their command line, as « Automatique » does.
-    fn chat_tools(&self) -> Vec<Tool> {
+    pub(super) fn chat_tools(&self) -> Vec<Tool> {
         use crate::auto::Agent;
         let installed: Vec<crate::setup::Ai> = self
             .ais
@@ -220,14 +156,7 @@ impl NotesApp {
     /// the first question every AI of this computer can be chosen, with its models, and
     /// « Automatique » (the default); once the conversation has begun its AI stays (its
     /// session can't move to another one) and only its model changes, for the next replies.
-    fn ai_menu(
-        &mut self,
-        ui: &mut egui::Ui,
-        pid: &str,
-        in_project: bool,
-        busy: bool,
-        t: &Tone,
-    ) {
+    fn ai_menu(&mut self, ui: &mut egui::Ui, pid: &str, busy: bool, t: &Tone) {
         // The thread's AI, once it answered.
         let thread = self
             .ai
@@ -258,18 +187,13 @@ impl NotesApp {
                     "Le modèle des prochaines réponses. L'IA d'une conversation commencée ne change pas : « Nouvelle conversation » pour en choisir une autre.",
                     "The model of the next replies. The AI of a conversation under way doesn't change: « New conversation » to choose another one."
                 ),
-                None if !in_project => crate::tr!(
+                None => crate::tr!(
                     "L'IA et le modèle de cette conversation. Automatique : la première IA branchée, avec son modèle par défaut.",
                     "The AI and model of this conversation. Automatic: the first AI plugged in, on its default model."
                 ),
-                None => crate::tr!(
-                    "L'IA et le modèle de cette conversation. Automatique : l'IA qui a travaillé sur le projet, sinon la première branchée, avec son modèle par défaut.",
-                    "The AI and model of this conversation. Automatic: the AI that worked on the project, else the first one plugged in, on its default model."
-                ),
             });
         if btn.clicked() {
-            // The lists are read again each time the menu opens (an AI may have updated its own).
-            ui.ctx().data_mut(|d| d.remove_temp::<Models>(models_key()));
+            reread_models(ui.ctx());
         }
         let tools = match &thread {
             Some((tool, _)) => vec![*tool],
@@ -327,32 +251,12 @@ impl NotesApp {
         let Some(c) = chosen.filter(|c| *c != now) else {
             return;
         };
-        if thread.is_some() {
-            // The conversation goes on with this model, kept with it.
-            if let Some(mut a) = self.ai.answers.get(pid).cloned() {
-                a.model = c.model.clone();
-                if !a.chat.is_empty() {
-                    self.keep_chat(pid, &a);
-                }
-                self.ai.answers.insert(pid.to_string(), a);
-            }
-        }
-        // And the next conversations, until changed.
-        if c == super::ai_fill::ChatAi::default() {
-            self.ai.chat_ai.remove(pid);
-        } else {
-            self.ai.chat_ai.insert(pid.to_string(), c);
-        }
+        let chat = self.ai.answers.get(pid).map(|a| a.chat.clone());
+        self.set_chat_ai(pid, &chat.unwrap_or_default(), c);
     }
 
     /// No answer yet: the question on its way, or the field to ask the first one.
-    fn first_question(
-        &mut self,
-        ui: &mut egui::Ui,
-        pid: &str,
-        pr: Option<&crate::project::Project>,
-        t: &Tone,
-    ) {
+    fn first_question(&mut self, ui: &mut egui::Ui, pid: &str, t: &Tone) {
         if let Some(q) = self.ai.asking(pid).map(String::from) {
             super::side::user_bubble(ui, &q, t);
             ui.add_space(8.0);
@@ -371,33 +275,20 @@ impl NotesApp {
                 .request_repaint_after(std::time::Duration::from_millis(500));
             return;
         }
-        let what = if pr.is_some() {
-            crate::tr!(
-                "Posez une question à l'IA sur ce projet : son avis sur une idée, ce qu'il reste à faire, où en est une partie du travail.",
-                "Ask the AI a question about this project: its opinion on an idea, what is left to do, where a part of the work stands."
-            )
-        } else {
-            crate::tr!(
-                "Posez une question à l'IA sur cette page : un résumé, son avis, une autre façon de le dire. Elle en lit le titre et le texte, sans rien y modifier.",
-                "Ask the AI a question about this page: a summary, its opinion, another way to say it. It reads its title and text, and changes nothing in it."
-            )
-        };
+        let what = crate::tr!(
+            "Posez une question à l'IA sur cette page : un résumé, son avis, une autre façon de le dire. Elle en lit le titre et le texte, sans rien y modifier.",
+            "Ask the AI a question about this page: a summary, its opinion, another way to say it. It reads its title and text, and changes nothing in it."
+        );
         ui.add(egui::Label::new(RichText::new(what).size(13.0).color(t.tertiary)).wrap());
         ui.add_space(10.0);
         if let Some((text, framing)) = first_field(ui, &mut self.thread_draft, t) {
-            let prefer = self
-                .agents
-                .by_project
-                .get(pid)
-                .and_then(|l| l.first())
-                .map(|s| s.tool);
             super::ai_fill::request(
                 ui.ctx(),
                 super::ai_fill::AiReq::Question {
                     page_id: pid.to_string(),
-                    folder: pr.map_or("", |pr| pr.folder.trim()).to_string(),
+                    folder: String::new(),
                     question: text,
-                    prefer,
+                    prefer: None,
                     framing,
                     images: vec![],
                 },
@@ -549,9 +440,14 @@ fn models_key() -> egui::Id {
     egui::Id::unique("conversation-ai-models")
 }
 
+/// The lists are read again: each time a menu opens, an AI may have updated its own since.
+pub(super) fn reread_models(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.remove_temp::<Models>(models_key()));
+}
+
 /// The models `tool` can be started with (id, name), from its own list when it has one, else
 /// the catalog's; those the account's plan leaves out are not offered.
-fn models_of(ctx: &egui::Context, tool: Tool) -> Vec<(String, String)> {
+pub(super) fn models_of(ctx: &egui::Context, tool: Tool) -> Vec<(String, String)> {
     if let Some(m) = ctx.data(|d| {
         d.get_temp::<Models>(models_key())
             .and_then(|m| m.get(tool.name()).cloned())
@@ -571,7 +467,7 @@ fn models_of(ctx: &egui::Context, tool: Tool) -> Vec<(String, String)> {
 }
 
 /// The name of `tool`'s model `id`, as its list gives it; the id itself when it isn't listed.
-fn model_label(ctx: &egui::Context, tool: Tool, id: &str) -> String {
+pub(super) fn model_label(ctx: &egui::Context, tool: Tool, id: &str) -> String {
     models_of(ctx, tool)
         .into_iter()
         .find(|(m, _)| m == id)
@@ -734,18 +630,14 @@ mod tests {
     #[test]
     fn the_head_offers_what_can_be_done_with_the_exchange() {
         // Before any answer: nothing, kept conversations or not.
-        assert_eq!(head_links(false, false, false, false), vec![]);
-        assert_eq!(head_links(false, false, true, true), vec![]);
-        assert_eq!(head_links(false, true, true, true), vec![]);
-        // An answer: a new conversation, the history when there are others, the terminal
-        // when the answer left a session the project can open.
-        assert_eq!(head_links(true, false, false, false), vec![New]);
-        assert_eq!(
-            head_links(true, false, true, true),
-            vec![Terminal, New, History]
-        );
+        assert_eq!(head_links(false, false, false), vec![]);
+        assert_eq!(head_links(false, false, true), vec![]);
+        assert_eq!(head_links(false, true, true), vec![]);
+        // An answer: a new conversation, the history when there are others.
+        assert_eq!(head_links(true, false, false), vec![New]);
+        assert_eq!(head_links(true, false, true), vec![New, History]);
         // While the AI answers, the exchange stays: no new conversation, no history.
-        assert_eq!(head_links(true, true, true, true), vec![Terminal]);
-        assert_eq!(head_links(true, true, false, false), vec![]);
+        assert_eq!(head_links(true, true, true), vec![]);
+        assert_eq!(head_links(true, true, false), vec![]);
     }
 }

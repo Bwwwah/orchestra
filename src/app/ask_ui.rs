@@ -9,8 +9,12 @@
 //!
 //! The dashboard has the field of the new question too (`card`): the same text, pictures and
 //! project, whichever of the two screens they were given on.
+//!
+//! A project's page has the same screen as its second tab (`ask_tab`), on its conversations
+//! only and without a project to choose (`AskUi::scope`). Its new question is its own; the
+//! replies being typed are shared with the main screen.
 
-use super::ai_fill::{AiReq, Asking, request};
+use super::ai_fill::{AiReq, Asking, ChatAi, request};
 use super::chat_history::{Chats, NO_PROJECT, SavedChat, SavedExchange};
 use super::icons::Icon;
 use super::parts::kit;
@@ -18,9 +22,12 @@ use super::parts::kit::menu::{self, Item};
 use super::projects::task_pictures;
 use super::style::{palette, typo};
 use super::*;
+use crate::model::Saving;
+use crate::sessions::Tool;
 use crate::sync::QUESTION_MAX;
 
 mod about;
+mod ai;
 
 /// The list's width, and the conversation's widest.
 const LIST_W: f32 = 280.0;
@@ -49,12 +56,14 @@ enum Open {
 /// The screen's state.
 #[derive(Default)]
 pub struct AskUi {
+    /// The project whose tab this is; None: the main screen, on every project.
+    scope: Option<String>,
     open: Open,
     /// Only this project's conversations (`NO_PROJECT`: the general ones).
     filter: Option<String>,
     /// The project chosen by hand for the new question (`NO_PROJECT`: none), until it is sent.
     project: Option<String>,
-    /// What is typed and not sent, by conversation (« » for the new question).
+    /// What is typed and not sent, by conversation (`new_key` for the new question).
     drafts: HashMap<String, String>,
     /// In a narrow window: the list, in place of the conversation.
     list: bool,
@@ -70,6 +79,13 @@ struct Data<'a> {
     asking: Vec<Asking>,
     /// No AI of this computer can answer.
     no_ai: bool,
+    /// The AIs a new conversation can go to, and the one chosen for each project's next.
+    tools: Vec<Tool>,
+    chosen: &'a HashMap<String, ChatAi>,
+    /// The effort a project's next sessions will put in.
+    effort: &'a dyn Fn(&str) -> Saving,
+    /// How many sessions the AIs have in the folder of the project whose tab this is.
+    sessions: usize,
 }
 
 /// What a click asks, done once the screen is drawn.
@@ -94,6 +110,22 @@ pub(super) enum Act {
     /// The « Liste détaillée » of the project's tasks, where the steps proposed wait.
     Tasks(String),
     Terminal(String),
+    /// The AI and model of a conversation (`chat`), or of the project's next one (« »).
+    Ai {
+        project: String,
+        chat: String,
+        ai: ChatAi,
+    },
+    /// The AI proposes the tasks of the plan agreed on in this conversation.
+    ProposeTasks(String),
+    /// The AI writes that plan into the project's notes.
+    WritePlan(String),
+    /// The effort of a project's next sessions.
+    Effort(String, Saving),
+    /// The session of the AI that answered this conversation, in the right-hand panel.
+    Session(String),
+    /// The AIs' own sessions in the project's folder, there too.
+    Sessions,
     Forget(String),
     PlugAi,
     /// « Nouveau projet… », from the idea written.
@@ -105,8 +137,9 @@ pub(super) enum Act {
 struct Row {
     open: Open,
     title: String,
-    /// « Orchestra · il y a 2 h ».
+    /// « Orchestra · il y a 2 h », and the date alone, enough in a project's tab.
     under: String,
+    when: String,
     /// What it gave, else how many exchanges it has.
     foot: String,
     gave: bool,
@@ -158,6 +191,7 @@ impl Data<'_> {
                     open: Open::Asking(a.project.clone()),
                     title: crate::richtext::one_line(&a.question, 120),
                     under: name,
+                    when: chrome::relative_time(crate::model::now_ms()),
                     foot: answering().into(),
                     gave: false,
                     busy: true,
@@ -180,10 +214,12 @@ impl Data<'_> {
                 1 => crate::tr!("1 échange", "1 exchange").to_string(),
                 n => crate::trf!("{n} échanges", "{n} exchanges"),
             };
+            let when = chrome::relative_time(c.at);
             out.push(Row {
                 open: Open::Chat(c.id.clone()),
                 title: crate::richtext::one_line(c.title(), 120),
-                under: format!("{name} · {}", chrome::relative_time(c.at)),
+                under: format!("{name} · {when}"),
+                when,
                 foot,
                 gave: !gave.is_empty(),
                 busy,
@@ -192,10 +228,13 @@ impl Data<'_> {
         out
     }
 
-    /// The project a new question is about: the one chosen by hand, else the one its text
-    /// names, else the filter's, else the last one asked about, else the first one.
-    /// `NO_PROJECT` when it was chosen, or when there is no project.
+    /// The project a new question is about: the tab's, else the one chosen by hand, else the
+    /// one its text names, else the filter's, else the last one asked about, else the first
+    /// one. `NO_PROJECT` when it was chosen, or when there is no project.
     fn target(&self, state: &AskUi) -> String {
+        if let Some(tab) = &state.scope {
+            return tab.clone();
+        }
         let project = |id: &str| self.page(id).is_some_and(|p| p.project.is_some());
         let there = |id: &String| id == NO_PROJECT || project(id);
         let text = state.drafts.get("").map_or("", |t| t);
@@ -218,10 +257,29 @@ impl Data<'_> {
 }
 
 impl AskUi {
+    /// The tab of project `pid`.
+    fn of(pid: &str) -> Self {
+        Self {
+            scope: Some(pid.into()),
+            ..Self::default()
+        }
+    }
+
+    /// Whose conversations are listed; None: every project's.
+    fn listed(&self) -> Option<&str> {
+        self.scope.as_deref().or(self.filter.as_deref())
+    }
+
+    /// The new question's name among the drafts: « » on the main screen, the project's id in
+    /// its tab.
+    fn new_key(&self) -> String {
+        self.scope.clone().unwrap_or_default()
+    }
+
     /// Shows `open`, the cursor in its field.
     fn show(&mut self, open: Open) {
         // A choice made by hand stays with the text not sent yet.
-        if open == Open::New && !self.drafts.contains_key("") {
+        if open == Open::New && !self.drafts.contains_key(&self.new_key()) {
             self.project = None;
         }
         self.open = open;
@@ -289,10 +347,10 @@ fn my_questions() -> &'static str {
     crate::tr!("Mes questions", "My questions")
 }
 
-/// The name the pictures of the new question are kept under until it is sent, one per space:
-/// their files are in the space's folder.
-fn pictures_key() -> String {
-    format!("question-{}", crate::store::space_id())
+/// The name the pictures of the new question `key` (`AskUi::new_key`) are kept under until it
+/// is sent, one per space: their files are in the space's folder.
+fn pictures_key(key: &str) -> String {
+    format!("question-{}{key}", crate::store::space_id())
 }
 
 /// Words on as many lines as needed.
@@ -362,8 +420,9 @@ fn head(ui: &mut egui::Ui, state: &mut AskUi, data: &Data) {
     });
 }
 
-/// A row of the list. True when clicked.
-fn row(ui: &mut egui::Ui, r: &Row, on: bool) -> bool {
+/// A row of the list, without its project in a project's tab (`tab`). True when clicked.
+fn row(ui: &mut egui::Ui, r: &Row, on: bool, tab: bool) -> bool {
+    let under = if tab { &r.when } else { &r.under };
     let size = egui::vec2(ui.available_width(), ROW_H);
     let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
     let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
@@ -385,7 +444,7 @@ fn row(ui: &mut egui::Ui, r: &Row, on: bool) -> bool {
     };
     let lines = [
         (&r.title, typo::medium(13.5), palette::TEXT, 10.0),
-        (&r.under, typo::text(12.0), palette::TEXT_SECOND, 30.0),
+        (under, typo::text(12.0), palette::TEXT_SECOND, 30.0),
         (&r.foot, typo::text(12.0), foot, 48.0),
     ];
     for (text, font, ink, y) in lines {
@@ -393,14 +452,15 @@ fn row(ui: &mut egui::Ui, r: &Row, on: bool) -> bool {
         job.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() - 24.0).max(1.0));
         p.galley(rect.min + egui::vec2(12.0, y), p.layout_job(job), ink);
     }
-    let said = format!("{}, {}, {}", r.title, r.under, r.foot);
+    let said = format!("{}, {under}, {}", r.title, r.foot);
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &said));
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked()
 }
 
-/// « Nouvelle question », then the conversations.
-fn list(ui: &mut egui::Ui, state: &mut AskUi, data: &Data) {
+/// « Nouvelle question », the way to the AIs' own sessions, then the conversations.
+fn list(ui: &mut egui::Ui, state: &mut AskUi, data: &Data) -> Option<Act> {
+    let mut act = None;
     ui.horizontal(|ui| {
         // Aligned on the rows' words.
         ui.add_space(12.0);
@@ -408,27 +468,54 @@ fn list(ui: &mut egui::Ui, state: &mut AskUi, data: &Data) {
             state.show(Open::New);
         }
     });
+    if state.scope.is_some() && data.sessions > 0 {
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.add_space(12.0);
+            let n = data.sessions;
+            let label = crate::trf!("Sessions de l'IA ({n})", "The AI's sessions ({n})");
+            if hinted_button(
+                ui,
+                &label,
+                crate::tr!(
+                    "La dernière session Claude Code ou Codex du dossier du projet, dans le volet de droite ; tu lui écris par son terminal.",
+                    "The latest Claude Code or Codex session of the project's folder, in the right-hand panel; you write to it through its terminal."
+                ),
+            ) {
+                act = Some(Act::Sessions);
+            }
+        });
+    }
     ui.add_space(8.0);
-    let rows = data.rows(state.filter.as_deref());
+    let rows = data.rows(state.listed());
     if rows.is_empty() {
         let none = crate::tr!(
             "Tes questions et leurs réponses resteront ici.",
             "Your questions and their answers will stay here."
         );
         words(ui, none, typo::text(13.0), palette::TEXT_FAINT);
-        return;
+        return act;
     }
+    let tab = state.scope.is_some();
     ui.spacing_mut().item_spacing.y = 4.0;
     egui::ScrollArea::vertical()
         .id_salt("ask-list")
         .auto_shrink([false, false])
         .show_rows(ui, ROW_H, rows.len(), |ui, seen| {
             for r in &rows[seen] {
-                if row(ui, r, state.open == r.open) {
+                if row(ui, r, state.open == r.open, tab) {
                     state.show(r.open.clone());
                 }
             }
         });
+    act
+}
+
+/// A discreet button that says more under the pointer. True when clicked.
+fn hinted_button(ui: &mut egui::Ui, label: &str, hint: &str) -> bool {
+    let r = ui.scope(|ui| super::team_talk::small_button(ui, label));
+    r.response.on_hover_text(hint);
+    r.inner
 }
 
 /// What the person asked, in a bubble on the right.
@@ -507,8 +594,8 @@ fn wait(ui: &mut egui::Ui) {
     ui.ctx().request_repaint_after(Duration::from_millis(500));
 }
 
-/// Over a conversation: its first question, its project, and « … ».
-fn chat_head(ui: &mut egui::Ui, c: &SavedChat, data: &Data, busy: bool) -> Option<Act> {
+/// Over a conversation: its first question, its project (not in its own `tab`), and « … ».
+fn chat_head(ui: &mut egui::Ui, c: &SavedChat, data: &Data, busy: bool, tab: bool) -> Option<Act> {
     let mut act = None;
     let name = data.name(&c.project)?;
     let page = data.page(&c.project);
@@ -530,7 +617,7 @@ fn chat_head(ui: &mut egui::Ui, c: &SavedChat, data: &Data, busy: bool) -> Optio
                     Some(_) => crate::tr!("Ouvrir le projet", "Open the project"),
                     None => crate::tr!("Ouvrir la page", "Open the page"),
                 };
-                if page.is_some() && m.item(Item::new(open).icon(Icon::Page)) {
+                if !tab && page.is_some() && m.item(Item::new(open).icon(Icon::Page)) {
                     act = Some(Act::OpenProject(c.project.clone()));
                 }
                 // Not outside a project: in a terminal, the AI would lose its limits.
@@ -541,6 +628,32 @@ fn chat_head(ui: &mut egui::Ui, c: &SavedChat, data: &Data, busy: bool) -> Optio
                     if m.item(Item::new(label).icon(Icon::Code)) {
                         act = Some(Act::Terminal(c.id.clone()));
                     }
+                }
+                // The panel it shows in is beside the project's page only.
+                if tab && c.resume.is_some() {
+                    let label = crate::tr!("Voir la session de l'IA", "See the AI's session");
+                    if m.item(Item::new(label).icon(Icon::Sparkle)) {
+                        act = Some(Act::Session(c.id.clone()));
+                    }
+                }
+                if project.is_some() {
+                    m.separator();
+                    let now = (data.effort)(&c.project);
+                    let label = crate::tr!(
+                        "Effort des prochaines sessions",
+                        "Effort of the next sessions"
+                    );
+                    let help = crate::tr!(
+                        "Économe : modèle plus léger et peu de réflexion. Qualité : modèle plus haut et plus de réflexion. Gardé pour les prochaines sessions du projet.",
+                        "Economical: lighter model and little thinking. Quality: higher model and more thinking. Kept for the project's next sessions."
+                    );
+                    m.sub(Item::new(label).value(now.label()).help(help), |m| {
+                        for s in Saving::ALL {
+                            if m.choice(Item::new(s.label()), s == now) {
+                                act = Some(Act::Effort(c.project.clone(), s));
+                            }
+                        }
+                    });
                 }
                 m.separator();
                 let forget = crate::tr!("Supprimer la conversation", "Delete the conversation");
@@ -561,26 +674,35 @@ fn chat_head(ui: &mut egui::Ui, c: &SavedChat, data: &Data, busy: bool) -> Optio
                 let title = crate::richtext::one_line(c.title(), 200);
                 let title = RichText::new(title).font(typo::semibold(15.0)).color(palette::TEXT);
                 ui.add(egui::Label::new(title).truncate());
-                about_line(ui, &c.project, &name);
+                if tab {
+                    let when = RichText::new(chrome::relative_time(c.at));
+                    let when = when.font(typo::text(12.0)).color(palette::TEXT_SECOND);
+                    ui.label(when);
+                } else {
+                    about_line(ui, &c.project, &name);
+                }
             });
         },
     );
     act
 }
 
-/// Before any question: what this screen is for.
-fn welcome(ui: &mut egui::Ui) {
+/// Before any question: what this screen, or a project's `tab`, is for.
+fn welcome(ui: &mut egui::Ui, tab: bool) {
     ui.add_space((ui.available_height() * 0.22).clamp(8.0, 180.0));
     words(ui, invite(), typo::title(22.0), palette::TEXT);
-    words(
-        ui,
+    let what = if tab {
+        crate::tr!(
+            "L'IA lit ce projet et donne son avis. Elle ne modifie rien : tu décides de la suite.",
+            "The AI reads this project and gives its opinion. It changes nothing: you decide what comes next."
+        )
+    } else {
         crate::tr!(
             "L'IA lit le projet choisi et donne son avis. Elle ne modifie rien : tu décides de la suite.",
             "The AI reads the project chosen and gives its opinion. It changes nothing: you decide what comes next."
-        ),
-        typo::text(typo::TEXT),
-        palette::TEXT_SECOND,
-    );
+        )
+    };
+    words(ui, what, typo::text(typo::TEXT), palette::TEXT_SECOND);
 }
 
 /// What a field sends to.
@@ -657,11 +779,11 @@ fn project_choice(
 fn field(ui: &mut egui::Ui, state: &mut AskUi, data: &Data, to: To) -> Option<Act> {
     let mut act = None;
     let board = matches!(to, To::Board(_));
+    let first = !matches!(to, To::Chat(_));
     let (key, project) = match &to {
-        To::New(p) | To::Board(p) => (String::new(), p.clone()),
+        To::New(p) | To::Board(p) => (state.new_key(), p.clone()),
         To::Chat(c) => (c.id.clone(), c.project.clone()),
     };
-    let first = key.is_empty();
     // The dashboard leads to the conversations kept, whether a question can be sent or not.
     let kept = |ui: &mut egui::Ui| {
         (board && kit::button(ui, my_questions(), false).clicked()).then_some(Act::Questions)
@@ -756,7 +878,7 @@ fn field(ui: &mut egui::Ui, state: &mut AskUi, data: &Data, to: To) -> Option<Ac
             let enter = edit.has_focus()
                 && ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift);
             // Pictures go with the first question only.
-            let pictures_key = pictures_key();
+            let pictures_key = pictures_key(&key);
             let (mut pictures, coming) = if first {
                 task_pictures::joined(ui, &pictures_key, edit.id)
             } else {
@@ -781,9 +903,28 @@ fn field(ui: &mut egui::Ui, state: &mut AskUi, data: &Data, to: To) -> Option<Ac
                 // Short of room, a button goes to the next line rather than cut its words.
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                 if first {
-                    act = project_choice(ui, state, data, &project, &name, &draft);
+                    if state.scope.is_none() {
+                        act = project_choice(ui, state, data, &project, &name, &draft);
+                    }
                     let image = kit::button(ui, crate::tr!("Image", "Picture"), false);
                     task_pictures::choices(image, &pictures_key);
+                }
+                // On the dashboard, the short way; not while a reply is on its way either,
+                // which comes back with the model it was asked of.
+                if !board && (first || asked.is_none()) {
+                    let kept = match &to {
+                        To::Chat(c) => Some(ai::of(c)).filter(|ai| ai.tool.is_some()),
+                        _ => None,
+                    };
+                    let next = || data.chosen.get(&project).cloned().unwrap_or_default();
+                    let (begun, now) = (kept.is_some(), kept.unwrap_or_else(next));
+                    if let Some(ai) = ai::choice(ui, &now, begun, &data.tools) {
+                        act = Some(Act::Ai {
+                            project: project.clone(),
+                            chat: if first { String::new() } else { key.clone() },
+                            ai,
+                        });
+                    }
                 }
                 act = act.take().or(kept(ui));
                 // The rest of the row, at once: in a `Ui` of its own, a button wouldn't go to
@@ -836,6 +977,7 @@ fn field(ui: &mut egui::Ui, state: &mut AskUi, data: &Data, to: To) -> Option<Ac
 /// The conversation opened (or the new question), and the field under it.
 fn conversation(ui: &mut egui::Ui, state: &mut AskUi, data: &Data) -> Option<Act> {
     let open = state.open.clone();
+    let tab = state.scope.is_some();
     let chat = match &open {
         Open::Chat(id) => data.chats.get(id),
         _ => None,
@@ -858,7 +1000,7 @@ fn conversation(ui: &mut egui::Ui, state: &mut AskUi, data: &Data) -> Option<Act
     act = act.or(foot.inner);
     if let Some(c) = chat {
         let busy = data.asked(&c.project).is_some_and(|a| a.chat == c.id);
-        act = act.or(column(ui, |ui| chat_head(ui, c, data, busy)));
+        act = act.or(column(ui, |ui| chat_head(ui, c, data, busy, tab)));
     }
     let salt = match &open {
         Open::New => "",
@@ -873,7 +1015,9 @@ fn conversation(ui: &mut egui::Ui, state: &mut AskUi, data: &Data) -> Option<Act
                 (_, Some(c)) => thread(ui, c, data),
                 (Open::Asking(pid), _) => {
                     if let Some(a) = data.asked(pid) {
-                        about_line(ui, pid, &data.name(pid).unwrap_or_default());
+                        if !tab {
+                            about_line(ui, pid, &data.name(pid).unwrap_or_default());
+                        }
                         question(ui, &a.question);
                         ui.add_space(6.0);
                         wait(ui);
@@ -881,7 +1025,7 @@ fn conversation(ui: &mut egui::Ui, state: &mut AskUi, data: &Data) -> Option<Act
                     None
                 }
                 _ => {
-                    welcome(ui);
+                    welcome(ui, tab);
                     None
                 }
             })
@@ -918,21 +1062,69 @@ fn thread(ui: &mut egui::Ui, c: &SavedChat, data: &Data) -> Option<Act> {
             chat: c.id.clone(),
             text: e.question.clone(),
         });
+    } else if asked.is_none()
+        && in_project
+        && !data.no_ai
+        && c.exchanges.last().is_some_and(|e| !e.failed)
+    {
+        act = act.or(agreed(ui, &c.id));
     }
     act
 }
 
-/// The whole screen.
+/// Once the idea is agreed on, under the last answer of conversation `chat`: its tasks, to
+/// tick before any is added, and its plan in the project's notes.
+fn agreed(ui: &mut egui::Ui, chat: &str) -> Option<Act> {
+    let mut act = None;
+    ui.horizontal(|ui| {
+        if hinted_button(
+            ui,
+            crate::tr!("Proposer les tâches", "Propose the tasks"),
+            crate::tr!(
+                "L'IA propose les tâches de ce plan ; tu coches celles à ajouter au projet.",
+                "The AI proposes this plan's tasks; you tick the ones to add to the project."
+            ),
+        ) {
+            act = Some(Act::ProposeTasks(chat.into()));
+        }
+        if hinted_button(
+            ui,
+            crate::tr!("Valider le plan", "Validate the plan"),
+            crate::tr!(
+                "L'IA écrit l'objectif, le périmètre et le hors périmètre dans les notes du projet.",
+                "The AI writes the goal, scope and out-of-scope into the project's notes."
+            ),
+        ) {
+            act = Some(Act::WritePlan(chat.into()));
+        }
+    });
+    act
+}
+
+/// The whole screen, or a project's tab: without the screen's name nor the filter.
 fn screen(ui: &mut egui::Ui, state: &mut AskUi, data: &Data) -> Option<Act> {
     state.settle(data);
     let beside = ui.available_width() >= BESIDE_FROM;
     let side = margin(ui.available_width()) as i8;
+    let tab = state.scope.is_some();
+    let above = egui::Margin::symmetric(
+        side,
+        if !tab {
+            14
+        } else if beside {
+            0
+        } else {
+            6
+        },
+    );
     egui::Panel::top("ask-head")
         .resizable(false)
         .show_separator_line(false)
-        .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(side, 14)))
+        .frame(egui::Frame::new().inner_margin(above))
         .show(ui, |ui| {
-            head(ui, state, data);
+            if !tab {
+                head(ui, state, data);
+            }
             if !beside {
                 ui.add_space(4.0);
                 let label = if state.list {
@@ -945,25 +1137,44 @@ fn screen(ui: &mut egui::Ui, state: &mut AskUi, data: &Data) -> Option<Act> {
                 }
             }
         });
+    let mut act = None;
     if beside {
-        egui::Panel::left("ask-list")
+        act = egui::Panel::left("ask-list")
             .exact_size(LIST_W)
             .resizable(false)
             .show_separator_line(false)
             .frame(egui::Frame::new().inner_margin(egui::Margin {
-                left: 12,
+                // A page has its own margin.
+                left: if tab { 0 } else { 12 },
                 right: 8,
                 top: 0,
                 bottom: 14,
             }))
-            .show(ui, |ui| list(ui, state, data));
+            .show(ui, |ui| list(ui, state, data))
+            .inner;
     } else if state.list {
-        egui::Frame::new()
+        return egui::Frame::new()
             .inner_margin(egui::Margin::symmetric(14, 0))
-            .show(ui, |ui| list(ui, state, data));
-        return None;
+            .show(ui, |ui| list(ui, state, data))
+            .inner;
     }
-    conversation(ui, state, data)
+    act.or(conversation(ui, state, data))
+}
+
+/// Where the tab of project `pid` is drawn: dark only, on a page that follows the theme.
+fn dark_place(ui: &mut egui::Ui, room: egui::Rect, pid: &str) -> egui::Ui {
+    // A scroll area fades its text into the fill of the frame around it, not into the style's.
+    let frame = egui::Frame::new().fill(palette::BG);
+    let info = egui::UiStackInfo::new(egui::UiKind::Frame).with_frame(frame);
+    let place = egui::UiBuilder::new()
+        .id_salt(("ask-tab", pid))
+        .ui_stack_info(info)
+        .max_rect(room);
+    let mut ui = ui.new_child(place);
+    ui.set_clip_rect(ui.clip_rect().intersect(room));
+    ui.painter().rect_filled(room, 12.0, palette::BG);
+    super::style::skin(&mut ui);
+    ui
 }
 
 impl NotesApp {
@@ -978,30 +1189,96 @@ impl NotesApp {
         ui.painter().rect_filled(full, 0.0, palette::BG);
         super::style::skin(ui);
         let mut state = std::mem::take(&mut self.ask);
+        let act = self.ask_draw(ui, &mut state);
+        self.ask = state;
+        if let Some(act) = act {
+            self.ask_act(ui.ctx(), act, None, actions);
+        }
+    }
+
+    /// The same screen as the tab of project `pid`, over the `room` its page leaves it.
+    pub(super) fn ask_tab(
+        &mut self,
+        ui: &mut egui::Ui,
+        room: egui::Rect,
+        pid: &str,
+        actions: &mut Vec<Action>,
+    ) {
+        let mut ui = dark_place(ui, room, pid);
+        let ui = &mut ui;
+        let mut state = std::mem::take(self.asker(Some(pid)));
+        state.drafts = std::mem::take(&mut self.ask.drafts);
+        let act = self.ask_draw(ui, &mut state);
+        self.ask.drafts = std::mem::take(&mut state.drafts);
+        *self.asker(Some(pid)) = state;
+        if let Some(act) = act {
+            self.ask_act(ui.ctx(), act, Some(pid), actions);
+        }
+    }
+
+    /// The state of the main screen, or of project `tab`'s tab.
+    fn asker(&mut self, tab: Option<&str>) -> &mut AskUi {
+        match tab {
+            Some(pid) => {
+                let new = || AskUi::of(pid);
+                self.ask_tabs.entry(pid.to_string()).or_insert_with(new)
+            }
+            None => &mut self.ask,
+        }
+    }
+
+    fn ask_draw(&mut self, ui: &mut egui::Ui, state: &mut AskUi) -> Option<Act> {
         // The first answer is there: the question has its conversation now.
         if let Open::Asking(pid) = &state.open
             && self.ai.asking(pid).is_none()
         {
-            state.open = match self.ai.answers.get(pid) {
-                Some(a) if !a.chat.is_empty() => Open::Chat(a.chat.clone()),
-                _ => Open::New,
-            };
+            state.open = self.ask_latest(pid);
         }
         self.chats();
-        let act = self.with_ask_data(|data| screen(ui, &mut state, data));
-        self.ask = state;
-        if let Some(act) = act {
-            self.ask_act(ui.ctx(), act, actions);
+        let tab = state.scope.clone();
+        self.with_ask_data(tab.as_deref(), |data| screen(ui, state, data))
+    }
+
+    /// Where project `pid`'s exchange with the AI is: the question on its way, else its thread.
+    fn ask_latest(&self, pid: &str) -> Open {
+        let asking = self.ai.askings().into_iter().find(|a| a.project == pid);
+        let chat = match asking {
+            Some(a) if a.chat.is_empty() => return Open::Asking(pid.into()),
+            Some(a) => a.chat,
+            None => match self.ai.answers.get(pid) {
+                Some(a) => a.chat.clone(),
+                None => String::new(),
+            },
+        };
+        if chat.is_empty() {
+            Open::New
+        } else {
+            Open::Chat(chat)
         }
     }
 
-    fn with_ask_data<R>(&self, show: impl FnOnce(&Data) -> R) -> R {
+    /// Opens project `pid`'s page on its « Demander à l'IA » tab, on its latest exchange.
+    pub(super) fn open_ask_tab(&mut self, pid: &str) {
+        self.chats();
+        let open = self.ask_latest(pid);
+        self.asker(Some(pid)).show(open);
+        projects::show_ask(&self.ctx, pid);
+        self.navigate(pid.to_string());
+    }
+
+    /// `tab`: the project whose tab is drawn, if not the main screen or the dashboard.
+    fn with_ask_data<R>(&self, tab: Option<&str>, show: impl FnOnce(&Data) -> R) -> R {
         let none = Chats::default();
+        let sessions = tab.and_then(|pid| self.agents.by_project.get(pid));
         show(&Data {
             ws: &self.ws,
             chats: self.ai.chats.as_ref().unwrap_or(&none),
             asking: self.ai.askings(),
             no_ai: self.ais.none_plugged(),
+            tools: self.chat_tools(),
+            chosen: &self.ai.chat_ai,
+            effort: &|pid| self.project_saving(pid),
+            sessions: sessions.map_or(0, Vec::len),
         })
     }
 
@@ -1009,11 +1286,37 @@ impl NotesApp {
     /// for `ask_act`.
     pub(super) fn ask_card(&self, ui: &mut egui::Ui, ask: &mut AskUi) -> Option<Act> {
         super::style::skin(ui);
-        self.with_ask_data(|data| card(ui, ask, data))
+        self.with_ask_data(None, |data| card(ui, ask, data))
     }
 
-    /// Does what a click asked, here or on the dashboard's card.
-    pub(super) fn ask_act(&mut self, ctx: &egui::Context, act: Act, actions: &mut Vec<Action>) {
+    /// Sends `text` in conversation `chat`; `plan`: it asks for the plan, written in the
+    /// project's notes. Not while the project's AI answers.
+    fn ask_reply(&mut self, ctx: &egui::Context, chat: &str, text: String, plan: bool) {
+        let Some(c) = self.chats().get(chat) else {
+            return;
+        };
+        let (project, thread) = (c.project.clone(), c.to_answer());
+        if self.ai.asking(&project).is_some() {
+            return;
+        }
+        // The project's thread becomes this conversation, everywhere.
+        if self.ai.answers.get(&project).is_none_or(|a| a.chat != chat)
+            && let Some(a) = thread
+        {
+            self.ai.answers.insert(project.clone(), a);
+        }
+        super::side::reply(ctx, &project, text, plan);
+        ctx.request_repaint();
+    }
+
+    /// Does what a click asked, here, in the tab of project `tab` or on the dashboard's card.
+    pub(super) fn ask_act(
+        &mut self,
+        ctx: &egui::Context,
+        act: Act,
+        tab: Option<&str>,
+        actions: &mut Vec<Action>,
+    ) {
         match act {
             Act::Questions => {
                 self.ask.list = true;
@@ -1046,26 +1349,32 @@ impl NotesApp {
                         images,
                     },
                 );
-                self.ask.show(Open::Asking(project));
-                self.view = View::Ask;
+                self.asker(tab).show(Open::Asking(project));
+                if tab.is_none() {
+                    self.view = View::Ask;
+                }
                 ctx.request_repaint();
             }
-            Act::Reply { chat, text } => {
-                let Some(c) = self.chats().get(&chat) else {
-                    return;
-                };
-                let (project, thread) = (c.project.clone(), c.to_answer());
-                if self.ai.asking(&project).is_some() {
-                    return;
+            Act::Reply { chat, text } => self.ask_reply(ctx, &chat, text, false),
+            Act::ProposeTasks(chat) => {
+                self.ask_reply(ctx, &chat, crate::sync::plan_steps_request(), false)
+            }
+            Act::WritePlan(chat) => {
+                self.ask_reply(ctx, &chat, crate::sync::plan_request().to_string(), true)
+            }
+            Act::Ai { project, chat, ai } => self.set_chat_ai(&project, &chat, ai),
+            Act::Effort(project, saving) => self.set_project_saving(&project, saving),
+            Act::Session(id) => {
+                let c = self.chats().get(&id);
+                if let Some((c, r)) = c.and_then(|c| Some((c, c.resume.clone()?))) {
+                    let title = projects::resume_title(c.title());
+                    super::side::open_session(ctx, &c.project, &title, r);
                 }
-                // The project's thread becomes this conversation, everywhere.
-                if self.ai.answers.get(&project).is_none_or(|a| a.chat != chat)
-                    && let Some(a) = thread
-                {
-                    self.ai.answers.insert(project.clone(), a);
-                }
-                super::side::reply(ctx, &project, text);
-                ctx.request_repaint();
+            }
+            Act::Sessions => {
+                self.ai_session = None;
+                self.side_open = true;
+                self.side_tab = super::side::SESSIONS;
             }
             Act::OpenProject(id) => actions.push(Action::Open(id)),
             Act::Tasks(id) => {
@@ -1084,7 +1393,7 @@ impl NotesApp {
                     self.forget_chat(&pid, &id);
                 }
                 self.ask.drafts.remove(&id);
-                self.ask.show(Open::New);
+                self.asker(tab).show(Open::New);
             }
             Act::PlugAi => self.open_settings(SettingsTab::Ai),
             Act::NewProject(idea) => {

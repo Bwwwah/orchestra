@@ -12,6 +12,9 @@ struct S {
     act: Option<Act>,
     /// The dashboard's card in place of the screen.
     board: bool,
+    tools: Vec<Tool>,
+    chosen: HashMap<String, ChatAi>,
+    sessions: usize,
 }
 
 fn exchange(q: &str, a: &str) -> SavedExchange {
@@ -60,6 +63,9 @@ fn space() -> (S, [String; 3]) {
         state: AskUi::default(),
         act: None,
         board: false,
+        tools: vec![],
+        chosen: HashMap::new(),
+        sessions: 0,
     };
     (s, [site, atelier, page])
 }
@@ -78,6 +84,10 @@ fn harness(s: S, w: f32, h: f32) -> Harness<'static, S> {
                 chats: &s.chats,
                 asking: s.asking.clone(),
                 no_ai: s.no_ai,
+                tools: s.tools.clone(),
+                chosen: &s.chosen,
+                effort: &|_| Default::default(),
+                sessions: s.sessions,
             };
             let act = if s.board {
                 card(ui, &mut s.state, &data)
@@ -121,6 +131,10 @@ fn data(s: &S) -> Data<'_> {
         chats: &s.chats,
         asking: s.asking.clone(),
         no_ai: s.no_ai,
+        tools: s.tools.clone(),
+        chosen: &s.chosen,
+        effort: &|_| Default::default(),
+        sessions: s.sessions,
     }
 }
 
@@ -655,4 +669,187 @@ fn without_a_project_or_an_ai_the_field_says_what_to_do() {
     write(&mut h, "Par quoi commencer ?");
     click(&mut h, "Demander");
     assert!(matches!(&h.state().act, Some(Act::Ask { project, .. }) if project == NO_PROJECT));
+}
+
+/// The screen as the « Demander à l'IA » tab of project « Site ».
+fn tab(w: f32, h: f32) -> (Harness<'static, S>, [String; 3]) {
+    let (mut s, ids) = space();
+    s.chats.chats[0].tool = Tool::ClaudeCode.name().into();
+    s.chats.chats[0].resume = Some(crate::sync::Resume {
+        session: "s1".into(),
+        cwd: "/tmp/site".into(),
+        cmd: "claude --resume s1".into(),
+    });
+    s.state = AskUi::of(&ids[0]);
+    (harness(s, w, h), ids)
+}
+
+#[test]
+fn a_project_s_tab_has_its_conversations_only_and_no_project_to_choose() {
+    let (mut h, [site, atelier, _]) = tab(1300.0, 600.0);
+    // One asked elsewhere (the main screen, the dashboard) is there.
+    h.get_by(|n| {
+        n.label()
+            .is_some_and(|l| l.starts_with("Faut-il un thème clair ?, "))
+    });
+    assert!(
+        h.query_by_label_contains("Par quoi commencer ?, ")
+            .is_none()
+    );
+    assert!(h.query_by_label("Tous les projets ▾").is_none());
+    assert!(!on_project(&h, "Site") && !on_project(&h, "Atelier"));
+    // Whatever the text names, and whatever is chosen on the main screen.
+    write(&mut h, "Comme dans l'atelier ?");
+    click(&mut h, "Demander");
+    let asked = h.state_mut().act.take();
+    assert!(
+        matches!(&asked, Some(Act::Ask { project, .. }) if *project == site),
+        "{asked:?}"
+    );
+    // Its question on its way, then another project's: only the first one shows.
+    h.state_mut().asking = vec![
+        asking(&site, "Et là ?", ""),
+        asking(&atelier, "Ailleurs ?", ""),
+    ];
+    h.run_steps(4);
+    h.get_by_label_contains("Et là ?, ");
+    assert!(h.query_by_label_contains("Ailleurs ?").is_none());
+    // In a conversation, nothing says the project again nor leads to it.
+    open(&mut h, "Faut-il un thème clair ?");
+    h.get_by_label("Réponse à c1");
+    assert!(h.query_by_label("Site").is_none());
+    h.get_by_label("Autres actions").click();
+    h.run_steps(24);
+    assert!(h.query_by_label("Ouvrir le projet").is_none());
+    h.get_by_label("Continuer dans un terminal").click();
+    h.run_steps(24);
+    assert_eq!(h.state().act, Some(Act::Terminal("c1".into())));
+}
+
+#[test]
+fn a_new_question_of_the_tab_is_not_the_main_screen_s() {
+    let (mut h, [site, ..]) = tab(1300.0, 600.0);
+    write(&mut h, "Pour ce projet ?");
+    // The replies being typed are the same everywhere, by conversation.
+    open(&mut h, "Faut-il un thème clair ?");
+    write(&mut h, "Et en sombre ?");
+    let drafts = std::mem::take(&mut h.state_mut().state.drafts);
+    assert_eq!(drafts.get(&site).unwrap(), "Pour ce projet ?");
+    assert_eq!(drafts.get("c1").unwrap(), "Et en sombre ?");
+    assert!(!drafts.contains_key(""));
+}
+
+#[test]
+fn a_narrow_tab_keeps_its_field_and_reaches_its_questions() {
+    let (mut h, _) = tab(420.0, 420.0);
+    let send = h
+        .get_by_role_and_label(egui::Role::Button, "Demander")
+        .rect();
+    assert!(send.right() <= 420.0 && send.bottom() <= 420.0, "{send:?}");
+    click(&mut h, "Mes questions");
+    open(&mut h, "Faut-il un thème clair ?");
+    h.get_by_label("Réponse à c1");
+}
+
+#[test]
+fn the_ai_and_its_model_are_chosen_by_the_field() {
+    let (mut h, [site, ..]) = tab(1300.0, 800.0);
+    h.state_mut().tools = vec![Tool::ClaudeCode, Tool::Codex];
+    h.run_steps(4);
+    click(&mut h, "IA : Automatique ▾");
+    h.get_by_label("Codex").click();
+    h.run_steps(24);
+    h.get_by_label("Modèle par défaut").click();
+    h.run_steps(24);
+    let codex = ChatAi {
+        tool: Some(Tool::Codex),
+        model: None,
+    };
+    let chosen = Act::Ai {
+        project: site.clone(),
+        chat: String::new(),
+        ai: codex.clone(),
+    };
+    assert_eq!(h.state_mut().act.take(), Some(chosen));
+    h.state_mut().chosen.insert(site, codex);
+    h.run_steps(4);
+    h.get_by_role_and_label(egui::Role::Button, "IA : Codex ▾");
+
+    // A conversation keeps its AI: only its model changes.
+    open(&mut h, "Faut-il un thème clair ?");
+    click(&mut h, "IA : Claude Code ▾");
+    assert!(h.query_by_label("Codex").is_none());
+    assert!(h.query_by_label("Automatique").is_none());
+    h.get_by_label("Modèle par défaut");
+    let (id, name) = crate::app::conversation::models_of(&h.ctx, Tool::ClaudeCode)[0].clone();
+    h.get_by(|n| n.label().is_some_and(|l| l.starts_with(&name)))
+        .click();
+    h.run_steps(24);
+    let Some(Act::Ai { chat, ai, .. }) = h.state_mut().act.take() else {
+        panic!("nothing chosen");
+    };
+    assert_eq!((chat.as_str(), ai.model), ("c1", Some(id)));
+}
+
+#[test]
+fn a_project_s_conversation_leads_to_tasks_a_plan_and_the_effort() {
+    let (mut h, [site, ..]) = tab(1300.0, 800.0);
+    open(&mut h, "Faut-il un thème clair ?");
+    click(&mut h, "Proposer les tâches");
+    assert_eq!(
+        h.state_mut().act.take(),
+        Some(Act::ProposeTasks("c1".into()))
+    );
+    click(&mut h, "Valider le plan");
+    assert_eq!(h.state_mut().act.take(), Some(Act::WritePlan("c1".into())));
+    h.get_by_label("Autres actions").click();
+    h.run_steps(24);
+    h.get_by_label("Effort des prochaines sessions : Équilibré")
+        .click();
+    h.run_steps(24);
+    h.get_by_label("Qualité").click();
+    h.run_steps(24);
+    let effort = Act::Effort(site.clone(), crate::model::Saving::Quality);
+    assert_eq!(h.state_mut().act.take(), Some(effort));
+    // Not while the AI answers.
+    h.state_mut().asking = vec![asking(&site, "Et en sombre ?", "c1")];
+    h.run_steps(4);
+    assert!(h.query_by_label("Valider le plan").is_none());
+
+    // A page outside any project has neither tasks nor a plan.
+    let (mut s, _) = space();
+    s.state.open = Open::Chat("c3".into());
+    let h = harness(s, 1300.0, 800.0);
+    h.get_by_label("Réponse à c3");
+    assert!(h.query_by_label("Proposer les tâches").is_none());
+}
+
+#[test]
+fn the_tab_is_dark_on_a_light_page_even_where_its_text_fades() {
+    let seen = std::cell::Cell::new(egui::Color32::TRANSPARENT);
+    let mut h = Harness::builder().build_ui(|ui| {
+        ui.ctx().set_theme(egui::Theme::Light);
+        let room = ui.max_rect();
+        // The colour a scroll area fades its text into.
+        seen.set(dark_place(ui, room, "p1").stack().bg_color());
+    });
+    h.run_steps(4);
+    drop(h);
+    assert_eq!(seen.get(), palette::BG);
+}
+
+#[test]
+fn the_tab_leads_to_the_ai_s_own_sessions() {
+    let (mut h, _) = tab(1300.0, 800.0);
+    assert!(h.query_by_label_contains("Sessions de l'IA").is_none());
+    h.state_mut().sessions = 3;
+    h.run_steps(4);
+    click(&mut h, "Sessions de l'IA (3)");
+    assert_eq!(h.state_mut().act.take(), Some(Act::Sessions));
+    open(&mut h, "Faut-il un thème clair ?");
+    h.get_by_label("Autres actions").click();
+    h.run_steps(24);
+    h.get_by_label("Voir la session de l'IA").click();
+    h.run_steps(24);
+    assert_eq!(h.state_mut().act.take(), Some(Act::Session("c1".into())));
 }

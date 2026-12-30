@@ -439,8 +439,8 @@ struct Out {
 impl NotesApp {
     /// The screen shown, as the panel tells it. None where the bubble isn't drawn: the
     /// settings, the Design team's, the mockups to choose, which it would cover, « Aperçu »,
-    /// whose web view it would hide, the dashboard and « Demander à l'IA », which have their
-    /// own field.
+    /// whose web view it would hide, the dashboard and « Demander à l'IA » (the screen and a
+    /// project's tab), which have their own field.
     pub(super) fn bubble_here(&self) -> Option<Here> {
         if self.settings_tab.is_some() {
             return None;
@@ -475,6 +475,9 @@ impl NotesApp {
             View::Page => {
                 let cur = self.current.as_deref()?;
                 let page = self.ws.page(cur)?;
+                if page.project.is_some() && projects::asks_ai(&self.ctx, cur) {
+                    return None;
+                }
                 match self.ws.project_of(cur) {
                     Some(pr) => Here {
                         screen: Screen::Project,
@@ -746,21 +749,30 @@ impl NotesApp {
                         if here.page.is_some() || answered {
                             ui.horizontal(|ui| {
                                 if here.page.is_some() {
-                                    let full = match here.screen {
-                                        Screen::Project => crate::tr!(
-                                            "Ouvrir la conversation du projet",
-                                            "Open the project's conversation"
+                                    let (full, tip) = match here.screen {
+                                        Screen::Project => (
+                                            crate::tr!(
+                                                "Ouvrir la conversation du projet",
+                                                "Open the project's conversation"
+                                            ),
+                                            crate::tr!(
+                                                "Pour un échange plus long, avec son historique, dans l'onglet « Demander à l'IA » du projet.",
+                                                "For a longer exchange, with its history, in the project's « Ask the AI » tab."
+                                            ),
                                         ),
-                                        _ => crate::tr!(
-                                            "Ouvrir la conversation de la page",
-                                            "Open the page's conversation"
+                                        _ => (
+                                            crate::tr!(
+                                                "Ouvrir la conversation de la page",
+                                                "Open the page's conversation"
+                                            ),
+                                            crate::tr!(
+                                                "Pour un échange plus long, avec son historique, dans le volet de droite.",
+                                                "For a longer exchange, with its history, in the right-hand panel."
+                                            ),
                                         ),
                                     };
                                     if faint_link(ui, full)
-                                        .on_hover_text(crate::tr!(
-                                            "Pour un échange plus long, avec son historique, dans le volet de droite.",
-                                            "For a longer exchange, with its history, in the right-hand panel."
-                                        ))
+                                        .on_hover_text(tip)
                                         .clicked()
                                     {
                                         out.conversation = true;

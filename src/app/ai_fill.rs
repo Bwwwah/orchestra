@@ -546,6 +546,25 @@ impl NotesApp {
         id
     }
 
+    /// `ai` answers from now on: in conversation `chat` (its model only, its AI stays), and in
+    /// the next ones of project (or page) `pid`, until changed. `chat` empty: the next ones.
+    pub(super) fn set_chat_ai(&mut self, pid: &str, chat: &str, ai: ChatAi) {
+        if !chat.is_empty() {
+            if let Some(c) = self.chats().get_mut(chat) {
+                c.model = ai.model.clone().unwrap_or_default();
+                self.save_chats();
+            }
+            if let Some(a) = self.ai.answers.get_mut(pid).filter(|a| a.chat == chat) {
+                a.model.clone_from(&ai.model);
+            }
+        }
+        if ai == ChatAi::default() {
+            self.ai.chat_ai.remove(pid);
+        } else {
+            self.ai.chat_ai.insert(pid.to_string(), ai);
+        }
+    }
+
     /// Take conversation `id` up again as project `pid`'s thread (not while the AI answers).
     pub(super) fn resume_chat(&mut self, pid: &str, id: &str) {
         if self.ai.asking(pid).is_some() {

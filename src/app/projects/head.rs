@@ -1,5 +1,5 @@
 //! The head of a project's page: its folder, its branch, its status, « Nouvelle session » and
-//! the « … » menu, its goal, then the flow of its teams.
+//! the « … » menu, its goal, then the flow of its teams (not over « Demander à l'IA »).
 
 use super::*;
 
@@ -187,6 +187,10 @@ pub(super) fn project_head(ui: &mut egui::Ui, cx: &mut Cx) -> HeadAsks {
     asks.folder = folder::folder_field(ui, page_id, cx.pr);
     ui.add_space(12.0);
     asks.plan = goal_line(ui, cx);
+    // « Demander à l'IA » has the room to itself.
+    if asks_ai(ui.ctx(), page_id) {
+        return asks;
+    }
     // The space's teams (the four of a new space while it has none), then the merge.
     ui.add_space(14.0);
     let flow = if cx.teams.is_empty() {
