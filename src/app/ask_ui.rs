@@ -353,6 +353,18 @@ fn pictures_key(key: &str) -> String {
     format!("question-{}{key}", crate::store::space_id())
 }
 
+/// Puts what was `typed` elsewhere in the new question `key` (`AskUi::new_key`), under what
+/// already waits there.
+fn add_typed(drafts: &mut HashMap<String, String>, key: &str, typed: &str) {
+    let draft = drafts.entry(key.to_string()).or_default();
+    if draft.trim().is_empty() {
+        draft.clear();
+    } else {
+        draft.push('\n');
+    }
+    draft.push_str(typed.trim());
+}
+
 /// Words on as many lines as needed.
 fn words(ui: &mut egui::Ui, text: &str, font: FontId, ink: Color32) {
     ui.add(egui::Label::new(RichText::new(text).font(font).color(ink)).wrap());
@@ -1259,8 +1271,18 @@ impl NotesApp {
 
     /// Opens project `pid`'s page on its « Demander à l'IA » tab, on its latest exchange.
     pub(super) fn open_ask_tab(&mut self, pid: &str) {
+        self.open_ask_tab_with(pid, "");
+    }
+
+    /// The same, on a new question holding what was `typed` elsewhere, if anything.
+    pub(super) fn open_ask_tab_with(&mut self, pid: &str, typed: &str) {
         self.chats();
-        let open = self.ask_latest(pid);
+        let open = if typed.trim().is_empty() {
+            self.ask_latest(pid)
+        } else {
+            add_typed(&mut self.ask.drafts, pid, typed);
+            Open::New
+        };
         self.asker(Some(pid)).show(open);
         projects::show_ask(&self.ctx, pid);
         self.navigate(pid.to_string());

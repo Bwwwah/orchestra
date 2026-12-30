@@ -336,9 +336,9 @@ impl NotesApp {
         crate::accounts::chosen(agent, project)
     }
 
-    /// What a click on the floating button does on the pages of project `pid`. None for a
-    /// project that isn't code, without the Terminal module or its folder on this computer, or
-    /// with no AI here that opens in a terminal: the button then asks a question.
+    /// What the « Terminal » button of the AI bubble does on the pages of project `pid`. None
+    /// for a project that isn't code, without the Terminal module or its folder on this
+    /// computer, or with no AI here that opens in a terminal: there is no such button then.
     pub(super) fn terminal_click(&self, pid: &str) -> Option<TermClick> {
         let pr = self.ws.page(pid)?.project.as_ref()?;
         let folder = terminal_folder(pr)?;
@@ -594,7 +594,7 @@ fn dock_panel(ui: &mut egui::Ui, frame: egui::Frame, add: impl FnOnce(&mut egui:
         .height()
 }
 
-/// What a click on the floating button does on a code project's page.
+/// What the « Terminal » button of the AI bubble does on a code project's page.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum TermClick {
     /// The project's terminal is on screen: collapse the dock.

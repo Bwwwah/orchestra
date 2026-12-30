@@ -452,6 +452,29 @@ fn enter_or_the_button_sends_and_what_is_typed_stays_with_its_conversation() {
 }
 
 #[test]
+fn what_was_typed_in_the_bubble_waits_in_the_tab() {
+    let (mut s, [site, ..]) = space();
+    s.state = AskUi::of(&site);
+    add_typed(&mut s.state.drafts, &site, " Un mode hors ligne ? ");
+    s.state.show(Open::New);
+    let mut h = harness(s, 1300.0, 800.0);
+    click(&mut h, "Demander");
+    let asked = |h: &mut Harness<'static, S>| match h.state_mut().act.take() {
+        Some(Act::Ask { project, text, .. }) => (project, text),
+        other => panic!("{other:?}"),
+    };
+    let first = "Un mode hors ligne ?".to_string();
+    assert_eq!(asked(&mut h), (site.clone(), first));
+    // Never in place of a question already begun there.
+    let drafts = &mut h.state_mut().state.drafts;
+    add_typed(drafts, &site, "Et la nuit ?");
+    add_typed(drafts, &site, "Et en voyage ?");
+    h.run_steps(3);
+    click(&mut h, "Demander");
+    assert_eq!(asked(&mut h).1, "Et la nuit ?\nEt en voyage ?");
+}
+
+#[test]
 fn a_project_whose_ai_answers_takes_no_other_question_yet() {
     let (mut s, [site, ..]) = space();
     s.asking = vec![asking(&site, "Et en sombre ?", "c1")];

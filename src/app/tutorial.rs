@@ -142,8 +142,8 @@ pub(super) fn tour_stops() -> Vec<Stop> {
             place: View::Projects,
             title: crate::tr!("La bulle IA", "The AI bubble"),
             text: crate::tr!(
-                "Une question rapide à une IA sur l'écran affiché. La réponse reste pour vous ; un bouton la partage dans la discussion du projet. Dans un projet de code, un clic ouvre son IA dans le terminal et un clic droit pose la question.",
-                "A quick question to an AI about the screen shown. The answer stays yours; a button shares it in the project's discussion. In a code project, a click opens its AI in the terminal and a right click asks the question."
+                "Une question rapide à une IA sur l'écran affiché. La réponse reste pour vous ; un bouton la partage dans la discussion du projet. Dans un projet, « Ouvrir en grand » continue dans son onglet « Demander à l'IA », et « Terminal » ouvre son IA dans le terminal si c'est un projet de code.",
+                "A quick question to an AI about the screen shown. The answer stays yours; a button shares it in the project's discussion. In a project, “Open full size” goes on in its “Ask the AI” tab, and “Terminal” opens its AI in the terminal if it is a code project."
             ),
         },
     ]
