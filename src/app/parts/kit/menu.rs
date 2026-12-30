@@ -164,9 +164,26 @@ pub fn show<R>(button: &Response, add: impl FnOnce(&mut Menu) -> R) -> Option<In
     show_in(egui::Popup::menu(button), add)
 }
 
+/// `show`, the panel `width` wide.
+pub fn show_wide<R>(
+    button: &Response,
+    width: f32,
+    add: impl FnOnce(&mut Menu) -> R,
+) -> Option<InnerResponse<R>> {
+    show_as(egui::Popup::menu(button), width, add)
+}
+
 /// The same menu in a popup opened another way (`egui::Popup::context_menu`).
 pub fn show_in<R>(
     popup: egui::Popup<'_>,
+    add: impl FnOnce(&mut Menu) -> R,
+) -> Option<InnerResponse<R>> {
+    show_as(popup, WIDTH, add)
+}
+
+fn show_as<R>(
+    popup: egui::Popup<'_>,
+    width: f32,
     add: impl FnOnce(&mut Menu) -> R,
 ) -> Option<InnerResponse<R>> {
     let (ctx, id) = (popup.ctx().clone(), popup.get_id());
@@ -206,7 +223,7 @@ pub fn show_in<R>(
                 trail.back(true);
             }
             let moved = std::mem::take(&mut trail.moved);
-            ui.set_width(WIDTH - around);
+            ui.set_width(width - around);
             // egui offers the room of the page before, which may have been shorter.
             ui.set_max_height(tallest);
             let r = egui::ScrollArea::vertical()

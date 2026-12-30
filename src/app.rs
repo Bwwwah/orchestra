@@ -1281,6 +1281,9 @@ impl NotesApp {
                 Action::NewProject(new) => {
                     let id = new.create_in(&mut self.ws);
                     crate::docs::sync_project(&mut self.ws, &id);
+                    if new.for_question {
+                        self.ask_about(&id);
+                    }
                     self.navigate(id);
                     self.view = View::Page;
                 }

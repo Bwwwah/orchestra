@@ -4,7 +4,7 @@
 //! answered from the exchange alone, for a conversation no AI has kept a session of.
 
 use super::ai_fill::{Answered, QuickAnswer, Slot, spawn};
-use super::chat_history::{Chats, SavedChat, SavedExchange};
+use super::chat_history::{Chats, NO_PROJECT, SavedChat, SavedExchange};
 use super::*;
 use crate::project::{Project, StepStatus};
 use crate::sessions::Tool;
@@ -197,7 +197,7 @@ fn page_and_exchange(page: &str, before: &[(bool, String)]) -> String {
 }
 
 impl NotesApp {
-    /// Sends `message` on the thread `a` of project (or page) `pid`, which has no session to
+    /// Sends `message` on the thread `a` of project (or page, or `NO_PROJECT`) `pid`, which has no session to
     /// carry on: the exchange so far goes with it. None when the page is gone.
     pub(super) fn answer_from_thread(
         &self,
@@ -207,6 +207,15 @@ impl NotesApp {
         message: String,
     ) -> Option<Slot<Result<Answered, String>>> {
         let before = said(a);
+        if pid == NO_PROJECT {
+            let before = page_and_exchange("", &before);
+            let (tool, model) = (a.tool, a.model.clone());
+            return Some(spawn(ctx, move || {
+                let ai = tool.map(|t| (t, model.as_deref()));
+                crate::sync::page::ask_general(&before, &message, None, false, ai, &[])
+                    .map(Answered::from)
+            }));
+        }
         let page = self.ws.page(pid)?;
         if super::ai_fill::outside_project(&self.ws, pid) {
             let context = super::chat_context::page_context(&self.ws, pid);

@@ -11,6 +11,9 @@ use std::path::{Path, PathBuf};
 /// How many conversations a project keeps: the oldest go first.
 pub const KEEP: usize = 200;
 
+/// The `project` of a general question's conversation: it is about no project.
+pub const NO_PROJECT: &str = "";
+
 /// One exchange: the question, the answer (or why there is none), who answered, and how many
 /// steps it proposed.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -29,7 +32,8 @@ pub struct SavedExchange {
 #[serde(default)]
 pub struct SavedChat {
     pub id: String,
-    /// The project's page id, or the page's own when it belongs to no project.
+    /// The project's page id, or the page's own when it belongs to no project; `NO_PROJECT` for
+    /// a general question.
     pub project: String,
     pub started: u64,
     /// Last exchange.

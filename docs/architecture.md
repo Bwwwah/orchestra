@@ -110,7 +110,7 @@ découpé par zone :
 | `app/team_talk.rs` | le volet « Discussion », sur tous les écrans : canaux de l'espace, cartes d'étape, mention d'une IA (demande en lecture seule, réponse publiée dans le canal), `/tâche` |
 | `app/debate_ui.rs` | l'écran « Débats » : la liste, puis un débat en deux colonnes (une par rôle), sa synthèse et ce que la personne en fait |
 | `app/debate_tasks.rs` | ce qu'un débat tranché fait de la tâche dont il parle : les sous-tâches proposées d'après la synthèse, et le message qui les annonce |
-| `app/ask_ui.rs` | l'écran « Demander à l'IA » : les conversations de tous les projets et la conversation ouverte |
+| `app/ask_ui.rs`, `app/ask_ui/about.rs` | l'écran « Demander à l'IA » : les conversations de tous les projets et la conversation ouverte ; le projet d'une nouvelle question (`Data::target` : choisi à la main, nommé dans le texte, filtre, dernier utilisé, ou aucun) et ce que l'IA lira. Sans projet, ou sans son dossier sur cet ordinateur, l'IA travaille dans un dossier vide, sans outil (`sync/page.rs`) |
 | `app/chat_history.rs` | les conversations avec l'IA et ce qu'elles ont donné (`conversations.json`, sur cet ordinateur seulement), les mêmes dans l'écran et dans le volet d'un projet ; les demandes et leurs réponses passent par `app/ai_fill.rs` (`ai_tick`), quel que soit l'écran affiché |
 | `app/side_chat.rs`, `sync/talk.rs` | la reprise, une seule fois, des anciennes conversations du volet (`conversations/<projet>.json`, laissées telles quelles), et la réponse à une conversation sans session d'IA à reprendre : l'échange est renvoyé avec le message |
 | `app/icons.rs` | les icônes, dessinées en traits (pas de police d'icônes) |

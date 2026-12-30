@@ -161,6 +161,8 @@ pub mod palette {
     pub const ACCENT_LIGHT: Color32 = Color32::from_rgb(0xB4, 0xA9, 0xFF);
     /// Behind the choice made among several, and behind the light accent.
     pub const ACCENT_FILL: Color32 = Color32::from_rgb(0x24, 0x1F, 0x3D);
+    /// The border of a button filled so.
+    pub const ACCENT_EDGE: Color32 = Color32::from_rgb(0x5B, 0x4D, 0xB0);
     /// Behind the chosen card among several full width ones, whose words stay readable.
     pub const CHOSEN_CARD: Color32 = Color32::from_rgb(0x1F, 0x1B, 0x33);
     /// Behind the row chosen among those of a card.
@@ -441,6 +443,7 @@ mod palette_tests {
             (ACCENT, "#8B7CF6"),
             (ACCENT_LIGHT, "#B4A9FF"),
             (ACCENT_FILL, "#241F3D"),
+            (ACCENT_EDGE, "#5B4DB0"),
             (CHOSEN_CARD, "#1F1B33"),
             (CHOSEN_ROW, "#1C1930"),
             (TEAM_DESIGN, "#F472B6"),

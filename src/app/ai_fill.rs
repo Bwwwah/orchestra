@@ -2,6 +2,7 @@
 //! added, or again on request; and it proposes steps only when asked: from the project, or
 //! from a text the person pastes. Proposals wait for the person's choice.
 
+use super::chat_history::NO_PROJECT;
 use super::*;
 use crate::model::{AiTask, TextModel};
 use crate::sessions::Tool;
@@ -43,7 +44,8 @@ pub enum AiReq {
         prefer: Option<Tool>,
     },
     /// A quick question about the project, or about a page that belongs to none: the AI then
-    /// gets that page's title and text only, and `folder` isn't used.
+    /// gets that page's title and text only, and `folder` isn't used. A general one has
+    /// `NO_PROJECT` for a page: the AI gets the question alone.
     Question {
         page_id: String,
         folder: String,
@@ -51,7 +53,8 @@ pub enum AiReq {
         prefer: Option<Tool>,
         /// Framing: the AI gives its opinion on an idea and asks its questions, no step yet.
         framing: bool,
-        /// Joined pictures (file paths): for a project's question, not sent with a page's.
+        /// Joined pictures (file paths): for a project's or a general question, not sent with
+        /// a page's.
         images: Vec<String>,
     },
     /// Find who should do what the person asks for: a team, or several that follow each other
@@ -310,9 +313,10 @@ fn known(title: &str, steps: &[crate::project::Step]) -> String {
     out
 }
 
-/// Page `page_id` is there and belongs to no project, neither itself nor through a parent.
+/// A question asked on `page_id` is about no project: a general one (`NO_PROJECT`), or one on
+/// a page that is there and belongs to none, neither itself nor through a parent.
 pub(super) fn outside_project(ws: &crate::model::Workspace, page_id: &str) -> bool {
-    ws.page(page_id).is_some() && ws.project_of(page_id).is_none()
+    page_id == NO_PROJECT || ws.page(page_id).is_some() && ws.project_of(page_id).is_none()
 }
 
 /// An answer's text and the steps it proposes; outside a project there is no Steps box to put
@@ -679,6 +683,7 @@ impl NotesApp {
                     // What only the dashboard knows (state of play, steps, decisions, pages;
                     // outside a project, the page itself), sent with the first question; the
                     // replies go on the same session.
+                    let general = page_id == NO_PROJECT;
                     let outside = outside_project(&self.ws, &page_id);
                     let context = if outside {
                         super::chat_context::page_context(&self.ws, &page_id)
@@ -691,6 +696,12 @@ impl NotesApp {
                     let pick = model.clone();
                     let slot = spawn(ctx, move || {
                         let ai = chosen.tool.map(|t| (t, pick.as_deref()));
+                        if general {
+                            return crate::sync::page::ask_general(
+                                "", &q, prefer, framing, ai, &images,
+                            )
+                            .map(Answered::from);
+                        }
                         if outside {
                             return crate::sync::page::ask(&context, &q, prefer, framing, ai)
                                 .map(Answered::from);
@@ -1083,7 +1094,7 @@ mod tests {
         let page = ws.create_page("Recettes", None);
         let under = ws.create_page("Tartes", Some(page.clone()));
         let outside = |id: &str| super::outside_project(&ws, id);
-        assert!(outside(&page) && outside(&under));
+        assert!(outside(&page) && outside(&under) && outside(super::NO_PROJECT));
         assert!(!outside(&project) && !outside(&sub) && !outside("nope"));
 
         let answer = "Voici.\n```etapes\nTests : écrire le test\n```";

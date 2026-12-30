@@ -171,24 +171,175 @@ fn the_list_says_the_project_the_date_and_what_each_one_gave() {
 }
 
 #[test]
-fn a_new_question_goes_to_the_project_chosen_then_filtered_then_last_used() {
-    let (s, [site, atelier, page]) = space();
+fn a_new_question_goes_to_the_project_chosen_then_named_then_filtered_then_last_used() {
+    let (mut s, [site, atelier, page]) = space();
+    // A general question asked since is not a project used.
+    s.chats
+        .chats
+        .push(chat("c5", NO_PROJECT, 50, "Quel temps ?"));
     let mut state = AskUi::default();
     let target = |state: &AskUi| data(&s).target(state);
     // The last conversation in the list is a page's or a lost one: not a project.
-    assert_eq!(target(&state).as_ref(), Some(&atelier));
+    assert_eq!(target(&state), atelier);
     state.filter = Some(site.clone());
-    assert_eq!(target(&state).as_ref(), Some(&site));
-    state.project = Some(atelier.clone());
-    assert_eq!(target(&state).as_ref(), Some(&atelier));
+    assert_eq!(target(&state), site);
+    let says = |state: &mut AskUi, text: &str| {
+        state.drafts.insert(String::new(), text.into());
+    };
+    says(&mut state, "Et dans l'atelier ?");
+    assert_eq!(target(&state), atelier, "named: before the filter");
+    says(&mut state, "De l'atelier au site ?");
+    assert_eq!(target(&state), site, "two named: nothing changes");
+    // By hand, whatever the text names.
+    says(&mut state, "Et dans l'atelier ?");
+    state.project = Some(site.clone());
+    assert_eq!(target(&state), site);
+    state.project = Some(NO_PROJECT.into());
+    assert_eq!(target(&state), NO_PROJECT);
+    says(&mut state, "");
+    state.filter = Some(NO_PROJECT.into());
     state.project = Some(page);
-    assert_eq!(target(&state).as_ref(), Some(&site), "not a project");
+    assert_eq!(
+        target(&state),
+        NO_PROJECT,
+        "a page is not a project: the filter's"
+    );
     let empty = Workspace::default();
     let none = Data {
         ws: &empty,
         ..data(&s)
     };
-    assert_eq!(none.target(&AskUi::default()), None);
+    assert_eq!(none.target(&AskUi::default()), NO_PROJECT);
+}
+
+/// The button of the new question's project, by the name it shows.
+fn on_project(h: &Harness<'static, S>, name: &str) -> bool {
+    h.query_by_role_and_label(egui::Role::Button, &format!("{name} ▾"))
+        .is_some()
+}
+
+#[test]
+fn a_project_named_while_typing_is_chosen_but_never_over_a_choice_by_hand() {
+    let (s, [site, ..]) = space();
+    let mut h = harness(s, 1300.0, 800.0);
+    assert!(on_project(&h, "Atelier"));
+    write(&mut h, "Un thème clair pour le site ?");
+    assert!(on_project(&h, "Site"));
+    click(&mut h, "Site ▾");
+    h.get_by_label("Atelier").click();
+    h.run_steps(24);
+    assert!(on_project(&h, "Atelier"));
+    // Elsewhere and back, the choice stays with the text not sent.
+    open(&mut h, "Faut-il un thème clair ?");
+    click(&mut h, "+ Nouvelle question");
+    assert!(on_project(&h, "Atelier"));
+    click(&mut h, "Demander");
+    assert!(matches!(h.state_mut().act.take(), Some(Act::Ask { project, .. }) if project != site));
+    // Sent: the next question chooses anew.
+    write(&mut h, "Et le site ?");
+    assert!(on_project(&h, "Site"));
+}
+
+#[test]
+fn without_any_project_a_general_question_is_asked() {
+    let (s, _) = space();
+    let mut h = harness(s, 1300.0, 800.0);
+    click(&mut h, "Atelier ▾");
+    h.get_by_label("Aucun projet").click();
+    h.run_steps(24);
+    assert!(on_project(&h, "Aucun projet"));
+    h.get_by_label_contains("ne lira aucun de tes dossiers");
+    write(&mut h, "Comment nommer un site ?");
+    click(&mut h, "Demander");
+    let Some(Act::Ask { project, .. }) = h.state_mut().act.take() else {
+        panic!("nothing sent");
+    };
+    assert_eq!(project, NO_PROJECT);
+
+    // Answered, it is kept in the list, and goes on without a project.
+    h.state_mut()
+        .chats
+        .chats
+        .push(chat("c5", NO_PROJECT, 50, "Comment nommer un site ?"));
+    h.run_steps(4);
+    let under = data(h.state()).rows(None)[0].under.clone();
+    assert!(under.starts_with("Aucun projet · "), "{under}");
+    assert_eq!(data(h.state()).rows(Some(NO_PROJECT)).len(), 1);
+    open(&mut h, "Comment nommer un site ?");
+    h.get_by_label("Réponse à c5");
+    h.get_by_label("Aucun projet");
+    assert!(!on_project(&h, "Aucun projet"), "fixed once sent");
+    assert!(h.query_by_label("+ Tâche").is_none());
+    write(&mut h, "Et en anglais ?");
+    click(&mut h, "Demander");
+    assert!(matches!(h.state_mut().act.take(), Some(Act::Reply { chat, .. }) if chat == "c5"));
+}
+
+#[test]
+fn a_question_sent_shows_its_project_without_a_button() {
+    let (mut s, [site, ..]) = space();
+    s.asking = vec![asking(&site, "Une autre ?", "")];
+    s.state.open = Open::Asking(site);
+    let mut h = harness(s, 1300.0, 800.0);
+    // Its name alone: the list's row says it with the question.
+    h.get_by_label("Site");
+    assert!(!on_project(&h, "Site"));
+    open(&mut h, "Par quoi commencer ?");
+    h.get_by_label("Atelier");
+    assert!(!on_project(&h, "Atelier"));
+}
+
+#[test]
+fn what_the_ai_will_read_is_said_before_sending() {
+    let dir = std::env::temp_dir().join(format!("orchestra-ask-{}", crate::model::new_id()));
+    let (code, docs) = (dir.join("code"), dir.join("docs"));
+    std::fs::create_dir_all(&code).unwrap();
+    std::fs::create_dir_all(&docs).unwrap();
+    std::fs::write(code.join("Cargo.toml"), "").unwrap();
+    let gone = dir.join("parti").display().to_string();
+    let (mut s, [site, ..]) = space();
+    s.state.project = Some(site.clone());
+    let mut h = harness(s, 1300.0, 800.0);
+    let mut says = |folder: &str, want: &str| {
+        let page = h.state_mut().ws.page_mut(&site).unwrap();
+        page.project.as_mut().unwrap().folder = folder.into();
+        h.run_steps(4);
+        h.get_by_label_contains(want);
+    };
+    says(
+        &code.display().to_string(),
+        "L'IA lira le code et les décisions du projet Site",
+    );
+    says(
+        &docs.display().to_string(),
+        "L'IA lira les documents et les décisions du projet Site",
+    );
+    says("", "Le projet Site n'a pas de dossier");
+    says(&gone, "Le dossier du projet Site est introuvable");
+    says(&gone, &gone);
+    // It can still be asked: the AI has what Orchestra knows.
+    write(&mut h, "Où en est-on ?");
+    click(&mut h, "Demander");
+    assert!(matches!(h.state().act, Some(Act::Ask { .. })));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_new_project_starts_from_the_idea_written() {
+    for board in [false, true] {
+        crate::store::test_data_dir();
+        let (mut s, _) = space();
+        s.board = board;
+        let mut h = harness(s, 1100.0, 700.0);
+        write(&mut h, "Suivre mes dépenses");
+        click(&mut h, "Atelier ▾");
+        h.get_by_label("Nouveau projet…").click();
+        h.run_steps(24);
+        let new = Act::NewProject("Suivre mes dépenses".into());
+        assert_eq!(h.state_mut().act.take(), Some(new), "{board}");
+        // The question stays, to be asked once the project is there.
+        assert_eq!(h.state().state.drafts[""], "Suivre mes dépenses");
+    }
 }
 
 #[test]
@@ -500,6 +651,8 @@ fn without_a_project_or_an_ai_the_field_says_what_to_do() {
     s.chats = Chats::default();
     let mut h = harness(s, 1300.0, 800.0);
     h.get_by_label("Tes questions et leurs réponses resteront ici.");
-    click(&mut h, "Voir les projets");
-    assert_eq!(h.state().act, Some(Act::Projects));
+    assert!(on_project(&h, "Aucun projet"));
+    write(&mut h, "Par quoi commencer ?");
+    click(&mut h, "Demander");
+    assert!(matches!(&h.state().act, Some(Act::Ask { project, .. }) if project == NO_PROJECT));
 }

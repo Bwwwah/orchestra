@@ -11,7 +11,7 @@
 //! project, whichever of the two screens they were given on.
 
 use super::ai_fill::{AiReq, Asking, request};
-use super::chat_history::{Chats, SavedChat, SavedExchange};
+use super::chat_history::{Chats, NO_PROJECT, SavedChat, SavedExchange};
 use super::icons::Icon;
 use super::parts::kit;
 use super::parts::kit::menu::{self, Item};
@@ -19,6 +19,8 @@ use super::projects::task_pictures;
 use super::style::{palette, typo};
 use super::*;
 use crate::sync::QUESTION_MAX;
+
+mod about;
 
 /// The list's width, and the conversation's widest.
 const LIST_W: f32 = 280.0;
@@ -29,6 +31,8 @@ const BESIDE_FROM: f32 = 760.0;
 const ROW_H: f32 = 70.0;
 /// The field grows with its text up to this height.
 const FIELD_MAX_H: f32 = 180.0;
+/// The list of the projects a question can be about.
+const PROJECTS_W: f32 = 270.0;
 
 /// What the middle of the screen shows.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -46,9 +50,9 @@ enum Open {
 #[derive(Default)]
 pub struct AskUi {
     open: Open,
-    /// Only this project's conversations.
+    /// Only this project's conversations (`NO_PROJECT`: the general ones).
     filter: Option<String>,
-    /// The project chosen by hand for the new question.
+    /// The project chosen by hand for the new question (`NO_PROJECT`: none), until it is sent.
     project: Option<String>,
     /// What is typed and not sent, by conversation (« » for the new question).
     drafts: HashMap<String, String>,
@@ -71,8 +75,8 @@ struct Data<'a> {
 /// What a click asks, done once the screen is drawn.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Act {
-    /// A first question about a project; `opinion`: the AI's opinion before any step;
-    /// `pictures`: those joined to it, by their names (`task_images`).
+    /// A first question about a project (`NO_PROJECT`: a general one); `opinion`: the AI's
+    /// opinion before any step; `pictures`: those joined to it, by their names (`task_images`).
     Ask {
         project: String,
         text: String,
@@ -92,7 +96,8 @@ pub(super) enum Act {
     Terminal(String),
     Forget(String),
     PlugAi,
-    Projects,
+    /// « Nouveau projet… », from the idea written.
+    NewProject(String),
 }
 
 /// A conversation of the list.
@@ -112,6 +117,15 @@ impl Data<'_> {
     /// The page a conversation is about, unless it is gone or in the trash.
     fn page(&self, id: &str) -> Option<&Page> {
         self.ws.page(id).filter(|p| !p.trashed)
+    }
+
+    /// The name of what a conversation is about: its page's, or « Aucun projet ». None when the
+    /// page is gone.
+    fn name(&self, id: &str) -> Option<String> {
+        if id == NO_PROJECT {
+            return Some(no_project().into());
+        }
+        self.page(id).map(|p| p.display_title())
     }
 
     /// The question project `pid`'s AI is answering.
@@ -139,11 +153,11 @@ impl Data<'_> {
         let mut out = vec![];
         let first = self.asking.iter().filter(|a| a.chat.is_empty());
         for a in first.filter(|a| filter.is_none_or(|f| f == a.project)) {
-            if let Some(p) = self.page(&a.project) {
+            if let Some(name) = self.name(&a.project) {
                 out.push(Row {
                     open: Open::Asking(a.project.clone()),
                     title: crate::richtext::one_line(&a.question, 120),
-                    under: p.display_title(),
+                    under: name,
                     foot: answering().into(),
                     gave: false,
                     busy: true,
@@ -156,7 +170,7 @@ impl Data<'_> {
             }
             let name = names
                 .entry(&c.project)
-                .or_insert_with(|| self.page(&c.project).map(|p| p.display_title()));
+                .or_insert_with(|| self.name(&c.project));
             let Some(name) = name else { continue };
             let busy = self.asked(&c.project).is_some_and(|a| a.chat == c.id);
             let gave = c.gave();
@@ -178,27 +192,36 @@ impl Data<'_> {
         out
     }
 
-    /// The project a new question is about: the one chosen by hand, else the filter's, else
-    /// the last one asked about, else the first one.
-    fn target(&self, state: &AskUi) -> Option<String> {
-        let there = |id: &String| self.page(id).is_some_and(|p| p.project.is_some());
+    /// The project a new question is about: the one chosen by hand, else the one its text
+    /// names, else the filter's, else the last one asked about, else the first one.
+    /// `NO_PROJECT` when it was chosen, or when there is no project.
+    fn target(&self, state: &AskUi) -> String {
+        let project = |id: &str| self.page(id).is_some_and(|p| p.project.is_some());
+        let there = |id: &String| id == NO_PROJECT || project(id);
+        let text = state.drafts.get("").map_or("", |t| t);
         state
             .project
             .clone()
             .filter(there)
+            .or_else(|| about::named(text, &self.projects()))
             .or_else(|| state.filter.clone().filter(there))
             .or_else(|| {
                 let last = self.chats.all().into_iter().map(|c| c.project.clone());
-                last.into_iter().find(|id| there(id))
+                last.into_iter().find(|id| project(id))
             })
-            .or_else(|| self.ws.projects().iter().map(|p| p.id.clone()).find(there))
+            .or_else(|| {
+                let mut all = self.ws.projects().into_iter().map(|p| p.id.clone());
+                all.find(|id| project(id))
+            })
+            .unwrap_or_else(|| NO_PROJECT.into())
     }
 }
 
 impl AskUi {
     /// Shows `open`, the cursor in its field.
     fn show(&mut self, open: Open) {
-        if open == Open::New {
+        // A choice made by hand stays with the text not sent yet.
+        if open == Open::New && !self.drafts.contains_key("") {
             self.project = None;
         }
         self.open = open;
@@ -213,12 +236,12 @@ impl AskUi {
             && !data
                 .chats
                 .get(id)
-                .is_some_and(|c| data.page(&c.project).is_some())
+                .is_some_and(|c| data.name(&c.project).is_some())
         {
             self.open = Open::New;
         }
         if let Some(f) = &self.filter
-            && data.page(f).is_none()
+            && data.name(f).is_none()
         {
             self.filter = None;
         }
@@ -227,6 +250,28 @@ impl AskUi {
 
 fn answering() -> &'static str {
     crate::tr!("L'IA répond…", "The AI is answering…")
+}
+
+fn no_project() -> &'static str {
+    crate::tr!("Aucun projet", "No project")
+}
+
+/// The colour of a project's dot; none for « Aucun projet ».
+fn dot(project: &str, name: &str) -> Option<Color32> {
+    (project != NO_PROJECT).then(|| super::side::person_color(name))
+}
+
+/// What a question sent is about, for good: the dot and the name, without a button.
+fn about_line(ui: &mut egui::Ui, project: &str, name: &str) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(8.0, 14.0), egui::Sense::hover());
+        kit::mark(ui, rect.center(), dot(project, name));
+        let words = RichText::new(name)
+            .font(typo::text(12.0))
+            .color(palette::TEXT_SECOND);
+        ui.add(egui::Label::new(words).truncate());
+    });
 }
 
 fn name() -> &'static str {
@@ -290,11 +335,8 @@ fn head(ui: &mut egui::Ui, state: &mut AskUi, data: &Data) {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let projects = data.projects();
             let all = crate::tr!("Tous les projets", "All projects");
-            let shown = state
-                .filter
-                .as_ref()
-                .and_then(|f| projects.iter().find(|(id, _)| id == f))
-                .map_or(all, |(_, name)| name);
+            let shown = state.filter.as_ref().and_then(|f| data.name(f));
+            let shown = shown.as_deref().unwrap_or(all);
             let shown = crate::richtext::one_line(shown, if small { 14 } else { 30 });
             let button = kit::button(ui, &format!("{shown} ▾"), false).on_hover_text(crate::tr!(
                 "Les conversations de quel projet",
@@ -309,6 +351,11 @@ fn head(ui: &mut egui::Ui, state: &mut AskUi, data: &Data) {
                     if m.choice(Item::new(name), state.filter.as_ref() == Some(id)) {
                         state.filter = Some(id.clone());
                     }
+                }
+                m.separator();
+                let general = state.filter.as_deref() == Some(NO_PROJECT);
+                if m.choice(Item::new(no_project()), general) {
+                    state.filter = Some(NO_PROJECT.into());
                 }
             });
         });
@@ -463,8 +510,9 @@ fn wait(ui: &mut egui::Ui) {
 /// Over a conversation: its first question, its project, and « … ».
 fn chat_head(ui: &mut egui::Ui, c: &SavedChat, data: &Data, busy: bool) -> Option<Act> {
     let mut act = None;
-    let page = data.page(&c.project)?;
-    let project = page.project.as_ref();
+    let name = data.name(&c.project)?;
+    let page = data.page(&c.project);
+    let project = page.and_then(|p| p.project.as_ref());
     ui.allocate_ui_with_layout(
         egui::vec2(ui.available_width(), 40.0),
         egui::Layout::right_to_left(egui::Align::Center),
@@ -482,7 +530,7 @@ fn chat_head(ui: &mut egui::Ui, c: &SavedChat, data: &Data, busy: bool) -> Optio
                     Some(_) => crate::tr!("Ouvrir le projet", "Open the project"),
                     None => crate::tr!("Ouvrir la page", "Open the page"),
                 };
-                if m.item(Item::new(open).icon(Icon::Page)) {
+                if page.is_some() && m.item(Item::new(open).icon(Icon::Page)) {
                     act = Some(Act::OpenProject(c.project.clone()));
                 }
                 // Not outside a project: in a terminal, the AI would lose its limits.
@@ -511,12 +559,9 @@ fn chat_head(ui: &mut egui::Ui, c: &SavedChat, data: &Data, busy: bool) -> Optio
             ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 let title = crate::richtext::one_line(c.title(), 200);
-                for (text, font, ink) in [
-                    (title, typo::semibold(15.0), palette::TEXT),
-                    (page.display_title(), typo::text(12.0), palette::TEXT_FAINT),
-                ] {
-                    ui.add(egui::Label::new(RichText::new(text).font(font).color(ink)).truncate());
-                }
+                let title = RichText::new(title).font(typo::semibold(15.0)).color(palette::TEXT);
+                ui.add(egui::Label::new(title).truncate());
+                about_line(ui, &c.project, &name);
             });
         },
     );
@@ -540,9 +585,10 @@ fn welcome(ui: &mut egui::Ui) {
 
 /// What a field sends to.
 enum To<'a> {
-    New(Option<String>),
+    /// A new question, about this project (`NO_PROJECT`: none).
+    New(String),
     /// The same new question, from the dashboard.
-    Board(Option<String>),
+    Board(String),
     Chat(&'a SavedChat),
 }
 
@@ -562,36 +608,63 @@ fn card(ui: &mut egui::Ui, state: &mut AskUi, data: &Data) -> Option<Act> {
         .inner
 }
 
+/// The button with the project a new question is about, and the list to choose another one,
+/// none, or a new one made from what is written (`draft`).
+fn project_choice(
+    ui: &mut egui::Ui,
+    state: &mut AskUi,
+    data: &Data,
+    project: &str,
+    name: &str,
+    draft: &str,
+) -> Option<Act> {
+    let mut act = None;
+    let shown = crate::richtext::one_line(name, 26);
+    let button = kit::choice_button(ui, &format!("{shown} ▾"), dot(project, name)).on_hover_text(
+        crate::tr!(
+            "Le projet dont parle ta question",
+            "The project it is about"
+        ),
+    );
+    menu::show_wide(&button, PROJECTS_W, |m| {
+        for (id, name) in &data.projects() {
+            if m.choice(Item::new(name), id == project) {
+                state.project = Some(id.clone());
+            }
+        }
+        m.separator();
+        let general = crate::tr!(
+            "Une question générale : l'IA ne lit aucun dossier.",
+            "A general question: the AI reads no folder."
+        );
+        if m.choice(Item::new(no_project()).help(general), project == NO_PROJECT) {
+            state.project = Some(NO_PROJECT.into());
+        }
+        m.separator();
+        let new = crate::tr!("Nouveau projet…", "New project…");
+        let why = crate::tr!(
+            "Créer un projet à partir de l'idée écrite",
+            "Create a project from the idea written"
+        );
+        if m.item(Item::new(new).help(why)) {
+            act = Some(Act::NewProject(draft.trim().to_string()));
+        }
+    });
+    act
+}
+
 /// The field, and why it can't send for now, if so.
 fn field(ui: &mut egui::Ui, state: &mut AskUi, data: &Data, to: To) -> Option<Act> {
     let mut act = None;
     let board = matches!(to, To::Board(_));
     let (key, project) = match &to {
         To::New(p) | To::Board(p) => (String::new(), p.clone()),
-        To::Chat(c) => (c.id.clone(), Some(c.project.clone())),
+        To::Chat(c) => (c.id.clone(), c.project.clone()),
     };
     let first = key.is_empty();
     // The dashboard leads to the conversations kept, whether a question can be sent or not.
     let kept = |ui: &mut egui::Ui| {
         (board && kit::button(ui, my_questions(), false).clicked()).then_some(Act::Questions)
-    };
-    let Some(project) = project else {
-        words(
-            ui,
-            crate::tr!(
-                "Une question porte sur un projet : ajoutes-en un pour commencer.",
-                "A question is about a project: add one to begin."
-            ),
-            typo::text(13.0),
-            palette::TEXT_SECOND,
-        );
-        ui.horizontal_wrapped(|ui| {
-            if kit::button(ui, crate::tr!("Voir les projets", "See the projects"), true).clicked() {
-                act = Some(Act::Projects);
-            }
-            act = act.take().or(kept(ui));
-        });
-        return act;
     };
     if data.no_ai {
         words(
@@ -611,18 +684,31 @@ fn field(ui: &mut egui::Ui, state: &mut AskUi, data: &Data, to: To) -> Option<Ac
         });
         return act;
     }
+    let name = data.name(&project).unwrap_or_default();
+    if first {
+        let reads = about::Reads::of(data.ws, &project);
+        let ink = if reads.lacks() {
+            palette::BLOCKED
+        } else {
+            palette::TEXT_SECOND
+        };
+        words(ui, &reads.said(&name), typo::text(12.5), ink);
+    }
     let asked = data.asked(&project);
     // Busy with this very conversation, its own wait says it.
     if asked.is_some_and(|a| a.chat != key || first) {
-        words(
-            ui,
+        let why = if project == NO_PROJECT {
+            crate::tr!(
+                "L'IA répond à une autre question générale : tu pourras envoyer celle-ci juste après.",
+                "The AI is answering another general question: you can send this one right after."
+            )
+        } else {
             crate::tr!(
                 "L'IA répond à une autre question sur ce projet : tu pourras envoyer celle-ci juste après.",
                 "The AI is answering another question about this project: you can send this one right after."
-            ),
-            typo::text(12.5),
-            palette::BLOCKED,
-        );
+            )
+        };
+        words(ui, why, typo::text(12.5), palette::BLOCKED);
     }
     let mut draft = state.drafts.remove(&key).unwrap_or_default();
     let mut send = None;
@@ -695,20 +781,7 @@ fn field(ui: &mut egui::Ui, state: &mut AskUi, data: &Data, to: To) -> Option<Ac
                 // Short of room, a button goes to the next line rather than cut its words.
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                 if first {
-                    let projects = data.projects();
-                    let name = projects.iter().find(|(id, _)| *id == project);
-                    let name = name.map_or("", |(_, name)| name);
-                    let shown = crate::richtext::one_line(name, 26);
-                    let button = kit::accent_button(ui, &format!("{shown} ▾")).on_hover_text(
-                        crate::tr!("Le projet dont parle ta question", "The project it is about"),
-                    );
-                    menu::show(&button, |m| {
-                        for (id, name) in &projects {
-                            if m.choice(Item::new(name), *id == project) {
-                                state.project = Some(id.clone());
-                            }
-                        }
-                    });
+                    act = project_choice(ui, state, data, &project, &name, &draft);
                     let image = kit::button(ui, crate::tr!("Image", "Picture"), false);
                     task_pictures::choices(image, &pictures_key);
                 }
@@ -743,6 +816,10 @@ fn field(ui: &mut egui::Ui, state: &mut AskUi, data: &Data, to: To) -> Option<Ac
     }
     if let Some((text, opinion, pictures)) = send {
         state.focus = true;
+        if first {
+            // The next question chooses its project anew.
+            state.project = None;
+        }
         act = Some(match to {
             To::New(_) | To::Board(_) => Act::Ask {
                 project,
@@ -796,6 +873,7 @@ fn conversation(ui: &mut egui::Ui, state: &mut AskUi, data: &Data) -> Option<Act
                 (_, Some(c)) => thread(ui, c, data),
                 (Open::Asking(pid), _) => {
                     if let Some(a) = data.asked(pid) {
+                        about_line(ui, pid, &data.name(pid).unwrap_or_default());
                         question(ui, &a.question);
                         ui.add_space(6.0);
                         wait(ui);
@@ -889,6 +967,11 @@ fn screen(ui: &mut egui::Ui, state: &mut AskUi, data: &Data) -> Option<Act> {
 }
 
 impl NotesApp {
+    /// Project `id` was made from the new question (« Nouveau projet… »), which is now about it.
+    pub(super) fn ask_about(&mut self, id: &str) {
+        self.ask.project = Some(id.to_string());
+    }
+
     pub(super) fn ask_screen(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         // Dark only, whatever the theme.
         let full = ui.available_rect_before_wrap();
@@ -1004,7 +1087,11 @@ impl NotesApp {
                 self.ask.show(Open::New);
             }
             Act::PlugAi => self.open_settings(SettingsTab::Ai),
-            Act::Projects => self.view = View::Projects,
+            Act::NewProject(idea) => {
+                let form = self.new_project.take().unwrap_or_default();
+                self.new_project = Some(form.from_question(&idea));
+                self.view = View::Projects;
+            }
         }
     }
 }

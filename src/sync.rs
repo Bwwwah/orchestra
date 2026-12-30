@@ -1747,7 +1747,8 @@ fn only_chosen(agents: Vec<Agent>, chosen: Option<Tool>) -> Vec<Agent> {
 /// A quick question about a project, answered in a few lines by an agent (read-only).
 /// `context`: what Orchestra knows of the project, sent before the question. `chosen`: the
 /// AI and model the person picked for the conversation (None: automatic, `prefer` first).
-/// `images`: the files of the pictures joined to it.
+/// `images`: the files of the pictures joined to it. Without the project's folder on this
+/// computer, the AI works in an empty one and opens no file.
 #[allow(clippy::too_many_arguments)]
 pub fn ask_question(
     folder: &str,
@@ -1762,22 +1763,59 @@ pub fn ask_question(
     if question.trim().is_empty() {
         return Err(crate::tr!("question vide", "empty question").into());
     }
-    let dir = if !folder.trim().is_empty() && crate::project::normalize_folder(folder).is_dir() {
-        crate::project::normalize_folder(folder)
-            .display()
-            .to_string()
-    } else {
-        dirs::home_dir().unwrap_or_default().display().to_string()
-    };
-    let code = crate::project::code_kind(&dir, code);
-    let asked = if framing {
-        framing_prompt(&dir, question, code)
-    } else {
-        question_prompt(&dir, question, code)
-    };
+    let place = question_place(folder)?;
+    let asked = question_asked(&place, question, code, framing);
     let look = split::images_said(images, split::Sight::Files);
     let prompt = with_context(context, look + &asked);
-    first_message(dir, &prompt, QUESTION_TOOLS, "", prefer, chosen, images)
+    let (tools, denied_tools) = place.tools();
+    first_message(place.dir, &prompt, tools, denied_tools, prefer, chosen, images)
+}
+
+/// Where the AI of a project's question works.
+struct Place {
+    dir: String,
+    /// The project's folder; else an empty one, where the AI opens no file.
+    project: bool,
+}
+
+impl Place {
+    /// What the AI may use there, and what it may not.
+    fn tools(&self) -> (&'static str, &'static str) {
+        if self.project {
+            (QUESTION_TOOLS, "")
+        } else {
+            ("", page::DENIED)
+        }
+    }
+}
+
+/// The project's folder when it is on this computer, else Orchestra's empty one: never the
+/// person's home, which a question about a project has no business reading.
+fn question_place(folder: &str) -> Result<Place, String> {
+    let dir = crate::project::normalize_folder(folder);
+    let project = !folder.trim().is_empty() && dir.is_dir();
+    let dir = if project { dir } else { page::empty_folder()? };
+    Ok(Place {
+        dir: dir.display().to_string(),
+        project,
+    })
+}
+
+/// The prompt of a question asked in `place`; `code`: the kind of project the person forced.
+fn question_asked(place: &Place, question: &str, code: Option<bool>, framing: bool) -> String {
+    let write = if framing { framing_prompt } else { question_prompt };
+    if place.project {
+        let code = crate::project::code_kind(&place.dir, code);
+        return write(&place.dir, question, code);
+    }
+    let none = crate::tr!("aucun dossier", "no folder");
+    let said = crate::tr!(
+        "Ce projet n'a pas de dossier sur cet ordinateur : tu ne peux ouvrir aucun de ses fichiers ni lancer de \
+         commande. Réponds d'après ce qu'Orchestra sait de lui, et dis ce qui te manque.",
+        "This project has no folder on this computer: you can't open any of its files or run a command. Answer \
+         from what Orchestra knows of it, and say what you are missing."
+    );
+    format!("{said}\n\n{}", write(none, question, code.unwrap_or(false)))
 }
 
 /// Send the first message of a conversation, run in `dir` with these tools (`Request::tools`,
@@ -2598,6 +2636,28 @@ mod tests {
             ask_question("/tmp/x", "   ", None, None, false, "", None, &[]).is_err(),
             "an empty question never reaches an agent"
         );
+    }
+
+    #[test]
+    fn a_project_without_its_folder_is_never_read_elsewhere() {
+        crate::store::test_data_dir();
+        let home = dirs::home_dir().unwrap().display().to_string();
+        for folder in ["", "  ", "/nulle/part/orchestra"] {
+            let place = question_place(folder).unwrap();
+            assert!(page::is_page_folder(&place.dir), "{folder}: {}", place.dir);
+            assert_eq!(place.tools(), ("", page::DENIED));
+            for framing in [false, true] {
+                let p = question_asked(&place, "Et ensuite ?", None, framing);
+                assert!(p.contains("pas de dossier") && !p.contains(&home), "{p}");
+                assert!(p.contains("Et ensuite ?"), "{p}");
+            }
+        }
+        // The one it has is read, as before.
+        let dir = std::env::temp_dir().display().to_string();
+        let place = question_place(&dir).unwrap();
+        assert_eq!(place.tools(), (QUESTION_TOOLS, ""));
+        let p = question_asked(&place, "?", Some(true), false);
+        assert_eq!(p, question_prompt(&place.dir, "?", true));
     }
 
     /// A quick question's conversation can be carried on: the agent's id is read from its

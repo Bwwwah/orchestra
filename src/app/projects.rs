@@ -2749,6 +2749,16 @@ mod new_step_field_tests {
         let id = form.create_in(&mut ws);
         let pr = ws.page(&id).unwrap().project.as_ref().unwrap();
         assert_eq!(pr.goal, "Suivre mes dépenses");
+
+        // From a question: the idea is the goal, and the folder already given stays.
+        let form = NewProject {
+            folder: "/tmp/depenses".into(),
+            ..Default::default()
+        };
+        let form = form.from_question("Suivre mes dépenses,\nsur téléphone");
+        assert_eq!(form.goal, "Suivre mes dépenses, sur téléphone");
+        assert!(form.for_question && form.folder == "/tmp/depenses");
+        assert_eq!(form.from_question(" ").goal, "Suivre mes dépenses, sur téléphone");
     }
 
     /// With the autonomous module off, a step entrusted to an AI has no « Lancer ».

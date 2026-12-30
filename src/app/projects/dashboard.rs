@@ -12,9 +12,22 @@ pub(in crate::app) struct NewProject {
     pub goal: String,
     /// None: a bare project, whose kind and modules are guessed from its folder.
     pub template: Option<Template>,
+    /// Asked for from a question of « Demander à l'IA », which will be about it.
+    pub for_question: bool,
 }
 
 impl NewProject {
+    /// The form for the idea written as a question: it becomes the goal, on one line like its
+    /// field. What the form already holds stays.
+    pub fn from_question(mut self, idea: &str) -> Self {
+        let words: Vec<&str> = idea.split_whitespace().collect();
+        if !words.is_empty() {
+            self.goal = words.join(" ").chars().take(super::goal::GOAL_MAX).collect();
+        }
+        self.for_question = true;
+        self
+    }
+
     /// Create the project in `ws` and return its page id.
     pub fn create_in(&self, ws: &mut Workspace) -> String {
         let id = match self.template {
@@ -112,7 +125,7 @@ impl NotesApp {
                 let mut create = None;
                 let mut cancel = false;
                 let mut open_packs = false;
-                if let Some(NewProject { title, folder, goal, template }) = self.new_project.as_mut() {
+                if let Some(NewProject { title, folder, goal, template, for_question }) = self.new_project.as_mut() {
                     egui::Frame::new().fill(t.card).stroke(egui::Stroke::new(1.0, t.border)).corner_radius(12.0).inner_margin(egui::Margin::symmetric(18, 16)).show(ui, |ui| {
                         ui.set_width(width - 38.0);
                         ui.label(RichText::new(crate::tr!("Nouveau projet", "New project")).font(semibold(16.0)).color(t.text));
@@ -185,7 +198,7 @@ impl NotesApp {
                             let enter = ui.input(|i| i.key_pressed(Key::Enter));
                             let label = if analyse && folder_ok { crate::tr!("Créer et analyser", "Create and analyse") } else { crate::tr!("Créer", "Create") };
                             if ui.add_enabled(ok, egui::Button::new(label)).clicked() || (ok && enter) {
-                                let new = NewProject { title: name, folder: folder.trim().to_string(), goal: goal.clone(), template: *template };
+                                let new = NewProject { title: name, folder: folder.trim().to_string(), goal: goal.clone(), template: *template, for_question: *for_question };
                                 create = Some((new, analyse && folder_ok));
                             }
                             if ui.button(crate::tr!("Annuler", "Cancel")).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
