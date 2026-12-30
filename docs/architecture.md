@@ -93,7 +93,7 @@ découpé par zone :
 | `app/mockup_choice.rs` | le choix d'une maquette : l'écran qui les compare, sa forme courte dans la boîte de réception, et ce que chaque clic change dans le projet ; `mockup_choice/made.rs` : la maquette et l'écran réalisé côte à côte, avant la fusion |
 | `app/chrome.rs` | bande du haut (Retour, Suivant), en-tête de page |
 | `app/places.rs` | l'historique des écrans, l'écran rouvert au démarrage |
-| `app/morning.rs` | l'accueil, « Tableau du matin » |
+| `app/morning.rs` | l'accueil, « Tableau du matin » ; son champ pour demander à l'IA est dessiné par `app/ask_ui.rs` (`card`) |
 | `app/projects.rs`, `app/projects/` | « Projets » (`choice.rs`), la page d'un projet et ses onglets, ses réglages (`settings_panel.rs`) |
 | `app/ai_fill.rs` | « Remplir avec l'IA », « Suggérer des étapes », texte → étapes |
 | `app/ai_ui.rs` | les IA installées / branchées, l'utilisation de l'abonnement |
@@ -104,7 +104,7 @@ découpé par zone :
 | `app/term_ui.rs` | le terminal intégré (dock en bas) |
 | `app/settings.rs`, `app/settings/` | l'écran des réglages, un fichier par onglet |
 | `app/skills_ui.rs`, `app/skills_ui/` | l'écran Skills, un projet à la fois ; qui choisit les skills d'un projet (`Project::skill_picker`) et la reprise de l'ancien réglage sont dans `skills/picker.rs` |
-| `app/ai_bubble.rs` | la bulle IA, en bas à droite |
+| `app/ai_bubble.rs` | la bulle IA, en bas à droite des écrans qui n'ont pas leur propre champ pour demander à l'IA |
 | `app/search.rs`, `app/slash.rs`, `app/database.rs`, `app/rich.rs` | recherche, menu `/`, bases, texte riche |
 | `app/live_ui.rs`, `app/side.rs` | travail en direct, panneau latéral d'une page (discussion du projet, conversation IA) |
 | `app/team_talk.rs` | le volet « Discussion », sur tous les écrans : canaux de l'espace, cartes d'étape, mention d'une IA (demande en lecture seule, réponse publiée dans le canal), `/tâche` |

@@ -51,6 +51,8 @@ pub enum AiReq {
         prefer: Option<Tool>,
         /// Framing: the AI gives its opinion on an idea and asks its questions, no step yet.
         framing: bool,
+        /// Joined pictures (file paths): for a project's question, not sent with a page's.
+        images: Vec<String>,
     },
     /// Find who should do what the person asks for: a team, or several that follow each other
     /// (`ai_sort`).
@@ -667,6 +669,7 @@ impl NotesApp {
                     question,
                     prefer,
                     framing,
+                    images,
                 } => {
                     if self.ai.questions.contains_key(&page_id) || question.trim().is_empty() {
                         continue;
@@ -700,6 +703,7 @@ impl NotesApp {
                             framing,
                             &context,
                             ai,
+                            &images,
                         )
                         .map(Answered::from)
                     });

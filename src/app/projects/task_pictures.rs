@@ -1,6 +1,7 @@
 //! The pictures of a task (`crate::task_images`): joined to the one being written, pasted,
 //! dropped on the window or chosen in a dialog, with a cross to take each out; then shown in
-//! the task's details.
+//! the task's details. A question to the AI takes its own the same way (`ask_ui`), under a name
+//! of its own in place of the page's id.
 //!
 //! Each is checked and copied aside (`bring`), so that a large one doesn't freeze the window.
 
@@ -137,8 +138,8 @@ fn bring_chosen(ctx: &egui::Context, page_id: &str) {
     let (again, id) = (ctx.clone(), page_id.to_string());
     bring(ctx, page_id, move || {
         let prompt = crate::tr!(
-            "Choisis une image à joindre à la tâche",
-            "Choose a picture to join to the task"
+            "Choisis une image à joindre",
+            "Choose a picture to join"
         );
         if let Some(p) = crate::opener::pick_image(prompt) {
             bring_files(&again, &id, vec![p]);
@@ -149,7 +150,7 @@ fn bring_chosen(ctx: &egui::Context, page_id: &str) {
 
 /// The pictures joined to the task being written, with those that have just come: dropped on
 /// the window, or pasted in the `field`. Whether others are still coming.
-pub(super) fn joined(ui: &egui::Ui, page_id: &str, field: egui::Id) -> (Vec<String>, bool) {
+pub(in crate::app) fn joined(ui: &egui::Ui, page_id: &str, field: egui::Id) -> (Vec<String>, bool) {
     let ctx = ui.ctx();
     // The form « Collez un texte, joignez des images » takes them while it is open.
     if !flag(ui, ("paste-open", page_id)) {
@@ -187,8 +188,8 @@ pub(super) fn joined(ui: &egui::Ui, page_id: &str, field: egui::Id) -> (Vec<Stri
                 Ok(name) => {
                     task_images::remove(&task_images::dir(), [&name]);
                     error = Some(crate::trf!(
-                        "{IMAGES_MAX} images au plus par tâche",
-                        "{IMAGES_MAX} pictures at most per task"
+                        "{IMAGES_MAX} images au plus",
+                        "{IMAGES_MAX} pictures at most"
                     ));
                 }
                 Err(e) => error = Some(e),
@@ -200,7 +201,7 @@ pub(super) fn joined(ui: &egui::Ui, page_id: &str, field: egui::Id) -> (Vec<Stri
 }
 
 /// What the task being written keeps of its pictures until the next frame.
-pub(super) fn keep(ui: &egui::Ui, page_id: &str, files: Vec<String>) {
+pub(in crate::app) fn keep(ui: &egui::Ui, page_id: &str, files: Vec<String>) {
     ui.data_mut(|d| d.insert_temp(draft_key(page_id), files));
 }
 
@@ -210,7 +211,12 @@ pub(super) fn button(ui: &mut egui::Ui, page_id: &str, size: f32) {
     let ink = palette::TEXT_SECOND;
     let button = icons::button(ui, Icon::Image, size, ink, palette::RAISED, "");
     button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, said));
-    let button = button.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(crate::tr!(
+    choices(button.on_hover_cursor(egui::CursorIcon::PointingHand), page_id);
+}
+
+/// Under `button`, the ways to join a picture.
+pub(in crate::app) fn choices(button: egui::Response, page_id: &str) {
+    let button = button.on_hover_text(crate::tr!(
         "Joindre une image. Tu peux aussi la coller dans le champ ou la glisser sur la fenêtre.",
         "Join a picture. You can also paste it in the field or drop it on the window."
     ));
@@ -227,7 +233,7 @@ pub(super) fn button(ui: &mut egui::Ui, page_id: &str, size: f32) {
 }
 
 /// Under the field: a thumbnail for each of `files`, with its cross, and what is said of them.
-pub(super) fn strip(ui: &mut egui::Ui, page_id: &str, files: &mut Vec<String>, busy: bool) {
+pub(in crate::app) fn strip(ui: &mut egui::Ui, page_id: &str, files: &mut Vec<String>, busy: bool) {
     let caption = |ui: &mut egui::Ui, said: &str, ink| {
         ui.label(words(said, typo::text(typo::CAPTION), ink));
     };
@@ -279,8 +285,8 @@ pub(super) fn strip(ui: &mut egui::Ui, page_id: &str, files: &mut Vec<String>, b
     // Taken back from requests given up, they can be more than a task has.
     if files.len() > IMAGES_MAX {
         let said = crate::trf!(
-            "{IMAGES_MAX} images au plus par tâche : retires-en {}.",
-            "{IMAGES_MAX} pictures at most per task: remove {}.",
+            "{IMAGES_MAX} images au plus : retires-en {}.",
+            "{IMAGES_MAX} pictures at most: remove {}.",
             files.len() - IMAGES_MAX
         );
         caption(ui, &said, palette::DANGER);

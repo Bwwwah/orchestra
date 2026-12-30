@@ -6,12 +6,16 @@
 //! The conversations are those of the projects' panel (`chat_history`, on this computer only):
 //! what is asked here goes on there, and the other way round. Answers are waited for in
 //! `ai_tick`, whatever the screen shown. A project's AI answers one question at a time.
+//!
+//! The dashboard has the field of the new question too (`card`): the same text, pictures and
+//! project, whichever of the two screens they were given on.
 
 use super::ai_fill::{AiReq, Asking, request};
 use super::chat_history::{Chats, SavedChat, SavedExchange};
 use super::icons::Icon;
 use super::parts::kit;
 use super::parts::kit::menu::{self, Item};
+use super::projects::task_pictures;
 use super::style::{palette, typo};
 use super::*;
 use crate::sync::QUESTION_MAX;
@@ -66,13 +70,17 @@ struct Data<'a> {
 
 /// What a click asks, done once the screen is drawn.
 #[derive(Clone, Debug, PartialEq)]
-enum Act {
-    /// A first question about a project; `opinion`: the AI's opinion before any step.
+pub(super) enum Act {
+    /// A first question about a project; `opinion`: the AI's opinion before any step;
+    /// `pictures`: those joined to it, by their names (`task_images`).
     Ask {
         project: String,
         text: String,
         opinion: bool,
+        pictures: Vec<String>,
     },
+    /// « Mes questions », from the dashboard: this screen, on its list.
+    Questions,
     /// A reply in a conversation.
     Reply {
         chat: String,
@@ -223,6 +231,23 @@ fn answering() -> &'static str {
 
 fn name() -> &'static str {
     crate::tr!("Demander à l'IA", "Ask the AI")
+}
+
+fn invite() -> &'static str {
+    crate::tr!(
+        "Une idée, une question, un problème ?",
+        "An idea, a question, a problem?"
+    )
+}
+
+fn my_questions() -> &'static str {
+    crate::tr!("Mes questions", "My questions")
+}
+
+/// The name the pictures of the new question are kept under until it is sent, one per space:
+/// their files are in the space's folder.
+fn pictures_key() -> String {
+    format!("question-{}", crate::store::space_id())
 }
 
 /// Words on as many lines as needed.
@@ -501,15 +526,7 @@ fn chat_head(ui: &mut egui::Ui, c: &SavedChat, data: &Data, busy: bool) -> Optio
 /// Before any question: what this screen is for.
 fn welcome(ui: &mut egui::Ui) {
     ui.add_space((ui.available_height() * 0.22).clamp(8.0, 180.0));
-    words(
-        ui,
-        crate::tr!(
-            "Une idée, une question, un problème ?",
-            "An idea, a question, a problem?"
-        ),
-        typo::title(22.0),
-        palette::TEXT,
-    );
+    words(ui, invite(), typo::title(22.0), palette::TEXT);
     words(
         ui,
         crate::tr!(
@@ -521,18 +538,42 @@ fn welcome(ui: &mut egui::Ui) {
     );
 }
 
-/// What the field at the bottom sends to.
+/// What a field sends to.
 enum To<'a> {
     New(Option<String>),
+    /// The same new question, from the dashboard.
+    Board(Option<String>),
     Chat(&'a SavedChat),
 }
 
-/// The field at the bottom, and why it can't send for now, if so.
+/// The dashboard's card: the field of the new question, under what it is for.
+fn card(ui: &mut egui::Ui, state: &mut AskUi, data: &Data) -> Option<Act> {
+    kit::card_frame()
+        .fill(palette::AI_CARD)
+        .stroke(egui::Stroke::new(1.0, palette::AI_BORDER))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing = egui::vec2(8.0, 10.0);
+            let font = typo::semibold(typo::CARD_TITLE);
+            words(ui, invite(), font, palette::TEXT);
+            let to = To::Board(data.target(state));
+            field(ui, state, data, to)
+        })
+        .inner
+}
+
+/// The field, and why it can't send for now, if so.
 fn field(ui: &mut egui::Ui, state: &mut AskUi, data: &Data, to: To) -> Option<Act> {
     let mut act = None;
+    let board = matches!(to, To::Board(_));
     let (key, project) = match &to {
-        To::New(p) => (String::new(), p.clone()),
+        To::New(p) | To::Board(p) => (String::new(), p.clone()),
         To::Chat(c) => (c.id.clone(), Some(c.project.clone())),
+    };
+    let first = key.is_empty();
+    // The dashboard leads to the conversations kept, whether a question can be sent or not.
+    let kept = |ui: &mut egui::Ui| {
+        (board && kit::button(ui, my_questions(), false).clicked()).then_some(Act::Questions)
     };
     let Some(project) = project else {
         words(
@@ -544,29 +585,35 @@ fn field(ui: &mut egui::Ui, state: &mut AskUi, data: &Data, to: To) -> Option<Ac
             typo::text(13.0),
             palette::TEXT_SECOND,
         );
-        if kit::button(ui, crate::tr!("Voir les projets", "See the projects"), true).clicked() {
-            act = Some(Act::Projects);
-        }
+        ui.horizontal_wrapped(|ui| {
+            if kit::button(ui, crate::tr!("Voir les projets", "See the projects"), true).clicked() {
+                act = Some(Act::Projects);
+            }
+            act = act.take().or(kept(ui));
+        });
         return act;
     };
     if data.no_ai {
         words(
             ui,
             crate::tr!(
-                "Branche une IA pour lui poser une question.",
-                "Plug in an AI to ask it a question."
+                "Aucune IA n'est branchée sur cet ordinateur. Dans Réglages › IA et comptes, installe par exemple Claude Code ou Codex et connecte ton compte : tu pourras ensuite poser ta question ici.",
+                "No AI is plugged in on this computer. In Settings › AI and accounts, install Claude Code or Codex for example and sign in: you can then ask your question here."
             ),
             typo::text(13.0),
             palette::TEXT_SECOND,
         );
-        if kit::button(ui, crate::tr!("Brancher une IA", "Plug in an AI"), true).clicked() {
-            act = Some(Act::PlugAi);
-        }
+        ui.horizontal_wrapped(|ui| {
+            if kit::button(ui, crate::tr!("Brancher une IA", "Plug in an AI"), true).clicked() {
+                act = Some(Act::PlugAi);
+            }
+            act = act.take().or(kept(ui));
+        });
         return act;
     }
     let asked = data.asked(&project);
     // Busy with this very conversation, its own wait says it.
-    if asked.is_some_and(|a| a.chat != key || key.is_empty()) {
+    if asked.is_some_and(|a| a.chat != key || first) {
         words(
             ui,
             crate::tr!(
@@ -587,7 +634,7 @@ fn field(ui: &mut egui::Ui, state: &mut AskUi, data: &Data, to: To) -> Option<Ac
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             let hint = match to {
-                To::New(_) => crate::tr!(
+                To::New(_) | To::Board(_) => crate::tr!(
                     "Écris ta question… (Entrée pour envoyer)",
                     "Write your question… (Enter to send)"
                 ),
@@ -616,12 +663,23 @@ fn field(ui: &mut egui::Ui, state: &mut AskUi, data: &Data, to: To) -> Option<Ac
                     )
                 })
                 .inner;
-            if std::mem::take(&mut state.focus) {
+            // The dashboard never takes the cursor by itself.
+            if !board && std::mem::take(&mut state.focus) {
                 edit.request_focus();
             }
             let enter = edit.has_focus()
                 && ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift);
-            let ready = asked.is_none() && !draft.trim().is_empty();
+            // Pictures go with the first question only.
+            let pictures_key = pictures_key();
+            let (mut pictures, coming) = if first {
+                task_pictures::joined(ui, &pictures_key, edit.id)
+            } else {
+                Default::default()
+            };
+            if first {
+                task_pictures::strip(ui, &pictures_key, &mut pictures, coming);
+            }
+            let ready = asked.is_none() && !coming && !draft.trim().is_empty();
             if draft.chars().count() >= QUESTION_MAX {
                 words(
                     ui,
@@ -636,7 +694,7 @@ fn field(ui: &mut egui::Ui, state: &mut AskUi, data: &Data, to: To) -> Option<Ac
             ui.horizontal_wrapped(|ui| {
                 // Short of room, a button goes to the next line rather than cut its words.
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                if let To::New(_) = to {
+                if first {
                     let projects = data.projects();
                     let name = projects.iter().find(|(id, _)| *id == project);
                     let name = name.map_or("", |(_, name)| name);
@@ -651,16 +709,20 @@ fn field(ui: &mut egui::Ui, state: &mut AskUi, data: &Data, to: To) -> Option<Ac
                             }
                         }
                     });
+                    let image = kit::button(ui, crate::tr!("Image", "Picture"), false);
+                    task_pictures::choices(image, &pictures_key);
                 }
-                let ask = ui
-                    .add_enabled_ui(ready, |ui| kit::button(ui, crate::tr!("Demander", "Ask"), true))
-                    .inner;
+                act = act.take().or(kept(ui));
+                // The rest of the row, at once: in a `Ui` of its own, a button wouldn't go to
+                // the next line.
+                if !ready {
+                    ui.disable();
+                }
+                let ask = kit::button(ui, crate::tr!("Demander", "Ask"), true);
                 let mut opinion = false;
                 if let To::New(_) = to {
                     let label = crate::tr!("Avis d'abord", "Opinion first");
-                    opinion = ui
-                        .add_enabled_ui(ready, |ui| kit::button(ui, label, false))
-                        .inner
+                    opinion = kit::button(ui, label, false)
                         .on_hover_text(crate::tr!(
                             "L'IA donne son avis sur l'idée et pose ses questions avant toute étape.",
                             "The AI gives its opinion on the idea and asks its questions before any step."
@@ -668,20 +730,25 @@ fn field(ui: &mut egui::Ui, state: &mut AskUi, data: &Data, to: To) -> Option<Ac
                         .clicked();
                 }
                 if ready && (enter || ask.clicked() || opinion) {
-                    send = Some((std::mem::take(&mut draft).trim().to_string(), opinion));
+                    let text = std::mem::take(&mut draft).trim().to_string();
+                    send = Some((text, opinion, std::mem::take(&mut pictures)));
                 }
             });
+            if first {
+                task_pictures::keep(ui, &pictures_key, pictures);
+            }
         });
     if !draft.is_empty() {
         state.drafts.insert(key.clone(), draft);
     }
-    if let Some((text, opinion)) = send {
+    if let Some((text, opinion, pictures)) = send {
         state.focus = true;
         act = Some(match to {
-            To::New(_) => Act::Ask {
+            To::New(_) | To::Board(_) => Act::Ask {
                 project,
                 text,
                 opinion,
+                pictures,
             },
             To::Chat(_) => Act::Reply { chat: key, text },
         });
@@ -793,7 +860,7 @@ fn screen(ui: &mut egui::Ui, state: &mut AskUi, data: &Data) -> Option<Act> {
                 let label = if state.list {
                     crate::tr!("‹ Retour à la conversation", "‹ Back to the conversation")
                 } else {
-                    crate::tr!("Mes questions", "My questions")
+                    my_questions()
                 };
                 if super::team_talk::small_button(ui, label) {
                     state.list = !state.list;
@@ -838,27 +905,46 @@ impl NotesApp {
             };
         }
         self.chats();
-        let none = Chats::default();
-        let data = Data {
-            ws: &self.ws,
-            chats: self.ai.chats.as_ref().unwrap_or(&none),
-            asking: self.ai.askings(),
-            no_ai: self.ais.none_plugged(),
-        };
-        let act = screen(ui, &mut state, &data);
+        let act = self.with_ask_data(|data| screen(ui, &mut state, data));
         self.ask = state;
         if let Some(act) = act {
             self.ask_act(ui.ctx(), act, actions);
         }
     }
 
-    fn ask_act(&mut self, ctx: &egui::Context, act: Act, actions: &mut Vec<Action>) {
+    fn with_ask_data<R>(&self, show: impl FnOnce(&Data) -> R) -> R {
+        let none = Chats::default();
+        show(&Data {
+            ws: &self.ws,
+            chats: self.ai.chats.as_ref().unwrap_or(&none),
+            asking: self.ai.askings(),
+            no_ai: self.ais.none_plugged(),
+        })
+    }
+
+    /// The dashboard's card, on the state `ask` taken out of the app; what a click asks is
+    /// for `ask_act`.
+    pub(super) fn ask_card(&self, ui: &mut egui::Ui, ask: &mut AskUi) -> Option<Act> {
+        super::style::skin(ui);
+        self.with_ask_data(|data| card(ui, ask, data))
+    }
+
+    /// Does what a click asked, here or on the dashboard's card.
+    pub(super) fn ask_act(&mut self, ctx: &egui::Context, act: Act, actions: &mut Vec<Action>) {
         match act {
+            Act::Questions => {
+                self.ask.list = true;
+                self.view = View::Ask;
+            }
             Act::Ask {
                 project,
                 text,
                 opinion,
+                pictures,
             } => {
+                let images = crate::project::StepImages::of(pictures);
+                let images = crate::task_images::paths(&crate::task_images::dir(), &images);
+                let images = images.iter().map(|p| p.display().to_string()).collect();
                 let page = self.ws.page(&project);
                 let folder = page
                     .and_then(|p| p.project.as_ref())
@@ -874,9 +960,11 @@ impl NotesApp {
                         question: text,
                         prefer,
                         framing: opinion,
+                        images,
                     },
                 );
                 self.ask.show(Open::Asking(project));
+                self.view = View::Ask;
                 ctx.request_repaint();
             }
             Act::Reply { chat, text } => {

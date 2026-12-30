@@ -399,6 +399,7 @@ impl NotesApp {
                     question: text,
                     prefer,
                     framing,
+                    images: vec![],
                 },
             );
         }

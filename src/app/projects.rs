@@ -30,7 +30,7 @@ mod suggest;
 mod sync_ui;
 mod task_cards;
 mod task_debate;
-mod task_pictures;
+pub(super) mod task_pictures;
 mod task_select;
 mod task_skills;
 mod tasks;
@@ -2738,6 +2738,17 @@ mod new_step_field_tests {
         let bare = h.state().create_in(&mut ws);
         assert!(ws.pages.iter().all(|p| p.parent.as_ref() != Some(&bare)));
         assert_eq!(ws.page(&bare).unwrap().project.as_ref().unwrap().code, None);
+        assert_eq!(ws.page(&bare).unwrap().project.as_ref().unwrap().goal, "");
+
+        // Started from a goal, without any folder.
+        let form = NewProject {
+            title: "Dépenses".into(),
+            goal: " Suivre mes dépenses ".into(),
+            ..Default::default()
+        };
+        let id = form.create_in(&mut ws);
+        let pr = ws.page(&id).unwrap().project.as_ref().unwrap();
+        assert_eq!(pr.goal, "Suivre mes dépenses");
     }
 
     /// With the autonomous module off, a step entrusted to an AI has no « Lancer ».
@@ -3646,14 +3657,14 @@ mod new_step_field_tests {
         drop_files(&mut h, &c, &files);
         h.get_by_label("Ouvrir l'image 6");
         assert!(h.query_by_label("Ouvrir l'image 7").is_none());
-        h.get_by_label("6 images au plus par tâche");
+        h.get_by_label("6 images au plus");
         // Those of a request given up come on top: nothing is sent until some are taken out.
         let images = crate::project::StepImages::of(vec![format!("{:032x}.png", 9)]);
         let wish = super::super::ai_sort::Wish { text: "Encore".into(), images };
         h.state_mut().ai.sort_failed("p1", wish, "trop long".into());
         h.run_steps(3);
         click(&mut h, "Annuler");
-        h.get_by_label("6 images au plus par tâche : retires-en 1.");
+        h.get_by_label("6 images au plus : retires-en 1.");
         ask_task(&mut h, "");
         assert!(sent_pictures(&h).is_empty());
         click(&mut h, "Retirer l'image 1");

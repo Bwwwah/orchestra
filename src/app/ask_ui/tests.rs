@@ -10,6 +10,8 @@ struct S {
     no_ai: bool,
     state: AskUi,
     act: Option<Act>,
+    /// The dashboard's card in place of the screen.
+    board: bool,
 }
 
 fn exchange(q: &str, a: &str) -> SavedExchange {
@@ -57,6 +59,7 @@ fn space() -> (S, [String; 3]) {
         no_ai: false,
         state: AskUi::default(),
         act: None,
+        board: false,
     };
     (s, [site, atelier, page])
 }
@@ -76,7 +79,12 @@ fn harness(s: S, w: f32, h: f32) -> Harness<'static, S> {
                 asking: s.asking.clone(),
                 no_ai: s.no_ai,
             };
-            if let Some(a) = screen(ui, &mut s.state, &data) {
+            let act = if s.board {
+                card(ui, &mut s.state, &data)
+            } else {
+                screen(ui, &mut s.state, &data)
+            };
+            if let Some(a) = act {
                 s.act = Some(a);
             }
         },
@@ -269,6 +277,7 @@ fn enter_or_the_button_sends_and_what_is_typed_stays_with_its_conversation() {
         project: atelier.clone(),
         text: "Un mode hors ligne ?".into(),
         opinion,
+        pictures: vec![],
     };
     assert_eq!(h.state_mut().act.take(), Some(ask(false)));
     assert_eq!(value(&h), "", "sent once");
@@ -360,6 +369,121 @@ fn deleting_asks_first() {
     h.get_by_label("Supprimer").click();
     h.run_steps(24);
     assert_eq!(h.state().act, Some(Act::Forget("c1".into())));
+}
+
+fn board(w: f32) -> (Harness<'static, S>, [String; 3]) {
+    crate::store::test_data_dir();
+    let (mut s, ids) = space();
+    s.board = true;
+    (harness(s, w, 700.0), ids)
+}
+
+#[test]
+fn the_dashboard_card_sends_and_shares_its_text_with_the_screen() {
+    let (mut h, [site, ..]) = board(1100.0);
+    h.get_by_label("Une idée, une question, un problème ?");
+    let field = |h: &Harness<'static, S>| h.get_by_role(egui::Role::MultilineTextInput).rect();
+    let two_lines = field(&h).height();
+    assert!(two_lines > 30.0, "{two_lines}");
+    // It never takes the cursor by itself, even with a focus asked for by the screen.
+    h.state_mut().state.focus = true;
+    h.run_steps(3);
+    assert!(
+        !h.get_by_role(egui::Role::MultilineTextInput)
+            .accesskit_node()
+            .is_focused()
+    );
+    assert!(h.query_by_label("Avis d'abord").is_none());
+
+    click(&mut h, "Atelier ▾");
+    h.get_by_label("Site").click();
+    h.run_steps(24);
+    write(&mut h, &"Un mode hors ligne pour le site ? ".repeat(12));
+    assert!(field(&h).height() > two_lines, "it grows with its text");
+    // Not sent: it is there on the screen, for the same project, then back here.
+    for on_board in [false, true] {
+        h.state_mut().board = on_board;
+        h.run_steps(4);
+        let node = h.get_by_role(egui::Role::MultilineTextInput);
+        let value = node.accesskit_node().value().unwrap_or_default();
+        assert!(value.starts_with("Un mode hors ligne"), "{on_board}");
+        h.get_by_role_and_label(egui::Role::Button, "Site ▾");
+    }
+    click(&mut h, "Mes questions");
+    assert_eq!(h.state_mut().act.take(), Some(Act::Questions));
+    click(&mut h, "Demander");
+    let Some(Act::Ask {
+        project, opinion, ..
+    }) = h.state_mut().act.take()
+    else {
+        panic!("nothing sent");
+    };
+    assert_eq!((project, opinion), (site, false));
+    assert!(h.state().state.drafts.is_empty(), "sent once");
+}
+
+#[test]
+fn pictures_go_with_the_new_question() {
+    let (mut h, _) = board(1100.0);
+    let paste = |h: &mut Harness<'static, S>| {
+        let shot = egui::ColorImage::filled([5, 3], egui::Color32::RED);
+        h.event(egui::Event::PasteImage(std::sync::Arc::new(shot)));
+        h.run_steps(1);
+        for _ in 0..500 {
+            if h.query_by_label("Une image arrive…").is_none() {
+                return h.run_steps(2);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            h.run_steps(1);
+        }
+        panic!("the picture never comes");
+    };
+    write(&mut h, "Pourquoi ce rouge ?");
+    paste(&mut h);
+    h.get_by_label("Ouvrir l'image 1");
+    paste(&mut h);
+    click(&mut h, "Retirer l'image 2");
+    // The screen has them too; a reply has none.
+    h.state_mut().board = false;
+    h.run_steps(4);
+    h.get_by_label("Ouvrir l'image 1");
+    h.get_by_role_and_label(egui::Role::Button, "Image");
+    open(&mut h, "Par quoi commencer ?");
+    assert!(h.query_by_label("Ouvrir l'image 1").is_none());
+    assert!(
+        h.query_by_role_and_label(egui::Role::Button, "Image")
+            .is_none()
+    );
+    h.state_mut().board = true;
+    h.run_steps(4);
+    click(&mut h, "Demander");
+    let Some(Act::Ask { pictures, text, .. }) = h.state_mut().act.take() else {
+        panic!("nothing sent");
+    };
+    assert_eq!((text.as_str(), pictures.len()), ("Pourquoi ce rouge ?", 1));
+    let file = crate::task_images::dir().join(&pictures[0]);
+    assert!(file.is_file());
+    assert!(h.query_by_label("Ouvrir l'image 1").is_none());
+    crate::task_images::remove(&crate::task_images::dir(), &pictures);
+}
+
+#[test]
+fn the_dashboard_card_fits_a_narrow_window_and_works_without_an_ai() {
+    let (mut h, _) = board(320.0);
+    for name in ["Atelier ▾", "Image", "Mes questions", "Demander"] {
+        let r = h.get_by_role_and_label(egui::Role::Button, name).rect();
+        assert!(r.right() <= 320.0 && r.left() >= 0.0, "{name}: {r:?}");
+        assert!(r.height() <= kit::BUTTON_H + 1.0, "{name}: {r:?}");
+    }
+    h.state_mut().no_ai = true;
+    h.run_steps(4);
+    assert!(h.query_by_role(egui::Role::MultilineTextInput).is_none());
+    h.get_by_label_contains("Réglages › IA et comptes");
+    click(&mut h, "Brancher une IA");
+    assert_eq!(h.state_mut().act.take(), Some(Act::PlugAi));
+    // What was asked before can still be read.
+    click(&mut h, "Mes questions");
+    assert_eq!(h.state_mut().act.take(), Some(Act::Questions));
 }
 
 #[test]

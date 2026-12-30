@@ -77,7 +77,7 @@ pub fn ask(
     }
     let dir = empty_folder()?.display().to_string();
     let prompt = prompt(page, question, framing);
-    super::first_message(dir, &prompt, "", DENIED, prefer, chosen)
+    super::first_message(dir, &prompt, "", DENIED, prefer, chosen, &[])
 }
 
 #[cfg(test)]

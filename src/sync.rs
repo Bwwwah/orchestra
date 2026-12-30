@@ -1747,6 +1747,8 @@ fn only_chosen(agents: Vec<Agent>, chosen: Option<Tool>) -> Vec<Agent> {
 /// A quick question about a project, answered in a few lines by an agent (read-only).
 /// `context`: what Orchestra knows of the project, sent before the question. `chosen`: the
 /// AI and model the person picked for the conversation (None: automatic, `prefer` first).
+/// `images`: the files of the pictures joined to it.
+#[allow(clippy::too_many_arguments)]
 pub fn ask_question(
     folder: &str,
     question: &str,
@@ -1755,6 +1757,7 @@ pub fn ask_question(
     framing: bool,
     context: &str,
     chosen: Option<(Tool, Option<&str>)>,
+    images: &[String],
 ) -> Result<QuestionReply, String> {
     if question.trim().is_empty() {
         return Err(crate::tr!("question vide", "empty question").into());
@@ -1767,19 +1770,18 @@ pub fn ask_question(
         dirs::home_dir().unwrap_or_default().display().to_string()
     };
     let code = crate::project::code_kind(&dir, code);
-    let prompt = with_context(
-        context,
-        if framing {
-            framing_prompt(&dir, question, code)
-        } else {
-            question_prompt(&dir, question, code)
-        },
-    );
-    first_message(dir, &prompt, QUESTION_TOOLS, "", prefer, chosen)
+    let asked = if framing {
+        framing_prompt(&dir, question, code)
+    } else {
+        question_prompt(&dir, question, code)
+    };
+    let look = split::images_said(images, split::Sight::Files);
+    let prompt = with_context(context, look + &asked);
+    first_message(dir, &prompt, QUESTION_TOOLS, "", prefer, chosen, images)
 }
 
 /// Send the first message of a conversation, run in `dir` with these tools (`Request::tools`,
-/// `Request::denied_tools`). `prefer` and `chosen` as for `ask_question`.
+/// `Request::denied_tools`). `prefer`, `chosen` and `images` as for `ask_question`.
 fn first_message(
     dir: String,
     prompt: &str,
@@ -1787,6 +1789,7 @@ fn first_message(
     denied_tools: &str,
     prefer: Option<Tool>,
     chosen: Option<(Tool, Option<&str>)>,
+    images: &[String],
 ) -> Result<QuestionReply, String> {
     // An AI the person chose answers alone, on its model (none: its default): another one
     // answering in its place would not be what was asked for.
@@ -1794,7 +1797,9 @@ fn first_message(
     let request = Request {
         tools,
         denied_tools,
-        max_turns: QUESTION_TURNS,
+        images,
+        // One more to open each picture.
+        max_turns: QUESTION_TURNS + images.len() as u32,
         model: chosen.and_then(|(_, m)| m),
         ..Request::new(&dir, prompt)
     };
@@ -2553,7 +2558,7 @@ mod tests {
                 "the idea is cut at QUESTION_MAX"
             );
         }
-        assert!(ask_question("/tmp/x", " ", None, None, true, "", None).is_err());
+        assert!(ask_question("/tmp/x", " ", None, None, true, "", None, &[]).is_err());
     }
 
     #[test]
@@ -2590,7 +2595,7 @@ mod tests {
         assert!(p.contains("documents"));
         assert!(question_prompt("/tmp/x", "?", true).contains("code"));
         assert!(
-            ask_question("/tmp/x", "   ", None, None, false, "", None).is_err(),
+            ask_question("/tmp/x", "   ", None, None, false, "", None, &[]).is_err(),
             "an empty question never reaches an agent"
         );
     }

@@ -1,6 +1,6 @@
 //! The AI bubble: a violet round button at the bottom
-//! right of every screen, which opens a 360 px panel to ask the AI a quick question about the
-//! screen shown. The panel says which AI answers and on what screen, offers two questions
+//! right of the screens that have no field of their own to ask the AI, which opens a 360 px
+//! panel to ask it a quick question about the screen shown. The panel says which AI answers and on what screen, offers two questions
 //! that fit the screen, and keeps the answer private: a button shares it in the team
 //! discussion of the project it was asked about. The question goes out like the ⌘K palette's
 //! (`search::start_ask`), with the screen in it. The bubble stands in the room left to the
@@ -27,7 +27,6 @@ const PAD: f32 = 16.0;
 /// The screen a question is asked from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Screen {
-    Dashboard,
     Projects,
     Tasks,
     Sessions,
@@ -43,8 +42,7 @@ pub(super) enum Screen {
 
 impl Screen {
     #[cfg(test)]
-    pub const ALL: [Screen; 10] = [
-        Screen::Dashboard,
+    pub const ALL: [Screen; 9] = [
         Screen::Projects,
         Screen::Tasks,
         Screen::Sessions,
@@ -59,7 +57,6 @@ impl Screen {
     /// Its name, as the navigation column says it.
     pub fn label(self) -> &'static str {
         match self {
-            Screen::Dashboard => crate::tr!("Tableau de bord", "Dashboard"),
             Screen::Projects => crate::tr!("Projets", "Projects"),
             Screen::Tasks => crate::tr!("Mes tâches", "My tasks"),
             Screen::Sessions => crate::tr!("Sessions IA", "AI sessions"),
@@ -75,13 +72,6 @@ impl Screen {
     /// The two questions the panel offers on this screen.
     pub fn suggestions(self) -> [&'static str; 2] {
         match self {
-            Screen::Dashboard => [
-                crate::tr!(
-                    "Qu'est-ce qui attend une décision de ma part ?",
-                    "What is waiting for a decision from me?"
-                ),
-                crate::tr!("Qu'est-ce qui a avancé hier ?", "What moved on yesterday?"),
-            ],
             Screen::Projects => [
                 crate::tr!(
                     "Sur quel projet travailler en premier ?",
@@ -449,7 +439,8 @@ struct Out {
 impl NotesApp {
     /// The screen shown, as the panel tells it. None where the bubble isn't drawn: the
     /// settings, the Design team's, the mockups to choose, which it would cover, « Aperçu »,
-    /// whose web view it would hide, and « Demander à l'IA », which has its own field.
+    /// whose web view it would hide, the dashboard and « Demander à l'IA », which have their
+    /// own field.
     pub(super) fn bubble_here(&self) -> Option<Here> {
         if self.settings_tab.is_some() {
             return None;
@@ -461,8 +452,11 @@ impl NotesApp {
             project: None,
         };
         Some(match self.view {
-            View::Browser | View::DesignTeam | View::Mockups | View::Ask => return None,
-            View::Home => space(Screen::Dashboard),
+            View::Home
+            | View::Ask
+            | View::Browser
+            | View::DesignTeam
+            | View::Mockups => return None,
             View::Projects => space(Screen::Projects),
             View::Tasks => space(Screen::Tasks),
             View::Orchestra => space(Screen::Sessions),

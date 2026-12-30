@@ -78,7 +78,7 @@ pub struct About {
 
 /// How the AI asked gets the pictures of the request.
 #[derive(Clone, Copy, PartialEq)]
-enum Sight {
+pub(super) enum Sight {
     /// An agent of this computer: with the question, or by opening their files.
     Files,
     /// A model chosen in the settings: with the question.
@@ -407,7 +407,7 @@ fn item(text: &str, max: usize) -> String {
 }
 
 /// What the AI is told of the `images` joined to the request. Empty without any.
-fn images_said(images: &[String], sight: Sight) -> String {
+pub(super) fn images_said(images: &[String], sight: Sight) -> String {
     let n = images.len();
     if n == 0 {
         return String::new();
