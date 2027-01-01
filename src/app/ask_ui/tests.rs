@@ -14,6 +14,8 @@ struct S {
     board: bool,
     tools: Vec<Tool>,
     chosen: HashMap<String, ChatAi>,
+    prefer: Option<Tool>,
+    no_web: std::collections::HashSet<String>,
     sessions: usize,
 }
 
@@ -65,6 +67,8 @@ fn space() -> (S, [String; 3]) {
         board: false,
         tools: vec![],
         chosen: HashMap::new(),
+        prefer: None,
+        no_web: Default::default(),
         sessions: 0,
     };
     (s, [site, atelier, page])
@@ -86,6 +90,8 @@ fn harness(s: S, w: f32, h: f32) -> Harness<'static, S> {
                 no_ai: s.no_ai,
                 tools: s.tools.clone(),
                 chosen: &s.chosen,
+                prefer: &|_| s.prefer,
+                no_web: &s.no_web,
                 effort: &|_| Default::default(),
                 sessions: s.sessions,
             };
@@ -133,6 +139,8 @@ fn data(s: &S) -> Data<'_> {
         no_ai: s.no_ai,
         tools: s.tools.clone(),
         chosen: &s.chosen,
+        prefer: &|_| None,
+        no_web: &s.no_web,
         effort: &|_| Default::default(),
         sessions: s.sessions,
     }
@@ -959,6 +967,111 @@ fn the_ai_and_its_model_are_chosen_by_the_field() {
         panic!("nothing chosen");
     };
     assert_eq!((chat.as_str(), ai.model), ("c1", Some(id)));
+}
+
+/// « Recherche web »: whether it is lit, None when it isn't there.
+fn web_lit(h: &Harness<'static, S>) -> Option<bool> {
+    let button = h.query_by_role_and_label(egui::Role::CheckBox, "Recherche web")?;
+    Some(button.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True))
+}
+
+fn click_web(h: &mut Harness<'static, S>) -> Option<Act> {
+    h.get_by_role_and_label(egui::Role::CheckBox, "Recherche web")
+        .click();
+    h.run_steps(24);
+    h.state_mut().act.take()
+}
+
+#[test]
+fn the_web_search_is_lit_until_switched_off_for_the_ais_that_have_one() {
+    let (mut h, [site, ..]) = tab(1300.0, 800.0);
+    let web = |chat: &str, on: bool| {
+        Some(Act::Web {
+            project: site.clone(),
+            chat: chat.into(),
+            on,
+        })
+    };
+    h.state_mut().tools = vec![Tool::ClaudeCode, Tool::Vibe];
+    h.run_steps(4);
+    assert_eq!(web_lit(&h), Some(true));
+    assert_eq!(click_web(&mut h), web("", false));
+    h.state_mut().no_web.insert(site.clone());
+    h.run_steps(4);
+    assert_eq!(web_lit(&h), Some(false));
+    assert_eq!(click_web(&mut h), web("", true));
+    // « Automatique » takes the AI that worked on the project: this one has no web search.
+    h.state_mut().prefer = Some(Tool::Vibe);
+    h.run_steps(4);
+    assert_eq!(web_lit(&h), None);
+    let codex = ChatAi {
+        tool: Some(Tool::Codex),
+        model: None,
+    };
+    h.state_mut().chosen.insert(site.clone(), codex);
+    h.run_steps(4);
+    assert!(web_lit(&h).is_some());
+    // A conversation has its own, which the next question's doesn't change.
+    open(&mut h, "Faut-il un thème clair ?");
+    assert_eq!(web_lit(&h), Some(true));
+    assert_eq!(click_web(&mut h), web("c1", false));
+    h.state_mut().chats.chats[0].no_web = true;
+    h.run_steps(4);
+    assert_eq!(web_lit(&h), Some(false));
+
+    // Nothing of a page outside any project goes to the web; a general question may.
+    let (mut s, _) = space();
+    s.tools = vec![Tool::ClaudeCode];
+    s.chats.chats[2].tool = Tool::ClaudeCode.name().into();
+    s.state.open = Open::Chat("c3".into());
+    let mut h = harness(s, 1300.0, 800.0);
+    assert_eq!(web_lit(&h), None);
+    h.state_mut().state.project = Some(NO_PROJECT.into());
+    h.state_mut().state.open = Open::New;
+    h.run_steps(4);
+    assert_eq!(web_lit(&h), Some(true));
+    // On the dashboard too, whatever its width.
+    let (mut h, _) = board(320.0);
+    h.state_mut().tools = vec![Tool::ClaudeCode];
+    h.run_steps(4);
+    let r = h
+        .get_by_role_and_label(egui::Role::CheckBox, "Recherche web")
+        .rect();
+    assert!(r.left() >= 0.0 && r.right() <= 320.0, "{r:?}");
+}
+
+#[test]
+fn an_answer_says_what_the_ai_read_and_lists_it_once_clicked() {
+    use crate::sync::reads::{Kind, Read};
+    let (mut s, _) = space();
+    let read = |kind, what: &str| Read {
+        kind,
+        what: what.into(),
+    };
+    s.chats.chats[0].exchanges[0].reads = vec![
+        read(Kind::File, "src/main.rs"),
+        read(Kind::File, "README.md"),
+        read(Kind::Decision, "Un seul thème, sombre."),
+        read(Kind::WebSearch, "egui dark mode"),
+    ];
+    s.state.open = Open::Chat("c1".into());
+    let mut h = harness(s, 1300.0, 800.0);
+    let said = "A lu 2 fichiers et 1 décision · 1 recherche web";
+    assert!(h.query_by_label_contains("src/main.rs").is_none());
+    click(&mut h, &format!("{said} ▸"));
+    for line in [
+        "Fichier : src/main.rs",
+        "Décision : Un seul thème, sombre.",
+        "Recherche web : egui dark mode",
+    ] {
+        h.get_by_label(line);
+    }
+    click(&mut h, &format!("{said} ▾"));
+    assert!(h.query_by_label_contains("src/main.rs").is_none());
+    // Nothing known: nothing said.
+    open(&mut h, "Par quoi commencer ?");
+    h.get_by_label("Réponse à c2");
+    assert!(h.query_by_label_contains("A lu").is_none());
 }
 
 #[test]

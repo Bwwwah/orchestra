@@ -7,6 +7,7 @@ use super::*;
 use crate::model::{AiTask, TextModel};
 use crate::sessions::Tool;
 use crate::sync::openai::OpenAi;
+use crate::sync::reads::Read;
 use crate::sync::{Fill, Question};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -88,6 +89,10 @@ pub struct QuickAnswer {
     /// The model the person chose for this conversation (its « IA » menu), sent with each
     /// reply; None: the AI's own default.
     pub model: Option<String>,
+    /// The person switched « Recherche web » off for this conversation.
+    pub no_web: bool,
+    /// What the AI opened to give this answer.
+    pub reads: Vec<Read>,
 }
 
 /// The AI and model the person chose for a project's next conversation, in its « IA » menu.
@@ -101,8 +106,8 @@ pub struct ChatAi {
 }
 
 /// One earlier exchange of a quick question's thread: question, answer, who answered, how many
-/// steps it proposed, the question's pictures.
-pub type Exchange = (String, Result<String, String>, String, usize, Vec<String>);
+/// steps it proposed, the question's pictures, what the AI opened.
+pub type Exchange = (String, Result<String, String>, String, usize, Vec<String>, Vec<Read>);
 
 fn req_key() -> egui::Id {
     egui::Id::unique("ai-fill-requests")
@@ -127,6 +132,8 @@ pub(super) struct Answered {
     pub tool: Option<Tool>,
     /// Its session, when there is one to carry on.
     pub resume: Option<crate::sync::Resume>,
+    /// What it opened to answer, when its program tells it.
+    pub reads: Vec<Read>,
 }
 
 impl From<crate::sync::QuestionReply> for Answered {
@@ -136,6 +143,7 @@ impl From<crate::sync::QuestionReply> for Answered {
             by: r.tool.label().to_string(),
             tool: Some(r.tool),
             resume: r.resume,
+            reads: r.reads,
         }
     }
 }
@@ -231,6 +239,9 @@ pub struct AiJobs {
     /// The AI and model chosen for each project's next conversation; none: automatic. Kept
     /// while Orchestra runs (a conversation keeps its own, `QuickAnswer::model`).
     pub chat_ai: HashMap<String, ChatAi>,
+    /// The projects (`NO_PROJECT`: the general questions) whose next questions go without the
+    /// web. Kept while Orchestra runs, like `chat_ai`.
+    pub no_web: std::collections::HashSet<String>,
     /// The conversations kept on this computer, read at the first tick of a space (none
     /// until then).
     pub chats: Option<super::chat_history::Chats>,
@@ -370,6 +381,12 @@ fn known(title: &str, steps: &[crate::project::Step]) -> String {
 /// a page that is there and belongs to none, neither itself nor through a parent.
 pub(super) fn outside_project(ws: &crate::model::Workspace, page_id: &str) -> bool {
     page_id == NO_PROJECT || ws.page(page_id).is_some() && ws.project_of(page_id).is_none()
+}
+
+/// The project whose history the AI of a question on `page_id` may search: its own, or the one
+/// that holds the page.
+fn history_project(ws: &crate::model::Workspace, page_id: &str) -> Option<String> {
+    ws.project_of(page_id).map(|p| p.id.clone())
 }
 
 /// An answer's text and the steps it proposes; outside a project there is no Steps box to put
@@ -618,6 +635,25 @@ impl NotesApp {
         }
     }
 
+    /// « Recherche web » is `on` from now on: in conversation `chat` and in the next ones of
+    /// project `pid`. `chat` empty: the next ones.
+    pub(super) fn set_web(&mut self, pid: &str, chat: &str, on: bool) {
+        if !chat.is_empty() {
+            if let Some(c) = self.chats().get_mut(chat) {
+                c.no_web = !on;
+                self.save_chats();
+            }
+            if let Some(a) = self.ai.answers.get_mut(pid).filter(|a| a.chat == chat) {
+                a.no_web = !on;
+            }
+        }
+        if on {
+            self.ai.no_web.remove(pid);
+        } else {
+            self.ai.no_web.insert(pid.to_string());
+        }
+    }
+
     /// Take conversation `id` up again as project `pid`'s thread (not while the AI answers).
     pub(super) fn resume_chat(&mut self, pid: &str, id: &str) {
         if self.ai.asking(pid).is_some() {
@@ -772,6 +808,8 @@ impl NotesApp {
                     let chosen = self.ai.chat_ai.get(&page_id).cloned().unwrap_or_default();
                     let model = chosen.tool.and(chosen.model.clone());
                     let pick = model.clone();
+                    let web = !self.ai.no_web.contains(&page_id);
+                    let history = history_project(&self.ws, &page_id);
                     let slot = spawn(ctx, move || {
                         asked_with(&joined, &stop, |images| {
                             let q = Question {
@@ -779,6 +817,8 @@ impl NotesApp {
                                 chosen: chosen.tool.map(|t| (t, pick.as_deref())),
                                 framing,
                                 images,
+                                web,
+                                history: history.as_deref(),
                                 ..Question::new(&text, &stop)
                             };
                             let got = if general {
@@ -823,12 +863,17 @@ impl NotesApp {
             let stop = cancel.clone();
             let model = prev.model.clone();
             let asked_model = model.clone();
+            // The conversation of a page outside any project never gets the web.
+            let history = history_project(&self.ws, &r.project);
+            let web = !prev.no_web && (r.project == NO_PROJECT || history.is_some());
             let slot = match (prev.resume.clone(), prev.tool) {
                 (Some(resume), Some(tool)) => Some(spawn(ctx, move || {
                     asked_with(&joined, &stop, |images| {
                         let q = Question {
                             chosen: Some((tool, model.as_deref())),
                             images,
+                            web,
+                            history: history.as_deref(),
                             ..Question::new(&text, &stop)
                         };
                         crate::sync::ask_followup(&resume, tool, &q).map(Answered::from)
@@ -887,7 +932,7 @@ impl NotesApp {
                 .and_then(|r| r.tool)
                 .or_else(|| carried.as_ref().and_then(|c| c.tool));
             let plan_asked = self.ai.plan_asked.remove(&id);
-            let (answer, steps, resume) = match res {
+            let (answer, steps, resume, reads) = match res {
                 Ok(r) => {
                     let (text, steps) = answer_parts(&r.answer, outside_project(&self.ws, &id));
                     // The validated plan goes into the project's notes, out of the thread.
@@ -913,21 +958,26 @@ impl NotesApp {
                     } else {
                         text
                     };
-                    (Ok(text), steps, r.resume)
+                    (Ok(text), steps, r.resume, r.reads)
                 }
                 // A reply that failed keeps the conversation it was sent on.
                 Err(e) => (
                     Err(e),
                     vec![],
                     carried.as_ref().and_then(|c| c.resume.clone()),
+                    vec![],
                 ),
+            };
+            let no_web = match &carried {
+                Some(c) => c.no_web,
+                None => self.ai.no_web.contains(&id),
             };
             // The thread so far, then this exchange.
             let chat = carried.as_ref().map(|c| c.chat.clone()).unwrap_or_default();
             let earlier: Vec<Exchange> = carried
                 .map(|mut c| {
                     let mut e = std::mem::take(&mut c.earlier);
-                    e.push((c.question, c.answer, c.by, c.steps, c.pictures));
+                    e.push((c.question, c.answer, c.by, c.steps, c.pictures, c.reads));
                     e
                 })
                 .unwrap_or_default();
@@ -944,6 +994,8 @@ impl NotesApp {
                 earlier,
                 chat,
                 model,
+                no_web,
+                reads,
             };
             a.chat = self.keep_chat(&id, &a);
             let from = steps.into_iter().map(|t| (t, a.chat.clone()));
@@ -1161,6 +1213,7 @@ mod tests {
                 by: String::new(),
                 tool: None,
                 resume: None,
+                reads: vec![],
             })
         });
         assert_eq!(came.ok().unwrap().answer, "Oui.");

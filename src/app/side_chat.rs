@@ -230,12 +230,13 @@ impl NotesApp {
             } else {
                 page_and_exchange(&context, &before)
             };
-            let (tool, model) = (a.tool, a.model.clone());
+            let (tool, model, web) = (a.tool, a.model.clone(), !a.no_web);
             return Some(spawn(ctx, move || {
                 asked_with(&pictures, &stop, |images| {
                     let q = Question {
                         chosen: tool.map(|t| (t, model.as_deref())),
                         images,
+                        web,
                         ..Question::new(&message, &stop)
                     };
                     let got = if general {
@@ -261,6 +262,7 @@ impl NotesApp {
             .ws
             .settings
             .task_route(crate::model::AiTask::Chat, prefer);
+        let (web, project) = (!a.no_web, page.id.clone());
         Some(spawn(ctx, move || {
             let history: Vec<Said> = before
                 .iter()
@@ -276,14 +278,17 @@ impl NotesApp {
                 let q = Question {
                     prefer,
                     images,
+                    web,
+                    history: Some(&project),
                     ..Question::new(&message, &stop)
                 };
                 crate::sync::talk::reply(&folder, &about, &history, &q, model.as_ref()).map(
-                    |(answer, by)| Answered {
-                        answer,
+                    |(reply, by)| Answered {
+                        answer: reply.text,
                         by,
                         tool: None,
                         resume: None,
+                        reads: reply.reads,
                     },
                 )
             })
@@ -349,9 +354,11 @@ mod tests {
             resume: None,
             tool: None,
             pictures: vec![],
-            earlier: vec![("Un ?".into(), Ok("Oui.".into()), "Codex".into(), 0, vec![])],
+            earlier: vec![("Un ?".into(), Ok("Oui.".into()), "Codex".into(), 0, vec![], vec![])],
             chat: "c".into(),
             model: None,
+            no_web: false,
+            reads: vec![],
         };
         let told = said(&a);
         let told: Vec<(bool, &str)> = told.iter().map(|(m, t)| (*m, t.as_str())).collect();

@@ -1646,7 +1646,7 @@ fn lesson_key(text: &str) -> String {
 
 /// A block of a « Leçons » page that is a lesson: headings, dividers, links to pages and
 /// empty lines aren't.
-fn is_lesson(b: &Block) -> bool {
+pub fn is_lesson(b: &Block) -> bool {
     use BlockKind::*;
     !matches!(b.kind, Heading1 | Heading2 | Heading3 | Divider | PageLink)
         && !b.text.trim().is_empty()

@@ -77,7 +77,9 @@ pub fn ask(page: &str, q: &Question) -> Result<QuestionReply, String> {
     let text = q.whole(QUESTION_MAX)?;
     let dir = empty_folder()?.display().to_string();
     let prompt = prompt(page, text, q.framing, q.images);
-    super::first_message(dir, &prompt, "", DENIED, q)
+    // The page is all it gets, and its text goes nowhere else: no web search.
+    let q = Question { web: false, history: None, ..*q };
+    super::first_message(dir, &prompt, "", DENIED, &q)
 }
 
 /// The first message of a general question: what the AI is asked to be, the exchange so far
@@ -114,7 +116,8 @@ pub fn ask_general(before: &str, q: &Question) -> Result<QuestionReply, String> 
     let text = q.whole(QUESTION_MAX)?;
     let dir = empty_folder()?.display().to_string();
     let prompt = general_prompt(before, text, q.framing, q.images);
-    super::first_message(dir, &prompt, "", DENIED, q)
+    let q = Question { history: None, ..*q };
+    super::first_message(dir, &prompt, "", DENIED, &q)
 }
 
 #[cfg(test)]

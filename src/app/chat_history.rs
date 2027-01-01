@@ -28,6 +28,9 @@ pub struct SavedExchange {
     /// The pictures joined to the question, by their names (`task_images`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pictures: Vec<String>,
+    /// What the AI opened to answer.
+    #[serde(deserialize_with = "crate::lenient::vec", skip_serializing_if = "Vec::is_empty")]
+    pub reads: Vec<crate::sync::reads::Read>,
 }
 
 /// A project's conversation: its exchanges in order, and how to carry it on.
@@ -47,6 +50,8 @@ pub struct SavedChat {
     pub tool: String,
     /// The model chosen for it in its « IA » menu; empty: the AI's default.
     pub model: String,
+    /// « Recherche web » is off for its next replies.
+    pub no_web: bool,
     /// What came out of it: the steps added to the project (their ids), how many decisions
     /// and pages, and the debate opened (its id).
     pub tasks: Vec<String>,
@@ -114,18 +119,20 @@ impl SavedChat {
                 .iter()
                 .map(|e| {
                     let (question, by) = (e.question.clone(), e.by.clone());
-                    (question, result(e), by, e.steps, e.pictures.clone())
+                    (question, result(e), by, e.steps, e.pictures.clone(), e.reads.clone())
                 })
                 .collect(),
             chat: self.id.clone(),
             model: Some(self.model.clone()).filter(|m| !m.is_empty()),
+            no_web: self.no_web,
+            reads: last.reads.clone(),
         })
     }
 }
 
 /// Every exchange of a thread, the earlier ones first.
 fn exchanges_of(a: &QuickAnswer) -> Vec<SavedExchange> {
-    let saved = |(q, r, by, steps, pictures): &Exchange| SavedExchange {
+    let saved = |(q, r, by, steps, pictures, reads): &Exchange| SavedExchange {
         question: q.clone(),
         answer: match r {
             Ok(s) | Err(s) => s.clone(),
@@ -134,6 +141,7 @@ fn exchanges_of(a: &QuickAnswer) -> Vec<SavedExchange> {
         by: by.clone(),
         steps: *steps,
         pictures: pictures.clone(),
+        reads: reads.clone(),
     };
     a.earlier
         .iter()
@@ -143,6 +151,7 @@ fn exchanges_of(a: &QuickAnswer) -> Vec<SavedExchange> {
             a.by.clone(),
             a.steps,
             a.pictures.clone(),
+            a.reads.clone(),
         )))
         .map(saved)
         .collect()
@@ -245,6 +254,7 @@ impl Chats {
                     c.tool = tool;
                 }
                 c.model = model;
+                c.no_web = a.no_web;
                 c.id.clone()
             }
             None => {
@@ -262,6 +272,7 @@ impl Chats {
                     resume: a.resume.clone(),
                     tool,
                     model,
+                    no_web: a.no_web,
                     ..Default::default()
                 });
                 id
@@ -303,6 +314,13 @@ pub fn path() -> Option<PathBuf> {
 mod tests {
     use super::*;
 
+    fn read(what: &str) -> crate::sync::reads::Read {
+        crate::sync::reads::Read {
+            kind: crate::sync::reads::Kind::File,
+            what: what.into(),
+        }
+    }
+
     fn answer(q: &str, a: &str, earlier: Vec<Exchange>, chat: &str) -> QuickAnswer {
         QuickAnswer {
             question: q.into(),
@@ -319,6 +337,8 @@ mod tests {
             earlier,
             chat: chat.into(),
             model: None,
+            no_web: false,
+            reads: vec![read(a)],
         }
     }
 
@@ -338,11 +358,13 @@ mod tests {
                 "Claude Code".into(),
                 0,
                 vec!["un.png".into()],
+                vec![read("src/un.rs")],
             )],
             &id,
         );
         next.answer = Err("Délai dépassé".into());
         next.model = Some("opus".into());
+        next.no_web = true;
         assert_eq!(c.record("p1", &next, 20), id);
         assert_eq!(c.chats.len(), 1);
         let saved = c.get(&id).unwrap();
@@ -353,6 +375,7 @@ mod tests {
         assert_eq!(back.answer, Err("Délai dépassé".into()));
         assert_eq!(back.earlier, next.earlier);
         assert_eq!(back.pictures, ["Et la synchro ?.png"]);
+        assert_eq!((back.reads, back.no_web), (vec![read("Plus tard.")], true));
         let mut pictures: Vec<String> = c.pictures().into_iter().collect();
         pictures.sort();
         assert_eq!(pictures, ["Et la synchro ?.png", "un.png"]);
@@ -444,5 +467,6 @@ mod tests {
         let old: Chats = serde_json::from_str(old).unwrap();
         assert_eq!(old.all()[0].gave(), "");
         assert!(old.joined.is_empty());
+        assert!(!old.all()[0].no_web && old.all()[0].exchanges[0].reads.is_empty());
     }
 }

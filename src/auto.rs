@@ -1320,6 +1320,42 @@ fn mcp_server(holder: &str) -> Value {
     server
 }
 
+/// Orchestra's server giving the history of project `id` and nothing else (`mcp::HISTORY_OF`).
+/// Its space is always named: the question may run in a folder of no project.
+fn history_server(id: &str) -> Value {
+    let mut server = mcp_server("");
+    server["args"] = serde_json::json!(["mcp", crate::mcp::HISTORY_OF, id]);
+    server["env"]["ORCHESTRA_SPACE"] = crate::store::space_id().into();
+    server
+}
+
+/// `history_server` as Claude Code's `--mcp-config`.
+pub(crate) fn claude_history(id: &str) -> String {
+    let mut servers = serde_json::Map::new();
+    servers.insert(crate::setup::NAME.into(), history_server(id));
+    serde_json::json!({ "mcpServers": servers }).to_string()
+}
+
+/// `history_server` as an option of Codex (`-c`). Codex merges it with the person's own entry
+/// for Orchestra, so all that matters is said. The session's token goes by its name only.
+pub(crate) fn codex_history(id: &str) -> String {
+    let s = history_server(id);
+    let word = |v: &Value| toml_word(v.as_str().unwrap_or(""));
+    let args: Vec<String> = s["args"].as_array().into_iter().flatten().map(word).collect();
+    let env = s["env"].as_object().into_iter().flatten();
+    let env: Vec<String> = env.map(|(k, v)| format!("{k}={}", word(v))).collect();
+    format!(
+        "mcp_servers.{}={{command={},args=[{}],env={{{}}},env_vars=[\"{}\"],enabled=true,enabled_tools=[\"{}\"],\
+         default_tools_approval_mode=\"approve\"}}",
+        crate::setup::NAME,
+        word(&s["command"]),
+        args.join(","),
+        env.join(","),
+        crate::space::SESSION_VAR,
+        crate::mcp::SEARCH_HISTORY,
+    )
+}
+
 /// The entries of Codex's `mcp_servers` table switching off every server it would start for a
 /// session in `cwd`, less those named in `keep`: Codex merges the table of its command line
 /// with the ones of its files, so a server left out of it still starts. Its files: the

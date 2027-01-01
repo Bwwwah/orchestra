@@ -658,6 +658,8 @@ impl NotesApp {
                                 earlier: vec![],
                                 chat: String::new(),
                                 model: None,
+                                no_web: false,
+                                reads: vec![],
                             },
                         );
                         // Its tab shows kept conversations: this one is kept, in memory.

@@ -90,6 +90,10 @@ struct Data<'a> {
     /// The AIs a new conversation can go to, and the one chosen for each project's next.
     tools: Vec<Tool>,
     chosen: &'a HashMap<String, ChatAi>,
+    /// The AI « Automatique » takes first for a project: the one that worked on it last.
+    prefer: &'a dyn Fn(&str) -> Option<Tool>,
+    /// The projects whose next questions go without the web.
+    no_web: &'a std::collections::HashSet<String>,
     /// The effort a project's next sessions will put in.
     effort: &'a dyn Fn(&str) -> Saving,
     /// How many sessions the AIs have in the folder of the project whose tab this is.
@@ -126,6 +130,12 @@ pub(super) enum Act {
         project: String,
         chat: String,
         ai: ChatAi,
+    },
+    /// « Recherche web » switched on or off, for a conversation or the next one as in `Ai`.
+    Web {
+        project: String,
+        chat: String,
+        on: bool,
     },
     /// The AI proposes the tasks of the plan agreed on in this conversation.
     ProposeTasks(String),
@@ -646,7 +656,29 @@ fn answer(ui: &mut egui::Ui, c: &SavedChat, e: &SavedExchange, in_project: bool)
             super::side::message_actions(ui, &c.project, &c.id, &e.answer, &e.by, &t);
         }
     });
+    opened(ui, c, e);
     act
+}
+
+/// « A lu 3 fichiers et 1 décision » under an answer, and the list once clicked; nothing when
+/// the AI opened nothing, or when its program doesn't say it.
+fn opened(ui: &mut egui::Ui, c: &SavedChat, e: &SavedExchange) {
+    let said = crate::sync::reads::said(&e.reads);
+    if said.is_empty() {
+        return;
+    }
+    let key = egui::Id::unique(("ask-reads", &c.id, &e.question, &e.answer));
+    let open = ui.data(|d| d.get_temp::<bool>(key)).unwrap_or_default();
+    let mark = if open { "▾" } else { "▸" };
+    if super::team_talk::small_button(ui, &format!("{said} {mark}")) {
+        ui.data_mut(|d| d.insert_temp(key, !open));
+    }
+    if open {
+        for r in &e.reads {
+            let line = crate::trf!("{} : {}", "{}: {}", r.kind.label(), r.what);
+            words(ui, &line, typo::text(typo::CAPTION), palette::TEXT_SECOND);
+        }
+    }
 }
 
 /// The AI is at work on a question about `project`; it can be stopped.
@@ -1033,6 +1065,19 @@ fn field(ui: &mut egui::Ui, state: &mut AskUi, data: &Data, to: To) -> Option<Ac
                         });
                     }
                 }
+                if (first || asked.is_none()) && ai::has_web(data, &project, tool, !first) {
+                    let on = match &to {
+                        To::Chat(c) => !c.no_web,
+                        _ => !data.no_web.contains(&project),
+                    };
+                    if ai::web(ui, on) {
+                        act = Some(Act::Web {
+                            project: project.clone(),
+                            chat: if first { String::new() } else { key.clone() },
+                            on: !on,
+                        });
+                    }
+                }
                 act = act.take().or(kept(ui));
                 // The rest of the row, at once: in a `Ui` of its own, a button wouldn't go to
                 // the next line.
@@ -1395,9 +1440,17 @@ impl NotesApp {
             no_ai: self.ais.none_plugged(),
             tools: self.chat_tools(),
             chosen: &self.ai.chat_ai,
+            prefer: &|pid| self.last_ai(pid),
+            no_web: &self.ai.no_web,
             effort: &|pid| self.project_saving(pid),
             sessions: sessions.map_or(0, Vec::len),
         })
+    }
+
+    /// The AI of the latest session in project `pid`'s folder.
+    fn last_ai(&self, pid: &str) -> Option<Tool> {
+        let sessions = self.agents.by_project.get(pid)?;
+        sessions.first().map(|s| s.tool)
     }
 
     /// The dashboard's card, on the state `ask` taken out of the app; what a click asks is
@@ -1458,8 +1511,7 @@ impl NotesApp {
                     .and_then(|p| p.project.as_ref())
                     .map(|pr| pr.folder.trim().to_string())
                     .unwrap_or_default();
-                let sessions = self.agents.by_project.get(&project);
-                let prefer = sessions.and_then(|l| l.first()).map(|s| s.tool);
+                let prefer = self.last_ai(&project);
                 request(
                     ctx,
                     AiReq::Question {
@@ -1491,6 +1543,7 @@ impl NotesApp {
                 self.ask_reply(ctx, &chat, ask, vec![], true)
             }
             Act::Ai { project, chat, ai } => self.set_chat_ai(&project, &chat, ai),
+            Act::Web { project, chat, on } => self.set_web(&project, &chat, on),
             Act::Effort(project, saving) => self.set_project_saving(&project, saving),
             Act::Session(id) => {
                 let c = self.chats().get(&id);

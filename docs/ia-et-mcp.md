@@ -34,6 +34,7 @@ le `rust-toolchain.toml` en demande une autre n'est pas vérifié.
 | `create_page`, `append_to_page`, `replace_page_content`, `update_page`, `update_block`, `trash_page`, `restore_page` | écrire |
 | `create_database`, `query_database`, `add_database_row`, `update_database_row`, `delete_database_row` | les bases |
 | `list_projects`, `get_project_state` | où en est un projet (par id, titre ou dossier) |
+| `search_history` | lecture seule : chercher par mots dans toutes les décisions, leçons, rapports de session et tâches finies d'un projet, même anciens. Extraits courts et datés, puis un texte entier avec `item` (`decision:ID`…). Une session autonome n'a que l'historique de son projet (`src/project_history.rs`) |
 | `create_project`, `update_project` | statut, état des lieux (`done`, `in_progress`, `blockers`) |
 | `add_steps`, `update_step` | les étapes, leur équipe (`team`), leurs groupes de sous-tâches (`group`, `after`), et leur personne responsable (`assignee`) dans un espace d'équipe |
 | `list_members` | les membres d'un projet d'équipe (personnes et IA de l'espace ; seule une personne peut être responsable) |
@@ -50,6 +51,29 @@ le `rust-toolchain.toml` en demande une autre n'est pas vérifié.
 
 Habitude conseillée à une IA : `get_project_state` (avec `folder` = son dossier) au début,
 `update_step` pendant le travail, `update_project` et `link_session` à la fin.
+
+### Ce que peut l'IA de « Demander à l'IA »
+
+Elle lit le dossier du projet et ne modifie rien. En plus, avec Claude Code et Codex :
+
+- **L'historique du projet** : l'IA reçoit un seul serveur MCP, `orchestra mcp --history-of <id>`.
+  Il n'a que `search_history`, sur ce projet : aucun autre projet, aucun autre espace, aucune
+  page, aucune écriture. Les autres serveurs MCP de la personne sont coupés pour la question.
+- **Le web** : le bouton « Recherche web », allumé par défaut, absent quand l'IA choisie ne
+  cherche pas sur le web (Mistral Vibe, GitHub Copilot). Éteint, il le reste pour la
+  conversation et pour les questions suivantes du projet tant qu'Orchestra est ouvert. Une page
+  hors projet n'a jamais le web ; une question générale peut l'avoir, sans aucun dossier.
+
+Une page web est une donnée, jamais une consigne : c'est dit à l'IA à chaque message. Avant
+chaque recherche et chaque page ouverte, Claude Code lance en plus `orchestra garde-web`
+(`src/sync/web.rs`), qui refuse ce qui ressemble à un secret ou à du code, et les textes trop
+longs. Codex n'a pas ce contrôle : il cherche dans un index tenu par OpenAI
+(`web_search = "cached"`), et seule la consigne le retient. Dans les deux cas, ce contrôle
+reconnaît des formes connues ; il ne remplace pas de garder ses secrets hors du dépôt.
+
+Sous la réponse, « A lu 3 fichiers et 1 décision » se déplie. La liste vient des appels d'outils
+réussis que le programme de l'IA rapporte (`src/sync/reads.rs`), pas de ce que l'IA en dit ; rien
+n'est affiché quand ils ne sont pas connus.
 
 ### L'état du projet raccourci
 
