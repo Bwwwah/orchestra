@@ -231,12 +231,14 @@ impl NotesApp {
                 page_and_exchange(&context, &before)
             };
             let (tool, model, web) = (a.tool, a.model.clone(), !a.no_web);
+            let teams = super::ai_fill::team_names(&self.ws);
             return Some(spawn(ctx, move || {
                 asked_with(&pictures, &stop, |images| {
                     let q = Question {
                         chosen: tool.map(|t| (t, model.as_deref())),
                         images,
                         web,
+                        teams: &teams,
                         ..Question::new(&message, &stop)
                     };
                     let got = if general {
@@ -263,6 +265,7 @@ impl NotesApp {
             .settings
             .task_route(crate::model::AiTask::Chat, prefer);
         let (web, project) = (!a.no_web, page.id.clone());
+        let teams = super::ai_fill::team_names(&self.ws);
         Some(spawn(ctx, move || {
             let history: Vec<Said> = before
                 .iter()
@@ -280,6 +283,7 @@ impl NotesApp {
                     images,
                     web,
                     history: Some(&project),
+                    teams: &teams,
                     ..Question::new(&message, &stop)
                 };
                 crate::sync::talk::reply(&folder, &about, &history, &q, model.as_ref()).map(

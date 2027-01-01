@@ -35,6 +35,7 @@ mod task_select;
 mod task_skills;
 mod tasks;
 pub(super) use launch::task_block;
+pub(super) use task_cards::{TEAM_H, TEAM_W, no_team, team_button, team_menu};
 pub(super) use task_select::pick_box;
 pub(super) use tasks::{ai_choices, bar_frame, chosen_count, launch_label, set_ai};
 mod team_board;

@@ -75,6 +75,24 @@ Sous la réponse, « A lu 3 fichiers et 1 décision » se déplie. La liste vien
 réussis que le programme de l'IA rapporte (`src/sync/reads.rs`), pas de ce que l'IA en dit ; rien
 n'est affiché quand ils ne sont pas connus.
 
+### Les tâches proposées par une réponse
+
+Quand la personne demande des tâches, l'IA finit sa réponse par un bloc ` ```etapes `
+(`src/sync/proposed.rs`) : pour chacune, un titre « Thème : action », une équipe, et des détails
+qui se suffisent (constat, fichiers, résultat attendu, cas à tester), 10 tâches au plus. L'ancien
+bloc d'une ligne par tâche est encore compris. Un bloc mal formé reste dans la réponse, sans carte.
+
+La carte « Je propose 3 tâches » (`src/app/ask_ui/proposal.rs`) les montre sous la réponse :
+
+- rien n'est ajouté sans un clic ; titre, équipe et détails se changent avant ;
+- une tâche que le projet a déjà, à peu près dans les mêmes mots, est signalée et décochée ;
+- « Annuler » retire les tâches ajoutées pendant 10 minutes, tant qu'aucune n'a commencé ;
+- un projet en lecture seule et un lecteur de l'espace ne peuvent rien ajouter ;
+- pour une question sans projet, la personne choisit où les mettre. Une page hors projet n'en
+  propose pas.
+
+Ce qui est proposé, changé et ajouté est gardé avec la conversation, dans `conversations.json`.
+
 ### L'état du projet raccourci
 
 Une session autonome relit `get_project_state` avant chaque étape, et chaque réponse est
@@ -397,8 +415,8 @@ partagé, et sont supprimées quand la session sort de l'historique.
   derniers échanges, dans une taille limitée. Claude Code et Codex peuvent aussi lire le
   dossier du projet (sans dossier, ils tournent dans un dossier vide) ; Claude Code n'est
   autorisé qu'à chercher sur le web, et l'écriture, les commandes et les outils d'Orchestra
-  lui sont refusés. L'IA ne modifie rien : les étapes qu'elle propose attendent dans
-  l'encadré Étapes. L'historique (200 conversations au plus par projet) est rangé dans
+  lui sont refusés. L'IA ne modifie rien : les tâches qu'elle propose attendent sous sa
+  réponse (voir « Les tâches proposées par une réponse »). L'historique (200 conversations au plus par projet) est rangé dans
   `conversations.json` à côté de `workspace.json`, jamais dedans : il n'est pas partagé avec
   l'équipe.
 - Un **skill** allumé par la personne dans un projet sert avec elle comme quand une IA y travaille

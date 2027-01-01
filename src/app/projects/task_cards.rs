@@ -15,8 +15,8 @@ use crate::project::{Step, TaskGroup};
 /// Between two cards.
 const GAP: f32 = 12.0;
 /// A task's team, in a button that changes it.
-pub(super) const TEAM_W: f32 = 152.0;
-pub(super) const TEAM_H: f32 = 30.0;
+pub(in crate::app) const TEAM_W: f32 = 152.0;
+pub(in crate::app) const TEAM_H: f32 = 30.0;
 /// The bars of a group: their height, the widest one, and the room they share.
 const BAR_H: f32 = 6.0;
 const BAR_W: f32 = 28.0;
@@ -75,7 +75,7 @@ impl Board<'_> {
     }
 }
 
-pub(super) fn no_team() -> &'static str {
+pub(in crate::app) fn no_team() -> &'static str {
     crate::tr!("Sans équipe", "No team")
 }
 
@@ -459,7 +459,7 @@ fn team_pick(ui: &mut egui::Ui, b: &Board, s: &Step) -> Option<Option<String>> {
 
 /// A team in a button: its dot, its name in `ink`, and an arrow when a click opens a menu
 /// (`free`), else only words. `said`: what it is, for screen readers.
-pub(super) fn team_button(
+pub(in crate::app) fn team_button(
     ui: &mut egui::Ui,
     size: egui::Vec2,
     (color, name, ink): (egui::Color32, &str, egui::Color32),
@@ -489,7 +489,7 @@ pub(super) fn team_button(
 
 /// The menu of `button`: the `teams`, then none; the one it has `now` is ticked. Some(the new
 /// one).
-pub(super) fn team_menu(
+pub(in crate::app) fn team_menu(
     button: &egui::Response,
     teams: &[crate::model::Team],
     now: Option<&str>,

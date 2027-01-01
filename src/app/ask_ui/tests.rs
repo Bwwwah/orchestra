@@ -17,6 +17,7 @@ struct S {
     prefer: Option<Tool>,
     no_web: std::collections::HashSet<String>,
     sessions: usize,
+    reader: bool,
 }
 
 fn exchange(q: &str, a: &str) -> SavedExchange {
@@ -70,6 +71,7 @@ fn space() -> (S, [String; 3]) {
         prefer: None,
         no_web: Default::default(),
         sessions: 0,
+        reader: false,
     };
     (s, [site, atelier, page])
 }
@@ -94,14 +96,34 @@ fn harness(s: S, w: f32, h: f32) -> Harness<'static, S> {
                 no_web: &s.no_web,
                 effort: &|_| Default::default(),
                 sessions: s.sessions,
+                reader: s.reader,
             };
             let act = if s.board {
                 card(ui, &mut s.state, &data)
             } else {
                 screen(ui, &mut s.state, &data)
             };
-            if let Some(a) = act {
-                s.act = Some(a);
+            // What is done to the tasks proposed is done at once, as the app does.
+            let now = crate::model::now_ms();
+            match act {
+                Some(Act::Proposal {
+                    chat,
+                    at,
+                    proposal,
+                    add,
+                }) => {
+                    let c = s.chats.get_mut(&chat).unwrap();
+                    c.exchanges[at].proposal = *proposal;
+                    if add {
+                        proposal::add(&mut s.ws, c, at, s.reader, now).unwrap();
+                    }
+                }
+                Some(Act::UndoTasks { chat, at }) => {
+                    let c = s.chats.get_mut(&chat).unwrap();
+                    assert!(proposal::undo(&mut s.ws, c, at, now) > 0);
+                }
+                Some(a) => s.act = Some(a),
+                None => {}
             }
         },
         s,
@@ -143,6 +165,7 @@ fn data(s: &S) -> Data<'_> {
         no_web: &s.no_web,
         effort: &|_| Default::default(),
         sessions: s.sessions,
+        reader: s.reader,
     }
 }
 
@@ -1105,6 +1128,128 @@ fn a_project_s_conversation_leads_to_tasks_a_plan_and_the_effort() {
     let h = harness(s, 1300.0, 800.0);
     h.get_by_label("Réponse à c3");
     assert!(h.query_by_label("Proposer les tâches").is_none());
+}
+
+/// The screen on conversation `id`, whose answer proposes three tasks, the first of which
+/// « Site » has already; the ids of the projects.
+fn proposing(id: &str, about: Option<&str>, w: f32) -> (Harness<'static, S>, [String; 3]) {
+    let (mut s, ids) = space();
+    s.ws.teams = vec![crate::model::Team {
+        id: "t1".into(),
+        name: "Tests".into(),
+        ..Default::default()
+    }];
+    let pr = s.ws.page_mut(&ids[0]).unwrap().project.as_mut().unwrap();
+    pr.add_step("Export : ajouter un bouton PDF", "moi");
+    let answer = "Voici.\n\n```etapes\n### Export : ajouter le bouton PDF\n### Tests : vérifier l'export\n\
+                  Équipe : Tests\nConstat : rien ne le teste.\n### Docs : décrire l'export\n```";
+    let (text, found) = crate::sync::proposed::split(answer);
+    assert_eq!((text.as_str(), found.len()), ("Voici.", 3));
+    let c = s.chats.get_mut(id).unwrap();
+    c.tasks.clear();
+    if let Some(about) = about {
+        c.project = about.into();
+    }
+    c.exchanges[0].proposal = proposal::Proposal::of(found, &s.ws.teams);
+    s.state.open = Open::Chat(id.into());
+    (harness(s, w, 1000.0), ids)
+}
+
+fn steps<'a>(h: &'a Harness<'static, S>, id: &str) -> &'a [crate::project::Step] {
+    &h.state().ws.page(id).unwrap().project.as_ref().unwrap().steps
+}
+
+#[test]
+fn the_tasks_proposed_are_added_by_a_click_then_taken_away_again() {
+    let (mut h, [site, ..]) = proposing("c1", None, 1300.0);
+    h.get_by_label("Je propose 3 tâches");
+    h.get_by_label("Existe déjà, ouverte : « Export : ajouter un bouton PDF »");
+    h.get_by_label("Équipe de « Tests : vérifier l'export » : Tests");
+    assert_eq!(steps(&h, &site).len(), 1, "nothing without a click");
+    click(&mut h, "Ajouter les 2 tâches");
+    assert_eq!(steps(&h, &site).len(), 3);
+    assert!(steps(&h, &site)[1].description.contains("rien ne le teste"));
+    h.get_by_label("2 tâches ajoutées au projet Site");
+    assert_eq!(data(h.state()).rows(Some(&site))[0].foot, "2 tâches ajoutées");
+    assert!(h.query_by_label("Je propose 3 tâches").is_none());
+
+    // The link leads to the task.
+    let step = steps(&h, &site)[1].id.clone();
+    click(&mut h, "Tests : vérifier l'export");
+    assert_eq!(h.state_mut().act.take(), Some(Act::Step(site.clone(), step)));
+
+    click(&mut h, "Annuler");
+    assert_eq!(steps(&h, &site).len(), 1);
+    h.get_by_label("Je propose 3 tâches");
+}
+
+#[test]
+fn a_task_proposed_is_unticked_changed_or_turned_down() {
+    let (mut h, [site, ..]) = proposing("c1", None, 1300.0);
+    h.get_by_role_and_label(egui::Role::CheckBox, "Tests : vérifier l'export")
+        .click();
+    h.run_steps(24);
+    h.get_by_label("Ajouter la tâche");
+    h.get_by_label("Équipe de « Docs : décrire l'export » : Sans équipe")
+        .click();
+    h.run_steps(24);
+    h.get_by_label("Tests").click();
+    h.run_steps(24);
+    h.get_by_label("Équipe de « Docs : décrire l'export » : Tests");
+
+    // Its details unfold, and are changed there.
+    let folded = h.get_all_by_role_and_label(egui::Role::Button, "Détails ▸");
+    folded.last().unwrap().click();
+    h.run_steps(24);
+    let field = "Détails de « Docs : décrire l'export »";
+    h.get_by_label(field).focus();
+    h.run_steps(3);
+    h.get_by_label(field).type_text("Dans le guide.");
+    h.run_steps(3);
+
+    click(&mut h, "Annuler");
+    assert_eq!(steps(&h, &site).len(), 1);
+    h.get_by_label("Tâches proposées écartées : rien n'a été ajouté.");
+    click(&mut h, "Revoir les 3 tâches non ajoutées");
+    // As they were left.
+    click(&mut h, "Ajouter la tâche");
+    let s = &steps(&h, &site)[1];
+    assert_eq!(
+        (s.title.as_str(), s.team_id.as_deref()),
+        ("Docs : décrire l'export", Some("t1"))
+    );
+    assert_eq!(s.description, "Dans le guide.");
+}
+
+#[test]
+fn nothing_can_be_added_by_a_reader_or_to_a_read_only_project() {
+    for reader in [true, false] {
+        let (mut h, [site, ..]) = proposing("c1", None, 1300.0);
+        h.state_mut().reader = reader;
+        let pr = h.state_mut().ws.page_mut(&site).unwrap();
+        pr.project.as_mut().unwrap().read_only = !reader;
+        h.run_steps(4);
+        h.get_by_label_contains(if reader { "Tu es lecteur" } else { "en lecture seule" });
+        click(&mut h, "Ajouter les 2 tâches");
+        assert_eq!(steps(&h, &site).len(), 1);
+    }
+}
+
+#[test]
+fn the_tasks_of_a_question_without_a_project_ask_which_one() {
+    // On a narrow window too.
+    for w in [1300.0, 760.0] {
+        let (mut h, [_, atelier, _]) = proposing("c2", Some(NO_PROJECT), w);
+        h.get_by_label("Dans quel projet les mettre ?");
+        click(&mut h, "Ajouter les 3 tâches");
+        assert!(steps(&h, &atelier).is_empty());
+        click(&mut h, "Choisir un projet ▾");
+        h.get_by_label("Atelier").click();
+        h.run_steps(24);
+        click(&mut h, "Ajouter les 3 tâches");
+        assert_eq!(steps(&h, &atelier).len(), 3);
+        h.get_by_label("3 tâches ajoutées au projet Atelier");
+    }
 }
 
 #[test]

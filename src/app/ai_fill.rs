@@ -2,11 +2,13 @@
 //! added, or again on request; and it proposes steps only when asked: from the project, or
 //! from a text the person pastes. Proposals wait for the person's choice.
 
+use super::ask_ui::proposal::Proposal;
 use super::chat_history::NO_PROJECT;
 use super::*;
 use crate::model::{AiTask, TextModel};
 use crate::sessions::Tool;
 use crate::sync::openai::OpenAi;
+use crate::sync::proposed::Proposed;
 use crate::sync::reads::Read;
 use crate::sync::{Fill, Question};
 use std::collections::HashMap;
@@ -74,7 +76,7 @@ pub struct QuickAnswer {
     pub answer: Result<String, String>,
     /// Who answered ("Claude Code", "Codex").
     pub by: String,
-    /// How many steps the answer proposed (added to the Steps box's proposals).
+    /// How many tasks the answer proposed (`SavedExchange::proposal` has them).
     pub steps: usize,
     /// The AI's conversation, to carry it on (shown in the right-hand panel).
     pub resume: Option<crate::sync::Resume>,
@@ -215,11 +217,11 @@ pub struct AiJobs {
     tasks: HashMap<String, Slot<Result<Vec<String>, String>>>,
     /// Proposed steps per project, each ticked or not.
     pub proposals: HashMap<String, Vec<(String, bool)>>,
-    /// The conversation each step proposed by an answer comes from, by project: (title,
-    /// conversation), to tell the conversation the ones added.
-    proposed_in: HashMap<String, Vec<(String, String)>>,
     /// The kept conversations changed outside a tick: written at the next one.
     chats_changed: bool,
+    /// When the person last changed a proposal kept in them (a title, details being typed):
+    /// written once they pause.
+    typed: Option<Instant>,
     /// What the person asked for, being sorted into teams (`ai_sort`).
     pub(super) sorting: Vec<super::ai_sort::Sorting>,
     /// The features it split, per project, waiting for the person's choice.
@@ -295,19 +297,9 @@ impl AiJobs {
             })
             .collect()
     }
-    /// The step `id` was added to project `page_id` from the proposal `title`: noted in the
-    /// conversation that proposed it, if one did.
-    pub fn proposal_added(&mut self, page_id: &str, title: &str, id: String) {
-        let from = self
-            .proposed_in
-            .get(page_id)
-            .and_then(|l| l.iter().rev().find(|(t, _)| t == title))
-            .map(|(_, chat)| chat.clone());
-        let chat = from.and_then(|c| self.chats.as_mut()?.get_mut(&c));
-        if let Some(chat) = chat {
-            chat.tasks.push(id);
-            self.chats_changed = true;
-        }
+    /// The person is changing what a kept conversation proposes.
+    pub(super) fn chats_typed(&mut self) {
+        self.typed = Some(Instant::now());
     }
     /// What the AI answered (or why it didn't) becomes the project's thread.
     fn receive(&mut self, page_id: String, a: QuickAnswer) {
@@ -389,13 +381,19 @@ fn history_project(ws: &crate::model::Workspace, page_id: &str) -> Option<String
     ws.project_of(page_id).map(|p| p.id.clone())
 }
 
-/// An answer's text and the steps it proposes; outside a project there is no Steps box to put
-/// them in, the answer stays whole.
-fn answer_parts(answer: &str, outside: bool) -> (String, Vec<String>) {
-    if outside {
+/// The answer to a question on `page_id`: its text and the tasks it proposes. Those of a general
+/// question go to the project the person chooses; a page outside any has nowhere to put them,
+/// its answer stays whole.
+fn answer_parts(ws: &crate::model::Workspace, page_id: &str, answer: &str) -> (String, Vec<Proposed>) {
+    if page_id != NO_PROJECT && outside_project(ws, page_id) {
         return (answer.trim().to_string(), vec![]);
     }
-    crate::sync::split_answer_steps(answer)
+    crate::sync::proposed::split(answer)
+}
+
+/// The names of the teams a task proposed can go to.
+pub(super) fn team_names(ws: &crate::model::Workspace) -> Vec<String> {
+    ws.teams.iter().map(|t| t.name.clone()).collect()
 }
 
 /// Add `steps` to a project's proposals (ticked), less those already proposed or already in
@@ -544,23 +542,6 @@ impl NotesApp {
         }
     }
 
-    /// Put steps an AI proposed in the project's Steps box, where they wait for the person's
-    /// choice; how many were new.
-    pub(super) fn propose_steps(&mut self, page_id: &str, steps: Vec<String>) -> usize {
-        let existing: Vec<String> = self
-            .ws
-            .page(page_id)
-            .and_then(|p| p.project.as_ref())
-            .map(|pr| pr.steps.iter().map(|s| s.title.clone()).collect())
-            .unwrap_or_default();
-        let list = self.ai.proposals.entry(page_id.to_string()).or_default();
-        let n = merge_proposals(list, &existing, steps);
-        if list.is_empty() {
-            self.ai.proposals.remove(page_id);
-        }
-        n
-    }
-
     fn known_of(&self, page_id: &str) -> String {
         self.ws
             .page(page_id)
@@ -600,7 +581,15 @@ impl NotesApp {
         self.ai.chats.get_or_insert_default()
     }
 
-    fn save_chats(&mut self) {
+    /// Writes what was typed in a proposal a moment ago: this space is about to be left.
+    pub(super) fn flush_chats(&mut self) {
+        if self.ai.typed.is_some() {
+            self.save_chats();
+        }
+    }
+
+    pub(super) fn save_chats(&mut self) {
+        self.ai.typed = None;
         let Some(path) = super::chat_history::path() else {
             return;
         };
@@ -609,9 +598,14 @@ impl NotesApp {
         }
     }
 
-    /// Write project `pid`'s thread in its history, and save it; the conversation's id.
-    pub(super) fn keep_chat(&mut self, pid: &str, a: &QuickAnswer) -> String {
-        let id = self.chats().record(pid, a, crate::model::now_ms());
+    /// Write project `pid`'s thread in its history, with what its last answer proposes, and save
+    /// it; the conversation's id.
+    fn keep_chat(&mut self, pid: &str, a: &QuickAnswer, proposal: Proposal) -> String {
+        let chats = self.chats();
+        let id = chats.record(pid, a, crate::model::now_ms());
+        if let Some(e) = chats.get_mut(&id).and_then(|c| c.exchanges.last_mut()) {
+            e.proposal = proposal;
+        }
         self.save_chats();
         id
     }
@@ -681,8 +675,12 @@ impl NotesApp {
     pub(super) fn ai_tick(&mut self, ctx: &egui::Context) {
         // The kept conversations, and each project's latest, from the first tick on.
         self.chats();
-        if std::mem::take(&mut self.ai.chats_changed) {
+        let pause = std::time::Duration::from_secs(1);
+        let typed = self.ai.typed.map(|t| t.elapsed());
+        if std::mem::take(&mut self.ai.chats_changed) || typed.is_some_and(|t| t >= pause) {
             self.save_chats();
+        } else if typed.is_some() {
+            ctx.request_repaint_after(pause);
         }
         self.ai.text_model.clone_from(&self.ws.settings.text_model);
         self.ai.fill_via = model_via(&self.ws.settings, AiTask::Fill);
@@ -810,6 +808,7 @@ impl NotesApp {
                     let pick = model.clone();
                     let web = !self.ai.no_web.contains(&page_id);
                     let history = history_project(&self.ws, &page_id);
+                    let teams = team_names(&self.ws);
                     let slot = spawn(ctx, move || {
                         asked_with(&joined, &stop, |images| {
                             let q = Question {
@@ -819,6 +818,7 @@ impl NotesApp {
                                 images,
                                 web,
                                 history: history.as_deref(),
+                                teams: &teams,
                                 ..Question::new(&text, &stop)
                             };
                             let got = if general {
@@ -866,6 +866,9 @@ impl NotesApp {
             // The conversation of a page outside any project never gets the web.
             let history = history_project(&self.ws, &r.project);
             let web = !prev.no_web && (r.project == NO_PROJECT || history.is_some());
+            // Nor proposes any task.
+            let proposes = r.project == NO_PROJECT || history.is_some();
+            let teams = if proposes { team_names(&self.ws) } else { vec![] };
             let slot = match (prev.resume.clone(), prev.tool) {
                 (Some(resume), Some(tool)) => Some(spawn(ctx, move || {
                     asked_with(&joined, &stop, |images| {
@@ -874,6 +877,7 @@ impl NotesApp {
                             images,
                             web,
                             history: history.as_deref(),
+                            teams: &teams,
                             ..Question::new(&text, &stop)
                         };
                         crate::sync::ask_followup(&resume, tool, &q).map(Answered::from)
@@ -924,8 +928,6 @@ impl NotesApp {
             let res = slot.lock_or_recover().take().unwrap();
             let carried = self.ai.carried.remove(&id);
             let by = res.as_ref().map(|r| r.by.clone()).unwrap_or_default();
-            // Steps the answer proposes: to the Steps box, where they wait for the person's
-            // choice like the other proposals (never added to the project by themselves).
             let tool = res
                 .as_ref()
                 .ok()
@@ -934,7 +936,9 @@ impl NotesApp {
             let plan_asked = self.ai.plan_asked.remove(&id);
             let (answer, steps, resume, reads) = match res {
                 Ok(r) => {
-                    let (text, steps) = answer_parts(&r.answer, outside_project(&self.ws, &id));
+                    // The tasks it proposes wait under it for the person's choice: none is added
+                    // to the project by itself.
+                    let (text, steps) = answer_parts(&self.ws, &id, &r.answer);
                     // The validated plan goes into the project's notes, out of the thread.
                     let text = if plan_asked {
                         let (rest, plan) = crate::sync::split_answer_plan(&text);
@@ -981,13 +985,13 @@ impl NotesApp {
                     e
                 })
                 .unwrap_or_default();
-            let n = self.propose_steps(&id, steps.clone());
+            let proposal = Proposal::of(steps, &self.ws.teams);
             let model = self.ai.asked_model.remove(&id).flatten();
             let mut a = QuickAnswer {
                 question,
                 answer,
                 by,
-                steps: n,
+                steps: proposal.tasks.len(),
                 resume,
                 tool,
                 pictures,
@@ -997,10 +1001,7 @@ impl NotesApp {
                 no_web,
                 reads,
             };
-            a.chat = self.keep_chat(&id, &a);
-            let from = steps.into_iter().map(|t| (t, a.chat.clone()));
-            let list = self.ai.proposed_in.entry(id.clone()).or_default();
-            list.extend(from);
+            a.chat = self.keep_chat(&id, &a, proposal);
             self.ai.receive(id, a);
         }
         // Just-created projects: their page appears a frame later.
@@ -1256,31 +1257,7 @@ mod tests {
     }
 
     #[test]
-    fn a_step_added_is_noted_in_the_conversation_that_proposed_it() {
-        let mut jobs = super::AiJobs::default();
-        let chat = |id: &str| super::super::chat_history::SavedChat {
-            id: id.into(),
-            project: "p".into(),
-            ..Default::default()
-        };
-        jobs.chats = Some(super::super::chat_history::Chats {
-            chats: vec![chat("a"), chat("b")],
-            ..Default::default()
-        });
-        let from = vec![("Un".to_string(), "a".to_string()), ("Deux".into(), "b".into())];
-        jobs.proposed_in.insert("p".into(), from);
-        jobs.proposal_added("p", "Autre", "s0".into());
-        jobs.proposal_added("q", "Un", "s0".into());
-        assert!(!jobs.chats_changed, "asked without a conversation");
-        jobs.proposal_added("p", "Un", "s1".into());
-        assert!(jobs.chats_changed, "to be written at the next tick");
-        let chats = jobs.chats.unwrap();
-        assert_eq!(chats.get("a").unwrap().tasks, ["s1"]);
-        assert!(chats.get("b").unwrap().tasks.is_empty());
-    }
-
-    #[test]
-    fn a_page_outside_any_project_proposes_no_step() {
+    fn a_page_outside_any_project_proposes_no_task() {
         let mut ws = crate::model::Workspace::default();
         let project = ws.create_project("Projet", "/tmp/x");
         let sub = ws.create_page("Sous-page", Some(project.clone()));
@@ -1291,9 +1268,14 @@ mod tests {
         assert!(!outside(&project) && !outside(&sub) && !outside("nope"));
 
         let answer = "Voici.\n```etapes\nTests : écrire le test\n```";
-        assert_eq!(super::answer_parts(answer, true), (answer.to_string(), vec![]));
-        let (text, steps) = super::answer_parts(answer, false);
-        assert_eq!((text.as_str(), steps.len()), ("Voici.", 1));
+        for id in [&page, &under] {
+            assert_eq!(super::answer_parts(&ws, id, answer), (answer.to_string(), vec![]));
+        }
+        // Those of a general question go to the project the person chooses.
+        for id in [project.as_str(), &sub, super::NO_PROJECT] {
+            let (text, tasks) = super::answer_parts(&ws, id, answer);
+            assert_eq!((text.as_str(), tasks.len()), ("Voici.", 1));
+        }
     }
 
     #[test]

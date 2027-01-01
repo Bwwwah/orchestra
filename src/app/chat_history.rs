@@ -5,6 +5,7 @@
 //! goes on the AI's same session when it gave one.
 
 use super::ai_fill::{Exchange, QuickAnswer};
+use super::ask_ui::proposal::Proposal;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -31,6 +32,12 @@ pub struct SavedExchange {
     /// What the AI opened to answer.
     #[serde(deserialize_with = "crate::lenient::vec", skip_serializing_if = "Vec::is_empty")]
     pub reads: Vec<crate::sync::reads::Read>,
+    /// The tasks the answer proposes, as the person left them.
+    #[serde(
+        deserialize_with = "crate::lenient::or_default",
+        skip_serializing_if = "Proposal::is_empty"
+    )]
+    pub proposal: Proposal,
 }
 
 /// A project's conversation: its exchanges in order, and how to carry it on.
@@ -142,6 +149,7 @@ fn exchanges_of(a: &QuickAnswer) -> Vec<SavedExchange> {
         steps: *steps,
         pictures: pictures.clone(),
         reads: reads.clone(),
+        proposal: Proposal::default(),
     };
     a.earlier
         .iter()
@@ -247,7 +255,11 @@ impl Chats {
             .find(|c| !a.chat.is_empty() && c.id == a.chat)
         {
             Some(c) => {
-                c.exchanges = exchanges;
+                // The thread doesn't know what the person made of the tasks proposed.
+                let kept = std::mem::replace(&mut c.exchanges, exchanges);
+                for (new, old) in c.exchanges.iter_mut().zip(kept) {
+                    new.proposal = old.proposal;
+                }
                 c.at = now;
                 c.resume = a.resume.clone().or(c.resume.take());
                 if !tool.is_empty() {
@@ -443,6 +455,40 @@ mod tests {
             "pas du json"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_tasks_proposed_stay_as_the_person_left_them() {
+        use crate::app::ask_ui::proposal::Task;
+        let mut c = Chats::default();
+        let first = answer("q", "r", vec![], "");
+        let id = c.record("p1", &first, 1);
+        let mine = Proposal {
+            tasks: vec![Task {
+                title: "Tests : relire".into(),
+                details: "Corrigé à la main.".into(),
+                keep: Some(false),
+                ..Default::default()
+            }],
+            project: "p1".into(),
+            closed: true,
+        };
+        c.get_mut(&id).unwrap().exchanges[0].proposal = mine.clone();
+        // A reply carries the thread on, which knows nothing of them.
+        let before = (
+            first.question,
+            first.answer,
+            first.by,
+            1,
+            first.pictures,
+            first.reads,
+        );
+        c.record("p1", &answer("encore", "r", vec![before], &id), 2);
+        let back: Chats = serde_json::from_slice(&serde_json::to_vec(&c).unwrap()).unwrap();
+        let exchanges = &back.get(&id).unwrap().exchanges;
+        assert_eq!(exchanges.len(), 2);
+        assert_eq!(exchanges[0].proposal, mine);
+        assert!(exchanges[1].proposal.is_empty());
     }
 
     #[test]

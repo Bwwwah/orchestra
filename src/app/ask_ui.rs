@@ -29,6 +29,7 @@ use crate::sync::QUESTION_MAX;
 
 mod about;
 mod ai;
+pub mod proposal;
 
 /// The list's width, and the conversation's widest.
 const LIST_W: f32 = 280.0;
@@ -98,6 +99,8 @@ struct Data<'a> {
     effort: &'a dyn Fn(&str) -> Saving,
     /// How many sessions the AIs have in the folder of the project whose tab this is.
     sessions: usize,
+    /// The person only reads this space.
+    reader: bool,
 }
 
 /// What a click asks, done once the screen is drawn.
@@ -122,8 +125,23 @@ pub(super) enum Act {
     /// The AI answering about this project stops.
     Stop(String),
     OpenProject(String),
-    /// The « Liste détaillée » of the project's tasks, where the steps proposed wait.
+    /// The « Liste détaillée » of the project's tasks.
     Tasks(String),
+    /// This step of a project, opened there.
+    Step(String, String),
+    /// What the person made of the tasks proposed in exchange `at` of a conversation; `add`:
+    /// those ticked join the project.
+    Proposal {
+        chat: String,
+        at: usize,
+        proposal: Box<proposal::Proposal>,
+        add: bool,
+    },
+    /// The tasks just added from that exchange are taken away again.
+    UndoTasks {
+        chat: String,
+        at: usize,
+    },
     Terminal(String),
     /// The AI and model of a conversation (`chat`), or of the project's next one (« »).
     Ai {
@@ -616,9 +634,10 @@ fn bubble(ui: &mut egui::Ui, text: &str) {
     ui.put(rect.shrink2(pad), egui::Label::new(words));
 }
 
-/// An answer, without a frame: its text, the steps it proposed, what can be made of it.
-fn answer(ui: &mut egui::Ui, c: &SavedChat, e: &SavedExchange, in_project: bool) -> Option<Act> {
-    let mut act = None;
+/// The answer of exchange `at`, without a frame: its text, the tasks it proposes, what can be
+/// made of it.
+fn answer(ui: &mut egui::Ui, c: &SavedChat, at: usize, data: &Data, in_project: bool) -> Option<Act> {
+    let e = &c.exchanges[at];
     if e.failed {
         let why = if e.answer == crate::sync::AUTH_ERROR {
             crate::sync::auth_error_text().to_string()
@@ -630,14 +649,12 @@ fn answer(ui: &mut egui::Ui, c: &SavedChat, e: &SavedExchange, in_project: bool)
     }
     let t = tone(true);
     ui.scope(|ui| super::rich::markdown(ui, &e.answer, typo::TEXT, &t));
-    if e.steps > 0 && in_project {
+    let mut act = proposal::show(ui, c, at, data);
+    // Of a conversation from before the proposals were kept: only how many there were.
+    if e.steps > 0 && e.proposal.is_empty() && in_project {
         ui.horizontal_wrapped(|ui| {
             let s = crate::i18n::plural(e.steps);
-            let said = crate::trf!(
-                "{} tâche{s} proposée{s} : coche celles à garder dans la liste détaillée du projet.",
-                "{} task{s} proposed: tick the ones to keep in the project's detailed list.",
-                e.steps
-            );
+            let said = crate::trf!("{} tâche{s} proposée{s}.", "{} task{s} proposed.", e.steps);
             words(ui, &said, typo::text(13.0), palette::DONE);
             if super::team_talk::small_button(ui, crate::tr!("Voir les tâches", "See the tasks")) {
                 act = Some(Act::Tasks(c.project.clone()));
@@ -1197,7 +1214,7 @@ fn thread(ui: &mut egui::Ui, c: &SavedChat, data: &Data) -> Option<Act> {
                 question(ui, &e.question, &e.pictures);
                 ui.add_space(10.0);
             }
-            act = act.take().or(answer(ui, c, e, in_project));
+            act = act.take().or(answer(ui, c, i, data, in_project));
             ui.add_space(14.0);
         });
     }
@@ -1444,7 +1461,39 @@ impl NotesApp {
             no_web: &self.ai.no_web,
             effort: &|pid| self.project_saving(pid),
             sessions: sessions.map_or(0, Vec::len),
+            reader: self.reads_only(),
         })
+    }
+
+    /// The person is a reader of this team space.
+    fn reads_only(&self) -> bool {
+        use crate::team::Role;
+        self.ws.whole_shared && Role::from_key(&crate::space::current().role) == Some(Role::Reader)
+    }
+
+    /// What exchange `at` of conversation `chat` proposes is now `p`; `add`: the tasks ticked
+    /// join their project.
+    fn set_proposal(&mut self, chat: &str, at: usize, p: proposal::Proposal, add: bool) {
+        let reader = self.reads_only();
+        self.chats();
+        let chats = self.ai.chats.as_mut();
+        let Some(c) = chats.and_then(|all| all.get_mut(chat)) else {
+            return;
+        };
+        let Some(e) = c.exchanges.get_mut(at) else {
+            return;
+        };
+        e.proposal = p;
+        if !add {
+            return self.ai.chats_typed();
+        }
+        match proposal::add(&mut self.ws, c, at, reader, crate::model::now_ms()) {
+            Ok(_) => {
+                self.dirty_since.get_or_insert_with(Instant::now);
+            }
+            Err(why) => self.fail(why),
+        }
+        self.save_chats();
     }
 
     /// The AI of the latest session in project `pid`'s folder.
@@ -1561,6 +1610,26 @@ impl NotesApp {
             Act::Tasks(id) => {
                 projects::show_plan(ctx, &id, false);
                 actions.push(Action::Open(id));
+            }
+            Act::Step(id, step) => {
+                projects::show_step_details(ctx, &id, &step);
+                actions.push(Action::Open(id));
+            }
+            Act::Proposal {
+                chat,
+                at,
+                proposal,
+                add,
+            } => self.set_proposal(&chat, at, *proposal, add),
+            Act::UndoTasks { chat, at } => {
+                self.chats();
+                let chats = self.ai.chats.as_mut();
+                if let Some(c) = chats.and_then(|all| all.get_mut(&chat))
+                    && proposal::undo(&mut self.ws, c, at, crate::model::now_ms()) > 0
+                {
+                    self.dirty_since.get_or_insert_with(Instant::now);
+                    self.save_chats();
+                }
             }
             Act::Terminal(id) => {
                 let c = self.chats().get(&id);
