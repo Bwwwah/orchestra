@@ -67,6 +67,9 @@ pub struct Reader {
     pub turn_over: bool,
     /// Text of the last answer.
     pub last_text: String,
+    /// When Claude last answered (real clock, ms), as its session file dates it; its errors
+    /// and its sub-agents' answers don't count. Claude Code only.
+    pub answered_at: Option<u64>,
     /// When the file last grew.
     pub last_growth: Option<std::time::Instant>,
     pub records: usize,
@@ -363,6 +366,11 @@ impl Reader {
                     let error = v["isApiErrorMessage"].as_bool() == Some(true)
                         || m["model"].as_str() == Some("<synthetic>");
                     let limit = error && is_limit_message(&text);
+                    if !error && v["isSidechain"].as_bool() != Some(true) {
+                        let at = v["timestamp"].as_str().and_then(crate::sessions::parse_iso_ms);
+                        let at = at.unwrap_or_else(crate::model::wall_ms);
+                        self.answered_at = self.answered_at.max(Some(at));
+                    }
                     if limit {
                         self.limit_hit = Some(text.clone());
                     }

@@ -214,7 +214,7 @@ impl NotesApp {
                     Some(a) => format!("{} ({})", agent.label(), a.name),
                     None => agent.label().to_string(),
                 },
-                used: fig.five,
+                used: self.measure(&meter_of(agent, account.as_ref()), fig.five),
                 queued: stop(queue_ceiling(want, fig.five, o.default_limit, global)),
                 alone: stop(ceiling_choice(want, fig.five, o.default_limit, global)),
             })

@@ -4270,6 +4270,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// When Claude last answered, as the file dates it: not its own errors (a limit reached),
+    /// nor its sub-agents' answers, nor what the person typed.
+    #[test]
+    fn reader_dates_claudes_last_answer() {
+        let dir = std::env::temp_dir().join(format!("orch-answer-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("s.jsonl");
+        let lines = [
+            r#"{"type":"user","timestamp":"2026-11-18T07:00:00.000Z","message":{"content":"go"}}"#,
+            r#"{"type":"assistant","timestamp":"2026-11-18T07:15:02.123Z","message":{"id":"a","model":"claude-opus-4","content":[]}}"#,
+            r#"{"type":"assistant","isSidechain":true,"timestamp":"2026-11-18T07:20:00.000Z","message":{"id":"b","model":"claude-opus-4","content":[]}}"#,
+            r#"{"type":"assistant","isApiErrorMessage":true,"timestamp":"2026-11-18T07:30:00.000Z","message":{"id":"c","model":"<synthetic>","content":[]}}"#,
+        ];
+        let mut r = Reader { path: Some(f.clone()), ..Default::default() };
+        let mut read = |n: usize| {
+            std::fs::write(&f, lines[..n].join("\n") + "\n").unwrap();
+            r.poll(Agent::ClaudeCode, &dir, std::time::SystemTime::UNIX_EPOCH);
+            r.answered_at
+        };
+        assert_eq!(read(1), None);
+        let answered = crate::sessions::parse_iso_ms("2026-11-18T07:15:02.123Z");
+        assert!(answered.is_some());
+        assert_eq!(read(2), answered);
+        assert_eq!(read(4), answered);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Each tool call of the session file is rated once, even when the file is read again;
     /// a call that came back with an error is marked.
     #[test]

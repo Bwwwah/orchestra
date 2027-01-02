@@ -2111,6 +2111,10 @@ pub struct OrchSettings {
     /// the first time, that the AIs will work alone.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub group_started: bool,
+    /// The alerts « Orchestra can no longer read Claude's use » hidden for a day: account id
+    /// (empty: the usual one) → that day (YYYY-MM-DD, local).
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub measure_hidden: std::collections::BTreeMap<String, String>,
 }
 
 /// « Hier en résumé » in words: at most one sentence per team that moved on `day`.
@@ -2172,6 +2176,7 @@ impl Default for OrchSettings {
             per_agent: Default::default(),
             morning_digest: None,
             group_started: false,
+            measure_hidden: Default::default(),
         }
     }
 }

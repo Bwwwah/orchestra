@@ -2,6 +2,7 @@
 //! once, which join their project's launch queue, and what each AI may still use.
 
 use super::*;
+use crate::app::orch_ui::Measure;
 use crate::auto::Agent;
 use std::collections::{BTreeSet, HashMap};
 
@@ -27,8 +28,8 @@ pub(in crate::app) struct Plan {
 pub(in crate::app) struct Using {
     /// The AI, with the account when it isn't its usual one.
     pub name: String,
-    /// Already used, in %; None: the AI doesn't tell.
-    pub used: Option<f32>,
+    /// What is known of what is already used.
+    pub used: Measure,
     /// Started by the queue, which keeps the ceiling chosen for the project.
     pub queued: StopAt,
     /// Started on its own, which moves that ceiling over what is already used.
@@ -72,13 +73,24 @@ fn free(ws: &Workspace, now: &Now, project: &str) -> bool {
 /// What an AI has used, and where its session stops.
 fn use_line(u: &Using, stop: &StopAt) -> (String, bool) {
     let (name, at) = (&u.name, stop.at);
-    let said = match (&stop.full, u.used) {
-        (Some(why), _) => crate::trf!("{name} : {why}", "{name}: {why}"),
-        (None, Some(used)) => crate::trf!(
-            "{name} : {used:.0} % utilisés, arrêt à {at:.0} %",
-            "{name}: {used:.0} % used, stops at {at:.0} %"
+    let said = match (&stop.full, u.used, u.used.value()) {
+        (Some(why), ..) => crate::trf!("{name} : {why}", "{name}: {why}"),
+        (None, _, Some(used)) => {
+            let age = u.used.age().map(|a| format!(" ({a})")).unwrap_or_default();
+            crate::trf!(
+                "{name} : {used:.0} % utilisés{age}, arrêt à {at:.0} %",
+                "{name}: {used:.0} % used{age}, stops at {at:.0} %"
+            )
+        }
+        (None, Measure::NotYet, _) => crate::trf!(
+            "{name} : pas encore utilisé, arrêt à {at:.0} %",
+            "{name}: not used yet, stops at {at:.0} %"
         ),
-        (None, None) => crate::trf!(
+        (None, Measure::Waiting, _) => crate::trf!(
+            "{name} : mesure en cours, arrêt à {at:.0} %",
+            "{name}: measuring, stops at {at:.0} %"
+        ),
+        (None, ..) => crate::trf!(
             "{name} : consommation inconnue, arrêt à {at:.0} %",
             "{name}: use unknown, stops at {at:.0} %"
         ),
@@ -166,7 +178,7 @@ mod tests {
 
     fn using(used: f32, full: Option<&str>) -> Using {
         let stop = |at| StopAt { at, full: full.map(str::to_string) };
-        Using { name: "Codex".into(), used: Some(used), queued: stop(40.0), alone: stop(60.0) }
+        Using { name: "Codex".into(), used: Measure::Read(used), queued: stop(40.0), alone: stop(60.0) }
     }
 
     /// What starting these tasks does, all of them with Codex.
@@ -219,6 +231,20 @@ mod tests {
         w.session(&site, "En cours");
         let g = go(&w, &one, &using(10.0, None));
         assert_eq!((g.direct, g.now, g.queued), (false, 0, 1));
+    }
+
+    #[test]
+    fn a_use_not_measured_is_never_said_as_zero() {
+        let said = |used| use_line(&Using { used, ..using(0.0, None) }, &using(0.0, None).queued).0;
+        assert_eq!(said(Measure::NotYet), "Codex : pas encore utilisé, arrêt à 40 %");
+        assert_eq!(said(Measure::Waiting), "Codex : mesure en cours, arrêt à 40 %");
+        assert_eq!(said(Measure::Off), "Codex : consommation inconnue, arrêt à 40 %");
+        let lost = |last| Measure::Lost { last, age: 12 * 60_000 };
+        assert_eq!(said(lost(None)), "Codex : consommation inconnue, arrêt à 40 %");
+        assert_eq!(
+            said(lost(Some(30.0))),
+            "Codex : 30 % utilisés (lu il y a 12 min), arrêt à 40 %"
+        );
     }
 
     #[test]

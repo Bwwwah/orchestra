@@ -1554,12 +1554,14 @@ impl NotesApp {
         // The conversations, read from their file the first time.
         self.chats();
         let (mut ask, mut act) = (std::mem::take(&mut self.ask), None);
+        let mut measure = None;
         let asked = egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .id_salt("morning")
             .show(ui, |ui| {
                 let field = |ui: &mut egui::Ui| act = self.ask_card(ui, &mut ask);
                 screen(ui, &m, field, |ui| {
+                    measure = self.measure_cards(ui);
                     if self.subscription_rows(ui, now) == 0 {
                         faint(
                             ui,
@@ -1575,6 +1577,9 @@ impl NotesApp {
         self.ask = ask;
         if let Some(act) = act {
             self.ask_act(&ctx, act, None, actions);
+        }
+        if let Some(act) = measure {
+            self.measure_act(act);
         }
         match asked {
             Some(Asked::Message(id)) => {

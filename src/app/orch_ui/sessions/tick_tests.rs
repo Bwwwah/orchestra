@@ -88,7 +88,7 @@ fn a_tests_session_doesn_t_finish_without_comparing_the_screen() {
 }
 
 /// A session on `project` whose turn just ended on the answer `text`.
-pub(super) fn session(project: &str, text: &str) -> LiveRun {
+pub(in crate::app::orch_ui) fn session(project: &str, text: &str) -> LiveRun {
     let mut reader = auto::Reader::on(None);
     reader.turn_over = true;
     reader.last_text = text.into();

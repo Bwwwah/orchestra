@@ -10,7 +10,7 @@ pub(super) use launch::Launch;
 
 // Unix: their terminal runs `cat`.
 #[cfg(all(test, unix))]
-mod tick_tests;
+pub(super) mod tick_tests;
 
 impl NotesApp {
     /// The Orchestration page, with the terminal of the running session `run` open.
@@ -1130,8 +1130,10 @@ impl NotesApp {
         // A window that has reset is dropped by read(): its old figure is forgotten too, so a
         // limit reached before the reset doesn't block what follows. A reading that fails
         // keeps the last figures until their reset (never taken for 0 %); tried again in 3 s.
-        let u = crate::usage::read(None);
+        let said = crate::usage::reported(None);
+        self.watches_tick(said.as_ref().and_then(|u| u.five_read_at()));
         let now = crate::model::now_ms();
+        let u = said.and_then(|u| u.current(now));
         let last = Figures {
             five: self.orch.five,
             week: self.orch.week,
@@ -1145,11 +1147,6 @@ impl NotesApp {
             self.orch.five_reset,
             self.orch.week_reset,
         ) = (f.five, f.week, f.five_reset, f.week_reset);
-        if u.as_ref().is_some_and(|u| u.five().is_some()) {
-            self.orch.unmeasured_since = None;
-        } else {
-            self.orch.unmeasured_since.get_or_insert(now);
-        }
         let Some(u) = u else { return };
         if self.orch.history_at != u.at {
             self.orch.history_at = u.at;
@@ -2964,44 +2961,6 @@ pub(super) fn new_steps_note(fresh: &[String]) -> String {
 fn comments_note(ws: &mut crate::model::Workspace, run: &str) -> String {
     let text = ws.take_queued_comments(run);
     text.map(|t| format!("{t}\n\n")).unwrap_or_default()
-}
-
-/// How long a failed reading of the subscription goes unsaid (readings are taken every 3 s,
-/// and one can miss while Claude Code rewrites its files).
-pub(super) const MEASURE_GRACE_MS: u64 = 20_000;
-
-/// The alert (title, text) shown while Claude Code's 5-hour window can't be read: since when
-/// (`since`), the figure kept from the last reading (`kept`), whether sessions are running.
-/// None while it is read, during a short grace, or when nothing rests on it (no session
-/// running and no figure kept: the tile already says « unknown for now »).
-pub(super) fn measure_alert(
-    since: Option<u64>,
-    kept: Option<f32>,
-    running: bool,
-    now: u64,
-) -> Option<(String, String)> {
-    let since = since?;
-    let gone = now.saturating_sub(since);
-    if gone < MEASURE_GRACE_MS || (!running && kept.is_none()) {
-        return None;
-    }
-    let title = crate::trf!(
-        "Mesure de l'abonnement Claude Code indisponible depuis {}",
-        "Claude Code subscription use unavailable for {}",
-        crate::usage::left_text(gone)
-    );
-    let text = match kept {
-        Some(k) => crate::trf!(
-            "La dernière valeur connue ({k:.0} %) est gardée jusqu'à la réinitialisation de la fenêtre : elle n'est jamais prise pour 0 % et les plafonds continuent d'arrêter les IA, mais elle ne voit pas ce qui a été utilisé depuis. Une session jamais mesurée s'arrêtera à son deuxième tour. Orchestra réessaie toutes les 3 s ; vérifiez que la ligne d'état de Claude Code mène bien à Orchestra.",
-            "The last known figure ({k:.0} %) is kept until the window resets: it is never taken for 0 % and the limits still stop the AIs, but it doesn't see what has been used since. A session never measured stops at its second turn. Orchestra tries again every 3 s; check that Claude Code's status line leads to Orchestra."
-        ),
-        None => crate::tr!(
-            "Aucune valeur connue : aucun plafond ne peut être vérifié, donc les sessions qui n'ont pas été mesurées s'arrêteront à leur deuxième tour plutôt que de tourner sans limite. Orchestra réessaie toutes les 3 s ; vérifiez que Claude Code est à jour et que sa ligne d'état mène bien à Orchestra.",
-            "No known figure: no limit can be checked, so sessions that weren't measured stop at their second turn rather than run without a limit. Orchestra tries again every 3 s; check that Claude Code is up to date and that its status line leads to Orchestra."
-        )
-        .into(),
-    };
-    Some((title, text))
 }
 
 /// What a session's turn ended on, to choose whether it stops.

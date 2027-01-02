@@ -205,6 +205,20 @@ lequel elle tourne, et un compte arrivé à sa limite n'arrête pas les sessions
 L'utilisation est relevée par la ligne d'état de Claude Code (`orchestra statusline`, voir
 `src/usage.rs`). Si elle ne peut pas être mesurée, la session s'arrête par prudence.
 
+Claude Code ne donne ses chiffres qu'après une réponse. Le tableau de bord, « Sessions IA » et
+« Mes tâches » disent donc la même chose (`src/app/orch_ui/measure.rs`) :
+
+| Ce qui s'affiche | Quand |
+|---|---|
+| Pas encore utilisé | aucune fenêtre en cours, aucune session |
+| Mesure en cours… | une session est lancée, Claude n'a pas encore répondu |
+| le chiffre | dès qu'il est lu |
+| une alerte, avec la dernière valeur connue et son âge | Claude a répondu et aucun chiffre n'arrive depuis 2 minutes |
+
+« Réparer » vérifie que la ligne d'état de Claude Code mène à Orchestra et propose de la
+rebrancher ; « Masquer pour aujourd'hui » vaut pour ce compte, jusqu'à minuit. Cet affichage ne
+change rien aux arrêts : plafonds et arrêt faute de mesure suivent leurs propres règles.
+
 ## La reprise automatique
 
 Une session arrêtée par la limite globale, la réserve de la semaine ou **la limite de

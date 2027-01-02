@@ -25,33 +25,6 @@ impl NotesApp {
 
     /// The permission is missing: what it's for, and the two ways to give it back. Read
     /// again every few seconds while the page is open (a cheap call, no dialog).
-    /// An alert while the subscription's use can't be read (see `measure_alert`).
-    pub(super) fn measure_card(&self, ui: &mut egui::Ui, t: &Tone) {
-        let running = self.orch.runs.iter().any(|r| r.meter() == usual_claude());
-        let now = crate::model::now_ms();
-        let Some((title, text)) =
-            measure_alert(self.orch.unmeasured_since, self.orch.five, running, now)
-        else {
-            if self.orch.unmeasured_since.is_some() {
-                // To show it once the grace is over, even with nothing else moving.
-                ui.ctx().request_repaint_after(Duration::from_secs(5));
-            }
-            return;
-        };
-        ui.ctx().request_repaint_after(Duration::from_secs(30));
-        egui::Frame::new()
-            .fill(super::projects::ORANGE.gamma_multiply(0.07))
-            .stroke(egui::Stroke::new(1.0, super::projects::ORANGE.gamma_multiply(0.45)))
-            .corner_radius(12.0)
-            .inner_margin(egui::Margin::symmetric(18, 14))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(RichText::new(title).font(semibold(14.0)).color(super::projects::ORANGE));
-                ui.add(egui::Label::new(RichText::new(text).size(12.5).color(t.secondary)).wrap());
-            });
-        ui.add_space(14.0);
-    }
-
     pub(super) fn screen_card(&mut self, ui: &mut egui::Ui, t: &Tone) {
         if !cfg!(target_os = "macos") || self.orch.screen_dismissed {
             return;

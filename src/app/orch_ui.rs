@@ -18,15 +18,18 @@ mod board;
 mod calibrate;
 mod inbox;
 mod launch_section;
+mod measure;
 mod overview;
 mod sessions;
 #[cfg(test)]
 mod tests;
 
 use inbox::*;
+use measure::session_use;
 use overview::*;
 use sessions::*;
 pub(super) use board::Writable;
+pub(super) use measure::Measure;
 pub(super) use launch_section::{AccountPick, forget_auto_warning};
 pub(super) use inbox::{AsksLook, SecurityLook, answer_draft, orch_questions, show_message};
 
@@ -218,6 +221,12 @@ impl LiveRun {
         self.agent
     }
 
+    /// It works on a Claude subscription, whose figures Claude Code tells (none with an API
+    /// key).
+    fn on_claude(&self) -> bool {
+        self.agent == Agent::ClaudeCode && self.budget_micro.is_none()
+    }
+
     /// What the AI asks of the person, when paused; None too for a pause by hand.
     fn asks(&self) -> Option<Wait> {
         self.waiting.filter(|w| *w != Wait::Hand)
@@ -383,8 +392,10 @@ pub struct Orch {
     /// When the 5-hour and the weekly windows start again (ms since epoch).
     pub five_reset: Option<u64>,
     pub week_reset: Option<u64>,
-    /// Since when (ms) Claude Code's 5-hour window can't be read; None while it can.
-    unmeasured_since: Option<u64>,
+    /// What was seen of each Claude subscription: whether its figures still come.
+    watches: HashMap<Meter, measure::Watch>,
+    /// « Réparer » on the alert of this subscription: whether its status line leads here.
+    link_seen: Option<(Meter, bool)>,
     /// The 5-hour windows of the last 24 hours, added up.
     pub day_total: Option<f32>,
     /// What went from the week in the last 24 hours, and over how long the readings go back.
