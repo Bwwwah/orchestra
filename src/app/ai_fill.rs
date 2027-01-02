@@ -1076,7 +1076,7 @@ impl NotesApp {
                         by
                     ));
                 }
-                Err(e) => self.fail(crate::trf!(
+                Err(e) => self.fail_on(&id, crate::trf!(
                     "Remplissage par l'IA impossible : {e}",
                     "The AI couldn't fill in the project: {e}"
                 )),
@@ -1105,7 +1105,7 @@ impl NotesApp {
                         .proposals
                         .insert(id, list.into_iter().map(|t| (t, true)).collect());
                 }
-                Err(e) => self.fail(crate::trf!(
+                Err(e) => self.fail_on(&id, crate::trf!(
                     "Pas de tâches proposées : {e}",
                     "No task proposed: {e}"
                 )),
@@ -1132,7 +1132,7 @@ impl NotesApp {
                 Ok(plan) => {
                     self.ai.plans.insert(id, plan);
                 }
-                Err(e) => self.fail(crate::trf!(
+                Err(e) => self.fail_on(&id, crate::trf!(
                     "Pas de plan proposé : {e}",
                     "No plan proposed: {e}"
                 )),

@@ -4,6 +4,15 @@
 //! - `Error`: it goes to the inbox AND a red popup shows it until it's closed or times out.
 
 use super::*;
+use crate::attention::{ABOUT_FOLDER, ABOUT_SAVING};
+use crate::model::InboxMsg;
+
+fn about_saving(what: &str) -> String {
+    match what {
+        "" => ABOUT_SAVING.to_string(),
+        what => format!("{ABOUT_SAVING}:{what}"),
+    }
+}
 
 /// One message, before it's shown.
 #[derive(Clone, Debug, PartialEq)]
@@ -49,21 +58,63 @@ impl NotesApp {
         self.notice(Notice::Error(msg.into()));
     }
 
+    /// Something failed on the project `id`. If its folder isn't there, the error is settled
+    /// once it is found again.
+    pub(super) fn fail_on(&mut self, id: &str, msg: impl Into<String>) {
+        let about = if self.folder_gone(id) { ABOUT_FOLDER } else { "" };
+        self.notice_about(Notice::Error(msg.into()), id, about);
+    }
+
+    /// The project `id` has a folder, which isn't on this computer now.
+    pub(super) fn folder_gone(&self, id: &str) -> bool {
+        let pr = self.ws.page(id).and_then(|p| p.project.as_ref());
+        let folder = pr.map_or("", |pr| pr.folder.trim());
+        !folder.is_empty() && !crate::project::normalize_folder(folder).is_dir()
+    }
+
+    /// The file `what` (empty: the workspace) couldn't be written: settled once it is
+    /// (`saved_again`).
+    pub(super) fn fail_saving(&mut self, what: &str, msg: impl Into<String>) {
+        self.notice_about(Notice::Error(msg.into()), "", &about_saving(what));
+    }
+
+    /// The file `what` was just written: the error that said it couldn't be is settled.
+    pub(super) fn saved_again(&mut self, what: &str) {
+        let about = about_saving(what);
+        if self.ws.settle_failures(now_ms(), |m| m.about == about) > 0 {
+            self.dirty_since.get_or_insert_with(Instant::now);
+        }
+    }
+
+    /// What `write` puts in the inbox comes from the session `id` (`RunRecord::session`).
+    pub(super) fn writing_as<R>(&mut self, id: &str, write: impl FnOnce(&mut Self) -> R) -> R {
+        let former = std::mem::replace(&mut self.ws.writing_session, id.to_string());
+        let done = write(self);
+        self.ws.writing_session = former;
+        done
+    }
+
     /// A failed merge of a session's work: an error message about its project, opening its
     /// report (so the inbox offers to sort it out with the AI, `Unblock::Fix`), and a popup.
     pub(super) fn fail_merge(
         &mut self,
-        project: &str,
+        run: &crate::model::RunRecord,
         title: &str,
         body: &str,
-        report: Option<String>,
     ) {
-        self.ws.notify("erreur", project, title, body, report);
+        let report = run.report.clone();
+        self.ws
+            .in_session(run.session(), |ws| ws.notify("erreur", &run.project, title, body, report));
         self.push_toast(format!("{title} : {body}"), true);
         self.dirty_since.get_or_insert_with(Instant::now);
     }
 
     pub(super) fn notice(&mut self, n: Notice) {
+        self.notice_about(n, "", "");
+    }
+
+    /// `notice` about the project `project` (empty: none); `about`: `InboxMsg::about`.
+    pub(super) fn notice_about(&mut self, n: Notice, project: &str, about: &str) {
         let (text, kind) = match n {
             Notice::Ack(m) => {
                 self.push_toast(m, false);
@@ -93,13 +144,18 @@ impl NotesApp {
             .find(|m| {
                 // An error read but not settled is still « À traiter ».
                 let here = !m.read || (kind == "erreur" && m.settled_at == 0);
-                here && m.kind == kind && m.title == title && m.text == body
+                let same = m.project == project && m.about == about;
+                let session = m.session == self.ws.writing_session;
+                here && same && session && m.kind == kind && m.title == title && m.text == body
             })
         {
             fresh = now.saturating_sub(m.at) >= 60_000;
             m.at = now;
         } else {
-            self.ws.notify(kind, "", &title, &body, None);
+            self.ws.push_inbox(InboxMsg {
+                about: about.into(),
+                ..InboxMsg::new(kind, project, &title, &body)
+            });
         }
         if kind == "erreur" && fresh {
             self.push_toast(text, true);

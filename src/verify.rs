@@ -690,6 +690,14 @@ impl Job {
         }
     }
 
+    /// One already over, with this outcome.
+    #[cfg(test)]
+    pub fn over(outcome: Outcome) -> Job {
+        let (tx, done) = std::sync::mpsc::channel();
+        let _ = tx.send(outcome);
+        Job { done, cancel: Default::default(), queued: Default::default() }
+    }
+
     /// Whether the command running waits for another Cargo to be done.
     pub fn queued(&self) -> bool {
         self.queued.load(Ordering::Relaxed)

@@ -3,7 +3,7 @@
 //! in the inbox: a skill allowed on its screen, a security point fixed in a file, a copy gone.
 
 use super::*;
-use crate::attention::{Live, Rule, Why};
+use crate::attention::{ABOUT_FOLDER, Live, Rule, Why};
 use crate::preflight::known;
 use crate::preflight::points::Points;
 use crate::project::Project;
@@ -16,10 +16,14 @@ use std::thread::JoinHandle;
 
 /// What waits is looked at again this often.
 const LOOK_EVERY: Duration = Duration::from_secs(30);
+/// And the old activity deleted this often (activity.rs).
+const TRIM_EVERY: Duration = Duration::from_secs(3600);
 
 #[derive(Default)]
 pub(in crate::app) struct Settling {
     at: Option<Instant>,
+    /// When the old activity was last deleted.
+    trimmed: Option<Instant>,
     /// Gives the ids of the messages with nothing left to do.
     running: Option<JoinHandle<Vec<String>>>,
     /// The number on the app's icon.
@@ -32,6 +36,8 @@ enum Check {
     Gone,
     /// The session's copy: gone, nothing is left to merge.
     Copy(String),
+    /// The project's folder, which wasn't there: found again.
+    Folder(PathBuf),
     Points(Points, String, Option<PathBuf>),
     Skills(Skills, String, Box<Project>),
     Consent(Consent, String, Box<Project>),
@@ -42,6 +48,7 @@ impl Check {
         match self {
             Check::Gone => true,
             Check::Copy(w) => !Path::new(w).is_dir(),
+            Check::Folder(f) => f.is_dir(),
             Check::Points(p, id, root) => {
                 let known = known::of(id);
                 p.handled(&p.now(&known, root.as_deref()), &known)
@@ -86,7 +93,8 @@ impl NotesApp {
     /// What a message asked may just have been done, or undone: looked at again at once.
     pub(in crate::app) fn inbox_look_again(&mut self) {
         // What a look under way saw may no longer be true.
-        self.settling = Settling { icon: self.settling.icon, ..Default::default() };
+        let Settling { icon, trimmed, .. } = self.settling;
+        self.settling = Settling { icon, trimmed, ..Default::default() };
     }
 
     /// Each frame, whatever the screen.
@@ -94,14 +102,24 @@ impl NotesApp {
         if self.ws.sort_former_inbox() {
             self.dirty_since.get_or_insert_with(Instant::now);
         }
+        if self.settling.trimmed.is_none_or(|t| t.elapsed() >= TRIM_EVERY) {
+            self.settling.trimmed = Some(Instant::now());
+            let live = self.inbox_live();
+            if self.ws.trim_inbox(&live, crate::model::wall_ms()) > 0 {
+                self.dirty_since.get_or_insert_with(Instant::now);
+            }
+        }
         if self.settling.running.as_ref().is_some_and(|t| t.is_finished()) {
             let done = self.settling.running.take().and_then(|t| t.join().ok());
-            let now = crate::model::now_ms();
-            for id in done.unwrap_or_default() {
-                if let Some(m) = self.ws.inbox.iter_mut().find(|m| m.id == id) {
-                    m.settle(now);
-                    self.dirty_since.get_or_insert_with(Instant::now);
-                }
+            let (done, now) = (done.unwrap_or_default(), crate::model::now_ms());
+            // An error: what failed is seen to work. The rest was dealt with elsewhere.
+            let mut settled = self.ws.settle_failures(now, |m| done.contains(&m.id));
+            for m in self.ws.inbox.iter_mut().filter(|m| m.settled_at == 0 && done.contains(&m.id)) {
+                m.settle(now);
+                settled += 1;
+            }
+            if settled > 0 {
+                self.dirty_since.get_or_insert_with(Instant::now);
             }
         }
         let waiting = self.inbox_waiting();
@@ -140,6 +158,12 @@ impl NotesApp {
             let copy = Rule::new(&self.ws, &live).run(m)?.worktree.clone();
             return Some(Check::Copy(copy));
         }
+        if why == Why::Failure && m.about == ABOUT_FOLDER {
+            let pr = self.ws.page(&m.project).filter(|p| !p.trashed)?.project.as_ref()?;
+            // Where it is now: the person may have shown it again. None given proves nothing.
+            let folder = Some(pr.folder.trim()).filter(|f| !f.is_empty())?;
+            return Some(Check::Folder(crate::project::normalize_folder(folder)));
+        }
         if !matches!(why, Why::Skill | Why::Security) {
             return None;
         }
@@ -167,9 +191,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("orchestra-settle-{}", crate::model::new_id()));
         std::fs::create_dir_all(&dir).unwrap();
         let check = Check::Copy(dir.to_string_lossy().into_owned());
-        assert!(!check.settled());
+        let found = Check::Folder(dir.clone());
+        assert!(!check.settled() && found.settled());
         std::fs::remove_dir(&dir).unwrap();
-        assert!(check.settled());
+        assert!(check.settled() && !found.settled());
         assert!(Check::Gone.settled());
     }
 }

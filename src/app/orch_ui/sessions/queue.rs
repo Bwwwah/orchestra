@@ -244,11 +244,14 @@ impl NotesApp {
     }
 
     fn save_queue(&mut self) {
-        if let Err(e) = self.orch.queue.save() {
-            self.fail(crate::trf!(
+        match self.orch.queue.save() {
+            Ok(true) => self.saved_again("file"),
+            // Nothing written: it proves nothing of a former failure.
+            Ok(false) => {}
+            Err(e) => self.fail_saving("file", crate::trf!(
                 "File de lancement non enregistrée : {e}",
                 "Launch queue not saved: {e}"
-            ));
+            )),
         }
     }
 
@@ -415,7 +418,7 @@ impl NotesApp {
             return;
         };
         let stop = self.orch.queue.failed(&rec, why.to_string());
-        self.tell_queue(&rec.project, stop);
+        self.writing_as(rec.session(), |app| app.tell_queue(&rec.project, stop));
     }
 }
 

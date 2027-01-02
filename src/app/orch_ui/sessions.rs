@@ -162,7 +162,10 @@ impl NotesApp {
                 "« CVE watch » tasks added, but the session couldn't start: {e}"
             )),
         };
-        self.notice(n);
+        match n {
+            super::notices::Notice::Error(e) => self.fail_on(&req.project, e),
+            n => self.notice(n),
+        }
     }
 
     /// Closing the window while autonomous sessions run only puts it in the Dock: Orchestra
@@ -374,13 +377,13 @@ impl NotesApp {
                 .find(|r| why == Wait::Silent && r.project == project && r.title == title)
                 .map(|r| format!("\n\n{}", r.silent))
                 .unwrap_or_default();
-            self.ws.notify(
-                "info",
-                &project,
-                &waiting_title(&title),
-                &format!("{}{silent}", why.label()),
-                None,
-            );
+            let waits = |r: &&LiveRun| r.project == project && r.title == title && r.waiting == Some(why);
+            let run = self.orch.runs.iter().find(waits);
+            let session = run.map(|r| self.ws.session_of(&r.id)).unwrap_or_default();
+            let text = format!("{}{silent}", why.label());
+            self.ws.in_session(&session, |ws| {
+                ws.notify("info", &project, &waiting_title(&title), &text, None)
+            });
             self.dirty_since.get_or_insert_with(Instant::now);
         }
     }
@@ -1009,17 +1012,13 @@ impl Tick<'_> {
                     let ids: Vec<&str> = failed.steps.iter().map(String::as_str).collect();
                     r.redo = Some(auto::check_failed_prompt(&ids, &failed.failure));
                 }
-                self.ws.notify(
-                    "erreur",
-                    &r.project,
-                    &crate::trf!(
-                        "Vérification en échec sur {}",
-                        "Check failed on {}",
-                        r.title
-                    ),
-                    &line,
-                    None,
-                );
+                let title = crate::trf!("Vérification en échec sur {}", "Check failed on {}", r.title);
+                self.ws.push_inbox(crate::model::InboxMsg {
+                    session: self.ws.session_of(&r.id),
+                    // Settled once these steps pass, in this session or another.
+                    about: crate::attention::about_checks(&failed.checked),
+                    ..crate::model::InboxMsg::new("erreur", &r.project, &title, &line)
+                });
             }
             r.last_line = line;
         }
@@ -1090,26 +1089,28 @@ impl NotesApp {
                         model: &rec.model,
                         step,
                         person_ships: rec.person_ships,
+                        goes_on: rec.session(),
                     },
                 )
             });
+            let session = rec.session().to_string();
             match started {
-                Ok(()) => self.ws.notify(
+                Ok(()) => self.ws.in_session(&session, |ws| ws.notify(
                     "info",
                     &rec.project,
                     &crate::trf!("Reprise automatique sur {}", "Automatic restart on {}", rec.title),
                     crate::tr!("Le quota est revenu : la session autonome repart avec la même mission.", "The quota is back: the autonomous session starts again with the same mission."),
                     None,
-                ),
+                )),
                 Err(e) => {
                     self.end_run_step(&rec, &StepIssue::Interrupted);
-                    self.ws.notify(
-                        "erreur",
-                        &rec.project,
-                        &crate::trf!("Reprise automatique impossible sur {}", "Couldn't restart {} automatically", rec.title),
-                        &e,
-                        None,
-                    );
+                    let title = crate::trf!("Reprise automatique impossible sur {}", "Couldn't restart {} automatically", rec.title);
+                    let gone = self.folder_gone(&rec.project);
+                    self.ws.push_inbox(crate::model::InboxMsg {
+                        session,
+                        about: if gone { crate::attention::ABOUT_FOLDER.into() } else { String::new() },
+                        ..crate::model::InboxMsg::new("erreur", &rec.project, &title, &e)
+                    });
                 }
             }
         }
@@ -1683,8 +1684,9 @@ impl NotesApp {
                 self.orch.unchanged.insert(id.clone());
             }
         }
-        self.ws
-            .notify("fin", &project, &end_title, &text, Some(page));
+        self.ws.in_session(rec.session(), |ws| {
+            ws.notify("fin", &project, &end_title, &text, Some(page))
+        });
         self.detect_changes();
         self.ack(crate::trf!(
             "Session autonome terminée sur {} : {why}.",
@@ -1699,7 +1701,9 @@ impl NotesApp {
             return;
         }
         let brought = crate::mockups::brought(&crate::mockups::dir(&rec.project, &rec.step), &rec.id);
-        let (issue, gone) = design_issue(&mut self.ws, rec, issue, brought);
+        let (issue, gone) = self
+            .ws
+            .in_session(rec.session(), |ws| design_issue(ws, rec, issue, brought));
         if brought.is_some() {
             self.inbox_removed.extend(gone);
             self.dirty_since.get_or_insert_with(Instant::now);
@@ -1723,8 +1727,10 @@ impl NotesApp {
             && pr.end_step(&rec.step, &holder, issue)
         {
             self.dirty_since.get_or_insert_with(Instant::now);
-            self.ws
-                .notify_relays(&rec.project, &relays.unwrap_or_default(), &self.inbox_removed);
+            let removed = &self.inbox_removed;
+            self.ws.in_session(rec.session(), |ws| {
+                ws.notify_relays(&rec.project, &relays.unwrap_or_default(), removed)
+            });
         }
     }
 
@@ -1881,16 +1887,11 @@ impl NotesApp {
         });
         let told: Vec<String> = held.iter().map(|(id, _, _)| id.clone()).collect();
         for (id, title, why) in held {
-            let Some(rec) = self.ws.runs.iter().find(|x| x.id == id) else {
+            let Some(rec) = self.ws.runs.iter().find(|x| x.id == id).cloned() else {
                 continue;
             };
-            let (project, report) = (rec.project.clone(), rec.report.clone());
-            self.fail_merge(
-                &project,
-                &crate::trf!("Fusion arrêtée sur {}", "Merge stopped on {}", title),
-                &why,
-                report,
-            );
+            let title = crate::trf!("Fusion arrêtée sur {}", "Merge stopped on {}", title);
+            self.fail_merge(&rec, &title, &why);
         }
         for (id, verdict, own_work) in reviews {
             if crate::calib::note_review(&mut self.ws.step_results, &id, verdict, own_work) {
@@ -1929,10 +1930,18 @@ impl NotesApp {
                             _ => crate::tr!("abandonné", "discarded").into(),
                         };
                     }
+                    // In the project, or already there (3): not when it was discarded.
+                    if matches!(merge, 1..=3) && !unchanged {
+                        self.ws.merge_passed(&id, crate::model::now_ms());
+                    }
                     self.dirty_since.get_or_insert_with(Instant::now);
                     self.detect_changes();
                     if !(merge == 2 && unchanged || merge == 3) {
-                        self.info(format!("{title} : {m}"));
+                        let rec = self.ws.runs.iter().find(|x| x.id == id);
+                        let project = rec.map(|r| r.project.clone()).unwrap_or_default();
+                        let session = self.ws.session_of(&id);
+                        let said = super::notices::Notice::Info(format!("{title} : {m}"));
+                        self.writing_as(&session, |app| app.notice_about(said, &project, ""));
                     }
                 }
                 // Something to merge after all, or not sure: the copy stays, as before.
@@ -1948,15 +1957,10 @@ impl NotesApp {
             }
         }
         for (id, title, e) in failed {
-            match self.ws.runs.iter().find(|x| x.id == id) {
+            match self.ws.runs.iter().find(|x| x.id == id).cloned() {
                 Some(rec) => {
-                    let (project, report) = (rec.project.clone(), rec.report.clone());
-                    self.fail_merge(
-                        &project,
-                        &crate::trf!("Fusion impossible : {}", "Merge failed: {}", title),
-                        &e,
-                        report,
-                    );
+                    let title = crate::trf!("Fusion impossible : {}", "Merge failed: {}", title);
+                    self.fail_merge(&rec, &title, &e);
                 }
                 None => self.fail(format!("{title} : {e}")),
             }
@@ -2618,7 +2622,9 @@ struct CheckEnd {
 
 struct FailedCheck {
     failure: crate::verify::Failure,
-    /// The steps still held « doing » because of it.
+    /// The steps it was about.
+    checked: Vec<String>,
+    /// Those still held « doing » because of it.
     steps: Vec<String>,
     /// The most times one of them has now failed in this session.
     tries: u32,
@@ -2721,7 +2727,10 @@ fn end_check(
         );
         page.touch();
     }
-    ws.notify_relays(&r.project, &relays.unwrap_or_default(), &Default::default());
+    let session = ws.session_of(&r.id);
+    ws.in_session(&session, |ws| {
+        ws.notify_relays(&r.project, &relays.unwrap_or_default(), &Default::default())
+    });
     let result = match &outcome {
         Some(o) => o.line(),
         None => crate::tr!(
@@ -2730,6 +2739,7 @@ fn end_check(
         )
         .to_string(),
     };
+    let checked: Vec<String> = check.steps.iter().map(|(id, _)| id.clone()).collect();
     // Passed: the next checks only look at what changes from here. After a failure, or
     // when nothing ran, what changed is still to be tested.
     if outcome
@@ -2737,6 +2747,7 @@ fn end_check(
         .is_some_and(|o| o.failed.is_none() && !o.passed.is_empty())
     {
         r.verified_at = check.head;
+        ws.checks_passed(&r.project, &checked, crate::model::now_ms());
     }
     let line = check_line(&check.steps, &result);
     let failed = outcome.and_then(|o| o.failed);
@@ -2747,6 +2758,7 @@ fn end_check(
     note_check(&mut ws.runs, &r.id, record);
     let failed = failed.map(|failure| FailedCheck {
         failure,
+        checked,
         steps: kept,
         tries,
     });

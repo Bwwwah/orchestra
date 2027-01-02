@@ -1313,6 +1313,14 @@ pub struct Workspace {
     /// Never written.
     #[serde(skip)]
     pub diff_comments_gone: std::collections::HashSet<String>,
+    /// The messages of the inbox Orchestra deleted here (activity.rs), for the same reason.
+    /// Never written.
+    #[serde(skip)]
+    pub inbox_gone: std::collections::HashSet<String>,
+    /// The session what is put in the inbox comes from, while it is the one writing
+    /// (`in_session`). Never written.
+    #[serde(skip)]
+    pub writing_session: String,
 }
 
 /// A team of the space: people and AIs who take the steps of one domain (design,
@@ -1398,6 +1406,18 @@ pub struct InboxMsg {
     /// skill to allow, security points (`attention`). 0: not yet, or not a message of these.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub settled_at: u64,
+    /// An error seen settled without the person (`Workspace::settle_failures`): « Réglé tout
+    /// seul », at `settled_at`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub settled_alone: bool,
+    /// An error: what will show that it is settled (`attention::ABOUT_FOLDER` and the like).
+    /// Empty, or not known by this version: only the person says so.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub about: String,
+    /// The session it comes from (`RunRecord::session`): « Activité » puts its messages on one
+    /// line. Empty: of no session, or written before this was kept.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub session: String,
     /// The person's answer to a question, typed in the inbox (empty: not answered yet).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub answer: String,
@@ -1470,6 +1490,19 @@ pub fn split_analysis(text: &str) -> (&str, Option<&str>) {
 }
 
 impl InboxMsg {
+    /// An unread message of now, about `project` (empty: none).
+    pub fn new(kind: &str, project: &str, title: &str, text: &str) -> InboxMsg {
+        InboxMsg {
+            id: new_id(),
+            at: now_ms(),
+            kind: kind.into(),
+            project: project.into(),
+            title: title.into(),
+            text: text.into(),
+            ..Default::default()
+        }
+    }
+
     /// A question the person has to answer: unanswered, and not with the responder.
     pub fn waits_for_person(&self) -> bool {
         self.kind == "question" && self.answer.trim().is_empty() && self.triage != TRIAGE_RUNNING
@@ -1591,6 +1624,17 @@ pub struct RunRecord {
     /// dev branch, which Orchestra neither merges into main nor pushes (`auto::ships_rule`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub person_ships: bool,
+    /// Started again by itself after a limit: the first session it goes on from. Empty: none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub goes_on: String,
+}
+
+impl RunRecord {
+    /// What its messages are put together by: a session started again by itself after a limit
+    /// is still the same one for the person.
+    pub fn session(&self) -> &str {
+        if self.goes_on.is_empty() { &self.id } else { &self.goes_on }
+    }
 }
 
 /// A model an AI found unavailable, and the one it ran in its place.
@@ -1953,8 +1997,8 @@ impl Workspace {
                     // An AI received the answer.
                     x.seen_at = seen_at;
                 }
-                None if !removed.contains(&m.id) => self.inbox.push(m.clone()),
-                None => {}
+                None if removed.contains(&m.id) || self.inbox_gone.contains(&m.id) => {}
+                None => self.inbox.push(m.clone()),
             }
         }
         self.inbox.sort_by_key(|m| m.at);
@@ -2050,25 +2094,32 @@ impl Workspace {
         page: Option<String>,
     ) {
         self.push_inbox(InboxMsg {
-            id: new_id(),
-            at: now_ms(),
-            kind: kind.into(),
-            project: project.into(),
-            title: title.into(),
-            text: text.into(),
             page,
-            read: false,
-            ..Default::default()
+            ..InboxMsg::new(kind, project, title, text)
         });
     }
 
-    pub(crate) fn push_inbox(&mut self, msg: InboxMsg) {
-        self.inbox.push(msg);
-        // Keep the inbox to a sane size.
-        if self.inbox.len() > 500 {
-            let cut = self.inbox.len() - 500;
-            self.inbox.drain(..cut);
+    /// Writes `msg` in the inbox. Past `activity::INBOX_MAX` messages, the oldest activity goes.
+    pub(crate) fn push_inbox(&mut self, mut msg: InboxMsg) {
+        if msg.session.is_empty() {
+            msg.session = self.writing_session.clone();
         }
+        self.inbox.push(msg);
+        self.limit_inbox();
+    }
+
+    /// What `write` puts in the inbox comes from the session `id`.
+    pub fn in_session<R>(&mut self, id: &str, write: impl FnOnce(&mut Workspace) -> R) -> R {
+        let former = std::mem::replace(&mut self.writing_session, id.to_string());
+        let done = write(self);
+        self.writing_session = former;
+        done
+    }
+
+    /// The session (`RunRecord::session`) of the run `id`.
+    pub fn session_of(&self, id: &str) -> String {
+        let run = self.runs.iter().find(|r| r.id == id);
+        run.map_or(id, |r| r.session()).to_string()
     }
 }
 

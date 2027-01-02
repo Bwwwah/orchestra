@@ -532,11 +532,11 @@ impl Queue {
         }
     }
 
-    /// Writes what changed since the last time.
-    pub fn save(&mut self) -> Result<(), String> {
+    /// Writes what changed since the last time. False: nothing to write.
+    pub fn save(&mut self) -> Result<bool, String> {
         self.lines.retain(|_, l| !l.is_empty());
         if self.lines.is_empty() && self.saved.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         let kept = Kept {
             projects: std::mem::take(&mut self.lines),
@@ -545,11 +545,12 @@ impl Queue {
         self.lines = kept.projects;
         let json = json.map_err(|e| e.to_string())?;
         if json == self.saved {
-            return Ok(());
+            return Ok(false);
         }
         // Kept even when it can't be written: said once, not at every look.
         self.saved = json;
-        crate::store::write_atomic(&self.file, self.saved.as_bytes()).map_err(|e| e.to_string())
+        crate::store::write_atomic(&self.file, self.saved.as_bytes()).map_err(|e| e.to_string())?;
+        Ok(true)
     }
 
     pub fn line(&self, project: &str) -> Option<&Line> {

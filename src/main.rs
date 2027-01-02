@@ -9,6 +9,7 @@
 #[macro_use]
 mod i18n;
 mod accounts;
+mod activity;
 mod agents;
 mod app;
 mod assignments;

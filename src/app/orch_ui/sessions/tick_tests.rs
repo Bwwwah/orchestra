@@ -406,6 +406,49 @@ fn a_failed_check_goes_back_to_the_ai() {
     assert_eq!((r.redo, r.stop, r.summarizing), (None, None, false));
 }
 
+/// The error of a failed check is its session's, waits in « À traiter », and leaves it once the
+/// checks of the same step pass: neither a check of nothing nor another step's settles it.
+#[test]
+fn a_failed_check_is_settled_by_the_next_one_that_passes() {
+    use crate::attention::{Live, Rule};
+    use crate::verify::{Failure, Job, Outcome};
+    let (mut ws, p) = workspace();
+    let pr = ws.page_mut(&p).unwrap().project.as_mut().unwrap();
+    let (step, other) = (pr.add_step("Coder", "moi"), pr.add_step("Tester", "moi"));
+    // Started again after a limit: still the first session's messages.
+    ws.runs = vec![crate::model::RunRecord {
+        id: "r".into(),
+        goes_on: "r0".into(),
+        ..Default::default()
+    }];
+    let mut r = session(&p, "");
+    let mut check = |ws: &mut crate::model::Workspace, step: &str, outcome: Outcome| {
+        r.check = Some(Verification {
+            job: Job::over(outcome),
+            steps: vec![(step.to_string(), "Une étape".into())],
+            labels: String::new(),
+            queued: false,
+            head: String::new(),
+        });
+        frame(ws, true, |t| t.verifying(&mut r));
+    };
+    let waits = |ws: &crate::model::Workspace| {
+        Rule::new(ws, &Live::default()).waiting(&ws.inbox).len()
+    };
+    let (command, output) = ("cargo test".to_string(), String::new());
+    let failure = Failure { command, timed_out: false, output };
+    check(&mut ws, &step, Outcome { failed: Some(failure), ..Default::default() });
+    assert_eq!((ws.inbox.len(), ws.inbox[0].session.as_str()), (1, "r0"));
+    assert_eq!(waits(&ws), 1);
+    let passed = || Outcome { passed: vec!["cargo test".into()], ..Default::default() };
+    check(&mut ws, &step, Outcome { skipped: vec!["rien".into()], ..Default::default() });
+    check(&mut ws, &other, passed());
+    assert_eq!(waits(&ws), 1);
+    check(&mut ws, &step, passed());
+    assert_eq!(waits(&ws), 0);
+    assert!(ws.inbox[0].settled_alone && ws.inbox[0].settled_at > 0);
+}
+
 #[test]
 fn an_open_question_pauses_only_when_set_so() {
     let (mut ws, p) = workspace();

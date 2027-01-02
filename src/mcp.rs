@@ -1152,6 +1152,8 @@ fn call_tool(name: &str, args: &Value) -> Result<String, ToolError> {
     }
     // The pages as they were, to keep a version of those the AI writes (history.rs).
     let before = (!reads_only(name)).then(|| ws.pages.clone());
+    // What this call puts in the inbox comes from the session Orchestra started.
+    ws.writing_session = writing_session(args, &ws).unwrap_or_default();
     let done = run_tool(name, args, &mut ws);
     if done.is_ok()
         && let Some(before) = before
@@ -1160,6 +1162,15 @@ fn call_tool(name: &str, args: &Value) -> Result<String, ToolError> {
         crate::history::record_ai_write(&crate::history::dir(), &before, &ws, &ai);
     }
     done
+}
+
+/// The session (`RunRecord::session`) this server works for: the one of its AI running on the
+/// project it was started on, else on the one the call names. None: Orchestra didn't start it.
+fn writing_session(args: &Value, ws: &Workspace) -> Option<String> {
+    let agent = session_agent()?;
+    let own = session_project(ws).map(|(id, _)| id.to_string());
+    let id = own.or_else(|| project_id(ws, s(args, "project")?).ok())?;
+    running(ws, &id, agent).map(|r| r.session().to_string())
 }
 
 /// The AI behind a call: what it says it is (`source`), else the name it connected with.
@@ -3281,6 +3292,37 @@ mod tests {
         .unwrap_err();
         assert!(err.contains("no step matches"), "{err}");
         assert!(call("update_step", json!({"project": pid, "step": "  "})).is_err());
+    }
+
+    /// What an autonomous session writes in the inbox is its own; what the person's AI writes
+    /// is of no session.
+    #[test]
+    fn a_sessions_messages_say_which_session_they_come_from() {
+        let _g = fresh_workspace();
+        let pid = project_with_steps(&["Une"]);
+        let mut ws = store::load();
+        let run = |id: &str, goes_on: &str, ended: u64| crate::model::RunRecord {
+            id: id.into(),
+            goes_on: goes_on.into(),
+            project: pid.clone(),
+            tool: crate::auto::Agent::ClaudeCode.label().into(),
+            ended,
+            ..Default::default()
+        };
+        // Over, then started again by itself: one session.
+        ws.runs = vec![run("r1", "", 5), run("r2", "r1", 0)];
+        save(&ws).unwrap();
+        for (holder, question, session) in [
+            ("claude-code", "Garder l'ancienne API ?", "r1"),
+            ("codex", "Quelle couleur pour les boutons ?", ""),
+            ("", "Faut-il publier dimanche prochain ?", ""),
+        ] {
+            HOLDER.with(|x| *x.borrow_mut() = Some(holder.into()));
+            call("ask_human", json!({"project": pid, "question": question})).unwrap();
+            let told = store::load().inbox.last().unwrap().clone();
+            assert_eq!((told.text.as_str(), told.session.as_str()), (question, session));
+        }
+        HOLDER.with(|x| *x.borrow_mut() = None);
     }
 
     /// get_project_state hands the answer to the AI, marks it received and tells the person,

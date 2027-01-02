@@ -204,8 +204,9 @@ impl NotesApp {
                 self.windows.seen = now.clone();
                 self.take_settings(now);
                 self.settings_snapshot = self.settings_key();
+                self.saved_again("reglages");
             }
-            Err(e) => self.fail(crate::trf!(
+            Err(e) => self.fail_saving("reglages", crate::trf!(
                 "Réglages non enregistrés : {e}",
                 "Settings not saved: {e}"
             )),

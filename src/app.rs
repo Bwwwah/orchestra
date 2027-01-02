@@ -841,8 +841,9 @@ impl NotesApp {
                 self.known_mtime = store::modified(&store::workspace_path());
                 self.dirty_since = None;
                 self.keep_settings();
+                self.saved_again("");
             }
-            Err(e) => self.fail(crate::trf!(
+            Err(e) => self.fail_saving("", crate::trf!(
                 "Enregistrement impossible : {e}",
                 "Couldn't save: {e}"
             )),

@@ -164,11 +164,35 @@ impl<'a> Rule<'a> {
     }
 }
 
+/// `InboxMsg::about`: the project's folder wasn't there; settled once it is found.
+pub const ABOUT_FOLDER: &str = "dossier";
+/// A file couldn't be written; settled once it is. Followed by which one, `:queue` for instance.
+pub const ABOUT_SAVING: &str = "enregistrement";
+/// The checks of some steps failed (`about_checks`); settled once they have all passed.
+const ABOUT_CHECKS: &str = "verification:";
+
+/// `InboxMsg::about` for the failed checks of `steps` (their ids).
+pub fn about_checks(steps: &[String]) -> String {
+    format!("{ABOUT_CHECKS}{}", steps.join(","))
+}
+
 impl InboxMsg {
     /// What the message asked is done, at `now`.
     pub fn settle(&mut self, now: u64) {
         self.settled_at = now.max(1);
+        self.settled_alone = false;
         self.read = true;
+    }
+
+    /// To deal with again, whoever settled it.
+    pub fn unsettle(&mut self) {
+        self.settled_at = 0;
+        self.settled_alone = false;
+    }
+
+    /// An error still to settle.
+    fn fails(&self) -> bool {
+        self.kind.starts_with("erreur") && self.settled_at == 0
     }
 
     /// Whether only the person can say it is settled: nothing else tells it.
@@ -178,6 +202,45 @@ impl InboxMsg {
 }
 
 impl Workspace {
+    /// What `of` tells failed was just seen to succeed, at `now`: « Réglé tout seul ». Only on
+    /// that proof, never after a delay. Returns how many errors were waiting for it.
+    pub fn settle_failures(&mut self, now: u64, of: impl Fn(&InboxMsg) -> bool) -> usize {
+        let mut n = 0;
+        for m in self.inbox.iter_mut().filter(|m| m.fails() && of(m)) {
+            m.settle(now);
+            m.settled_alone = true;
+            n += 1;
+        }
+        n
+    }
+
+    /// The checks of `steps`, of the project `id`, have passed: their errors are settled, those
+    /// about other steps too once these pass in turn.
+    pub fn checks_passed(&mut self, id: &str, steps: &[String], now: u64) -> usize {
+        let mut settled = vec![];
+        for m in self.inbox.iter_mut().filter(|m| m.fails() && m.project == id) {
+            // Said of no step: nothing proves it settled.
+            let list = m.about.strip_prefix(ABOUT_CHECKS).filter(|l| !l.is_empty());
+            let Some(list) = list else { continue };
+            let left = list.split(',').filter(|s| !steps.iter().any(|x| x == s));
+            let left: Vec<String> = left.map(String::from).collect();
+            if left.is_empty() {
+                settled.push(m.id.clone());
+            }
+            m.about = about_checks(&left);
+        }
+        self.settle_failures(now, |m| settled.contains(&m.id))
+    }
+
+    /// The work of the run `run` got into the project: the errors of its merge are settled.
+    pub fn merge_passed(&mut self, run: &str, now: u64) -> usize {
+        let run = self.runs.iter().find(|r| r.id == run);
+        let Some(report) = run.and_then(|r| r.report.clone()).filter(|p| !p.is_empty()) else {
+            return 0;
+        };
+        self.settle_failures(now, |m| m.page.as_ref() == Some(&report))
+    }
+
     /// The messages from before « À traiter »: those read then were dealt with, as the badge and
     /// the dashboard counted them. Once. True: the workspace is to save.
     pub fn sort_former_inbox(&mut self) -> bool {
@@ -288,6 +351,47 @@ mod tests {
         assert_eq!(waiting(&ws).len(), 2);
         ws.inbox[0].settle(9);
         assert_eq!(waiting(&ws), one("e2", Why::Failure));
+    }
+
+    #[test]
+    fn a_failed_check_is_settled_once_all_its_steps_have_passed() {
+        let (mut ws, _) = space(&[]);
+        let about = |id: &str, steps: &[&str]| {
+            let steps: Vec<String> = steps.iter().map(|s| s.to_string()).collect();
+            InboxMsg { about: about_checks(&steps), ..msg(id, "erreur") }
+        };
+        ws.inbox = vec![about("deux", &["a", "b"]), about("autre", &["c"]), about("aucune", &[]), msg("e", "erreur")];
+        ws.inbox[1].project = "ailleurs".into();
+        let ok = |s: &str| vec![s.to_string()];
+        assert_eq!(ws.checks_passed("p", &ok("c"), 8), 0);
+        assert_eq!(ws.checks_passed("p", &ok("a"), 8), 0);
+        assert_eq!(waiting(&ws).len(), 4);
+        assert_eq!(ws.checks_passed("p", &ok("b"), 9), 1);
+        let m = &ws.inbox[0];
+        assert_eq!((m.settled_at, m.settled_alone, m.read), (9, true, true));
+        let left: Vec<String> = waiting(&ws).into_iter().map(|(id, _)| id).collect();
+        assert_eq!(left, ["autre", "aucune", "e"]);
+        // The person can still put it back.
+        ws.inbox[0].unsettle();
+        assert_eq!(waiting(&ws).len(), 4);
+    }
+
+    #[test]
+    fn a_merge_that_passes_settles_its_own_errors_only() {
+        let (mut ws, _) = space(&[]);
+        let mut failed = msg("e", "erreur");
+        failed.page = Some("rapport-1".into());
+        let mut other = msg("e2", "erreur");
+        other.page = Some("rapport-2".into());
+        ws.inbox = vec![failed, other, msg("e3", "erreur")];
+        ws.runs = vec![run("rapport-1"), RunRecord { id: "sans".into(), ..Default::default() }];
+        assert_eq!(ws.merge_passed("sans", 9), 0);
+        assert_eq!(ws.merge_passed("r", 9), 1);
+        assert!(ws.inbox[0].settled_alone && !ws.inbox[1].settled_alone);
+        // Settled by the person first: it stays said so.
+        ws.inbox[1].settle(5);
+        assert_eq!(ws.settle_failures(9, |m| m.id == "e2"), 0);
+        assert!(!ws.inbox[1].settled_alone);
     }
 
     fn run(report: &str) -> RunRecord {

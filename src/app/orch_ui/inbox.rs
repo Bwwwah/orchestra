@@ -7,6 +7,7 @@ mod asks;
 mod screen;
 mod security;
 mod settle;
+mod story;
 pub(in crate::app) use asks::AsksLook;
 pub(in crate::app) use screen::show_message;
 pub(in crate::app) use security::SecurityLook;
@@ -413,6 +414,23 @@ const DELETE_ARMED_SECS: f64 = 4.0;
 /// The ✕ of a question, in a right-to-left layout. A first click turns it into a red
 /// « Supprimer ? » for `DELETE_ARMED_SECS`; true when that one is clicked.
 pub(super) fn delete_question_button(ui: &mut egui::Ui, id: &str, t: &Tone) -> bool {
+    let hint = crate::tr!("Supprimer cette question", "Delete this question");
+    let again = crate::tr!(
+        "Cliquer encore pour supprimer la question : l'IA qui l'a posée ne recevra pas de réponse.",
+        "Click again to delete the question: the AI that asked it won't get an answer."
+    );
+    delete_asked_twice(ui, id, t, hint, again)
+}
+
+/// A ✕ that asks for a second click, for what `id` names: `hint` says what it deletes, `again`
+/// what the second click does.
+pub(super) fn delete_asked_twice(
+    ui: &mut egui::Ui,
+    id: &str,
+    t: &Tone,
+    hint: &str,
+    again: &str,
+) -> bool {
     let key = egui::Id::unique(("question-delete-armed", id));
     let now = ui.input(|i| i.time);
     let armed = ui
@@ -423,10 +441,7 @@ pub(super) fn delete_question_button(ui: &mut egui::Ui, id: &str, t: &Tone) -> b
         let sure = crate::tr!("Supprimer ?", "Delete?");
         let r = super::projects::chip(ui, sure, super::style::RED, egui::Sense::click());
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, sure));
-        let r = r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(crate::tr!(
-            "Cliquer encore pour supprimer la question : l'IA qui l'a posée ne recevra pas de réponse.",
-            "Click again to delete the question: the AI that asked it won't get an answer."
-        ));
+        let r = r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(again);
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_secs_f64(DELETE_ARMED_SECS));
         if r.clicked() {
@@ -441,7 +456,7 @@ pub(super) fn delete_question_button(ui: &mut egui::Ui, id: &str, t: &Tone) -> b
         t.tertiary,
         t.text,
         t.selected,
-        crate::tr!("Supprimer cette question", "Delete this question"),
+        hint,
     );
     if x.clicked() {
         ui.data_mut(|d| d.insert_temp(key, now));
