@@ -1637,6 +1637,22 @@ fn active_skills(
     out
 }
 
+/// How many skills the person chose are active in the project `id`: those that come with the AIs
+/// aside.
+fn active_count(s: &SkillAdd, installed: &[crate::skills::Skill], id: &str) -> usize {
+    active_skills(s, installed, id).iter().filter(|k| k.chosen).count()
+}
+
+/// The skills of a project, as its settings tell them in one line.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct SkillsLine {
+    /// « Automatique », or « Manuel ».
+    pub auto: bool,
+    pub active: usize,
+    /// The project's folder is on this computer: the screen Skills can open on it.
+    pub here: bool,
+}
+
 /// The names of `skills` and of their folders, in lower case.
 fn active_names(skills: &[crate::skills::overlap::Active]) -> std::collections::HashSet<String> {
     let folder = |p: &std::path::PathBuf| Some(p.file_name()?.to_string_lossy().to_lowercase());
@@ -1716,6 +1732,24 @@ impl NotesApp {
     pub(super) fn skills_for_teams(&self) -> Vec<String> {
         let installed = self.skills_seen.as_ref().map_or(&[][..], |(_, k)| k);
         names_for_teams(installed, &self.skill_add.added)
+    }
+
+    /// What the settings of the project `id` say of its skills, read again when they are older
+    /// than a few seconds.
+    pub(super) fn skills_line(&mut self, id: &str) -> SkillsLine {
+        let old = |(at, _): &(Instant, Vec<crate::skills::Skill>)| {
+            at.elapsed() >= Duration::from_secs(SKILLS_REFRESH_SECS)
+        };
+        if self.skills_seen.as_ref().is_some_and(old) {
+            self.skills_seen = None;
+        }
+        self.see_skills();
+        let installed = self.skills_seen.as_ref().map_or(&[][..], |(_, k)| k);
+        SkillsLine {
+            auto: self.skill_picker_of(id) == crate::skills::picker::Picker::Auto,
+            active: active_count(&self.skill_add, installed, id),
+            here: self.skill_add.projects.iter().any(|p| p.id == id),
+        }
     }
 
     /// The skills of Orchestra for the « … › Skills » menu of the project `page_id`, read again

@@ -21,7 +21,7 @@ mod assistants;
 mod collab;
 mod craft;
 mod import_export;
-mod members;
+pub(in crate::app) mod members;
 mod preferences;
 mod sessions;
 mod shortcuts;

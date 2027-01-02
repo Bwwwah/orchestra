@@ -64,7 +64,7 @@ pub(in crate::app) fn people(ws: &Workspace, me: &str, my_name: &str, my_role: R
 }
 
 /// What a role allows, in one line.
-fn what_it_does(role: Role) -> &'static str {
+pub(in crate::app) fn what_it_does(role: Role) -> &'static str {
     match role {
         Role::Admin => crate::tr!(
             "Manager : gère l'espace, fusionne et publie",
@@ -79,7 +79,7 @@ fn what_it_does(role: Role) -> &'static str {
     }
 }
 
-fn role_name(role: Role) -> String {
+pub(in crate::app) fn role_name(role: Role) -> String {
     crate::app::nav_column::capitalized(role.label())
 }
 

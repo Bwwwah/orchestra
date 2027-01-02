@@ -579,7 +579,7 @@ impl NotesApp {
     /// the name they collaborate under.
     fn mention_me(&self) -> Option<crate::mentions::Me> {
         if self.ws.whole_shared {
-            let id = super::members_ui::team_cx(&self.ctx, false).me;
+            let id = super::members_ui::my_id(&self.ctx);
             crate::mentions::Me::member(&id, &self.ws.space_members)
         } else {
             Some(crate::mentions::Me {

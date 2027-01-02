@@ -1135,10 +1135,7 @@ impl NotesApp {
             .map(|p| Choice {
                 id: p.id.clone(),
                 title: p.title.clone(),
-                active: active_skills(s, installed, &p.id)
-                    .iter()
-                    .filter(|k| k.chosen)
-                    .count(),
+                active: active_count(s, installed, &p.id),
             })
             .collect();
         let lessons = self.lessons_to_keep(ctx);

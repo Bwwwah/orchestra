@@ -1326,7 +1326,7 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
     ui.add_space(12.0);
     // The rest in tabs: the overview (where it stands, what is left, the sessions) is what
     // one comes for; the code and the pages are a click away.
-    let tabs = project_tabs(!cx.pr.members.is_empty(), cx.pr.is_code(), &cx.pr.modules());
+    let tabs = project_tabs(cx.pr.is_code(), &cx.pr.modules());
     let tab_key = tab_key(cx.page_id);
     let mut tab = tab_of(ui.ctx(), cx.page_id);
     // The outside view is part of « Code »; on its own only where there is no such tab.
@@ -1364,11 +1364,6 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
         ProjectTab::Code => code_tab::code_tab(ui, cx),
         ProjectTab::Pages => pages::pages_grid(ui, cx),
         ProjectTab::Review => code_tab::lone_review(ui, cx),
-        ProjectTab::Members => {
-            if super::members_ui::members_tab(ui, &cx.pr.members, &cx.team) {
-                cx.actions.push(Action::ManageMembers);
-            }
-        }
     }
     cx.msg.take()
 }
@@ -1474,7 +1469,6 @@ pub(super) enum ProjectTab {
     Pages,
     /// Never in the tab bar: the outside view of a project without « Code », from its menu.
     Review,
-    Members,
 }
 
 impl ProjectTab {
@@ -1486,22 +1480,18 @@ impl ProjectTab {
             ProjectTab::Code => crate::tr!("Code", "Code"),
             ProjectTab::Pages => crate::tr!("Pages", "Pages"),
             ProjectTab::Review => crate::tr!("Regard extérieur", "Outside view"),
-            ProjectTab::Members => crate::tr!("Membres", "Members"),
         }
     }
 }
 
-/// The tabs shown: « Code » only for a project with code (`code_views`); the members only
-/// for a project of a team space.
-pub(super) fn project_tabs(team: bool, code: bool, modules: &[Module]) -> Vec<ProjectTab> {
+/// The tabs shown: « Code » only for a project with code (`code_views`). The members are in the
+/// project's settings (`settings_panel::people`).
+pub(super) fn project_tabs(code: bool, modules: &[Module]) -> Vec<ProjectTab> {
     let mut v = vec![ProjectTab::Overview, ProjectTab::Ask, ProjectTab::Steps];
     if !code_views(code, modules).is_empty() {
         v.push(ProjectTab::Code);
     }
     v.push(ProjectTab::Pages);
-    if team {
-        v.push(ProjectTab::Members);
-    }
     v
 }
 
@@ -3291,32 +3281,19 @@ mod new_step_field_tests {
         assert!(h.query_by_label(NO_OPINION).is_none());
     }
 
-    /// « Membres »: the people with their role, the AIs with their
-    /// agent, in two cards.
+    /// The members are in the project's settings, no longer in a tab.
     #[test]
-    fn the_new_members_tab_lists_people_and_ais() {
-        let mut h = new_tab_harness(ProjectTab::Members);
-        h.state_mut().pr.members = vec![
-            crate::project::ProjectMember {
-                id: "a".into(),
-                name: "Ana".into(),
-                role: crate::team::Role::Admin,
-                ai: String::new(),
-            },
-            crate::project::ProjectMember {
-                id: "ia:Maison".into(),
-                name: "Maison".into(),
-                role: crate::team::Role::Member,
-                ai: "codex".into(),
-            },
-        ];
+    fn a_shared_project_has_no_members_tab() {
+        let mut h = new_tab_harness(ProjectTab::Overview);
+        h.state_mut().pr.members = vec![crate::project::ProjectMember {
+            id: "a".into(),
+            name: "Ana".into(),
+            role: crate::team::Role::Admin,
+            ai: String::new(),
+        }];
         h.run_steps(4);
-        let people = h.get_by_label("Humains").rect();
-        let ais = h.get_by_label("IA de l'espace").rect();
-        assert!(people.max.x < ais.min.x, "{people:?} {ais:?}");
-        h.get_by_label("manager");
-        h.get_by_label("Codex");
-        assert!(h.query_by_label("Gérer les membres…").is_none());
+        h.get_by_role_and_label(egui::Role::Tab, "Pages");
+        assert!(h.query_by_role_and_label(egui::Role::Tab, "Membres").is_none());
     }
 
     fn as_kanban(h: &Harness<S>) {
@@ -4817,13 +4794,10 @@ mod card_layout_tests {
         use ProjectTab::*;
         let mut pr = crate::project::Project::new("");
         pr.code = Some(true);
-        let tabs = |team, pr: &crate::project::Project| {
-            project_tabs(team, pr.is_code(), &pr.modules())
-        };
-        assert_eq!(tabs(false, &pr), [Overview, Ask, Steps, Code, Pages]);
+        let tabs = |pr: &crate::project::Project| project_tabs(pr.is_code(), &pr.modules());
+        assert_eq!(tabs(&pr), [Overview, Ask, Steps, Code, Pages]);
         pr.code = Some(false);
-        assert_eq!(tabs(false, &pr), [Overview, Ask, Steps, Pages]);
-        assert_eq!(tabs(true, &pr), [Overview, Ask, Steps, Pages, Members]);
+        assert_eq!(tabs(&pr), [Overview, Ask, Steps, Pages]);
         assert_eq!(ProjectTab::default(), Overview);
 
         use CodeView::{Flaws, Review, Versions};
