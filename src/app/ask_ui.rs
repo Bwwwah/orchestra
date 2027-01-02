@@ -29,7 +29,10 @@ use crate::sync::QUESTION_MAX;
 
 mod about;
 mod ai;
+pub mod onward;
 pub mod proposal;
+
+use proposal::Then;
 
 /// The list's width, and the conversation's widest.
 const LIST_W: f32 = 280.0;
@@ -101,6 +104,9 @@ struct Data<'a> {
     sessions: usize,
     /// The person only reads this space.
     reader: bool,
+    /// How many AIs can be asked for a debate here, and whether one is speaking in this one.
+    debaters: usize,
+    debating: &'a dyn Fn(&str) -> bool,
 }
 
 /// What a click asks, done once the screen is drawn.
@@ -129,19 +135,28 @@ pub(super) enum Act {
     Tasks(String),
     /// This step of a project, opened there.
     Step(String, String),
-    /// What the person made of the tasks proposed in exchange `at` of a conversation; `add`:
-    /// those ticked join the project.
+    /// What the person made of the tasks proposed in exchange `at` of a conversation, and what
+    /// to do `then`.
     Proposal {
         chat: String,
         at: usize,
         proposal: Box<proposal::Proposal>,
-        add: bool,
+        then: proposal::Then,
     },
     /// The tasks just added from that exchange are taken away again.
     UndoTasks {
         chat: String,
         at: usize,
     },
+    /// The debate just opened from that exchange is taken back.
+    UndoDebate {
+        chat: String,
+        at: usize,
+    },
+    /// This debate, on its screen.
+    Debate(String),
+    /// The mockups of this step of a project, side by side.
+    Mockups(String, String),
     Terminal(String),
     /// The AI and model of a conversation (`chat`), or of the project's next one (« »).
     Ai {
@@ -1462,6 +1477,8 @@ impl NotesApp {
             effort: &|pid| self.project_saving(pid),
             sessions: sessions.map_or(0, Vec::len),
             reader: self.reads_only(),
+            debaters: self.debate_ais().len(),
+            debating: &|id| self.debates.answering(id),
         })
     }
 
@@ -1471,9 +1488,9 @@ impl NotesApp {
         self.ws.whole_shared && Role::from_key(&crate::space::current().role) == Some(Role::Reader)
     }
 
-    /// What exchange `at` of conversation `chat` proposes is now `p`; `add`: the tasks ticked
-    /// join their project.
-    fn set_proposal(&mut self, chat: &str, at: usize, p: proposal::Proposal, add: bool) {
+    /// What exchange `at` of conversation `chat` proposes is now `p`, and what was asked `then`
+    /// is done.
+    fn set_proposal(&mut self, chat: &str, at: usize, p: proposal::Proposal, then: Then) {
         let reader = self.reads_only();
         self.chats();
         let chats = self.ai.chats.as_mut();
@@ -1484,11 +1501,15 @@ impl NotesApp {
             return;
         };
         e.proposal = p;
-        if !add {
-            return self.ai.chats_typed();
-        }
-        match proposal::add(&mut self.ws, c, at, reader, crate::model::now_ms()) {
-            Ok(_) => {
+        let (ws, now) = (&mut self.ws, crate::model::now_ms());
+        let done = match then {
+            Then::Nothing => return self.ai.chats_typed(),
+            Then::Add => proposal::add(ws, c, at, reader, now).map(|_| ()),
+            Then::Draw => onward::draw(ws, c, at, reader, now).map(|_| ()),
+            Then::Debate => onward::debate(ws, c, at, reader).map(|_| ()),
+        };
+        match done {
+            Ok(()) => {
                 self.dirty_since.get_or_insert_with(Instant::now);
             }
             Err(why) => self.fail(why),
@@ -1619,8 +1640,21 @@ impl NotesApp {
                 chat,
                 at,
                 proposal,
-                add,
-            } => self.set_proposal(&chat, at, *proposal, add),
+                then,
+            } => self.set_proposal(&chat, at, *proposal, then),
+            Act::Debate(id) => self.show_debate(id),
+            Act::Mockups(project, step) => self.show_mockups(&project, &step),
+            Act::UndoDebate { chat, at } => {
+                self.chats();
+                let speaking = |id: &str| self.debates.answering(id);
+                let chats = self.ai.chats.as_mut();
+                if let Some(c) = chats.and_then(|all| all.get_mut(&chat))
+                    && onward::undo_debate(&mut self.ws, c, at, speaking)
+                {
+                    self.dirty_since.get_or_insert_with(Instant::now);
+                    self.save_chats();
+                }
+            }
             Act::UndoTasks { chat, at } => {
                 self.chats();
                 let chats = self.ai.chats.as_mut();

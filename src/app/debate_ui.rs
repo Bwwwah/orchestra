@@ -979,7 +979,7 @@ impl NotesApp {
     }
 
     /// The AIs that can be asked here.
-    fn debate_ais(&self) -> Vec<Ai> {
+    pub(super) fn debate_ais(&self) -> Vec<Ai> {
         let space = crate::space::current();
         askable(&self.ais.plugged(), |k| space.may_run(k))
     }
@@ -1196,6 +1196,11 @@ impl NotesApp {
 }
 
 impl Debates {
+    /// An AI is speaking in debate `id`.
+    pub(super) fn answering(&self, id: &str) -> bool {
+        self.jobs.iter().any(|j| j.debate == id)
+    }
+
     /// Shows debate `id`, or the list: what was being typed for another one is forgotten.
     fn show(&mut self, id: Option<String>) {
         self.open = id;

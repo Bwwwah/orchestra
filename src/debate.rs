@@ -308,6 +308,11 @@ impl Debate {
         }
     }
 
+    /// An AI spoke in it, or the person decided: it can no longer be taken back.
+    pub fn begun(&self) -> bool {
+        self.status != Status::Debating || !self.arguments.is_empty() || self.synthesis.is_some()
+    }
+
     /// What `side` said in `round`.
     pub fn argument(&self, round: u32, side: Side) -> Option<&Argument> {
         self.arguments

@@ -18,6 +18,9 @@ struct S {
     no_web: std::collections::HashSet<String>,
     sessions: usize,
     reader: bool,
+    debaters: usize,
+    /// The debate an AI is speaking in.
+    speaking: String,
 }
 
 fn exchange(q: &str, a: &str) -> SavedExchange {
@@ -72,6 +75,8 @@ fn space() -> (S, [String; 3]) {
         no_web: Default::default(),
         sessions: 0,
         reader: false,
+        debaters: 2,
+        speaking: String::new(),
     };
     (s, [site, atelier, page])
 }
@@ -97,6 +102,8 @@ fn harness(s: S, w: f32, h: f32) -> Harness<'static, S> {
                 effort: &|_| Default::default(),
                 sessions: s.sessions,
                 reader: s.reader,
+                debaters: s.debaters,
+                debating: &|id| s.speaking == id,
             };
             let act = if s.board {
                 card(ui, &mut s.state, &data)
@@ -110,13 +117,26 @@ fn harness(s: S, w: f32, h: f32) -> Harness<'static, S> {
                     chat,
                     at,
                     proposal,
-                    add,
+                    then,
                 }) => {
                     let c = s.chats.get_mut(&chat).unwrap();
                     c.exchanges[at].proposal = *proposal;
-                    if add {
-                        proposal::add(&mut s.ws, c, at, s.reader, now).unwrap();
+                    match then {
+                        Then::Nothing => {}
+                        Then::Add => {
+                            proposal::add(&mut s.ws, c, at, s.reader, now).unwrap();
+                        }
+                        Then::Draw => {
+                            onward::draw(&mut s.ws, c, at, s.reader, now).unwrap();
+                        }
+                        Then::Debate => {
+                            onward::debate(&mut s.ws, c, at, s.reader).unwrap();
+                        }
                     }
+                }
+                Some(Act::UndoDebate { chat, at }) => {
+                    let c = s.chats.get_mut(&chat).unwrap();
+                    assert!(onward::undo_debate(&mut s.ws, c, at, |_| false));
                 }
                 Some(Act::UndoTasks { chat, at }) => {
                     let c = s.chats.get_mut(&chat).unwrap();
@@ -166,6 +186,8 @@ fn data(s: &S) -> Data<'_> {
         effort: &|_| Default::default(),
         sessions: s.sessions,
         reader: s.reader,
+        debaters: s.debaters,
+        debating: &|_| false,
     }
 }
 
@@ -1250,6 +1272,126 @@ fn the_tasks_of_a_question_without_a_project_ask_which_one() {
         assert_eq!(steps(&h, &atelier).len(), 3);
         h.get_by_label("3 tâches ajoutées au projet Atelier");
     }
+}
+
+/// The same, in a space with the usual teams, the first task (a button) wanted all the same.
+fn on_a_screen(w: f32) -> (Harness<'static, S>, String) {
+    let (mut h, [site, ..]) = proposing("c1", None, w);
+    let s = h.state_mut();
+    s.ws.teams = crate::teams::defaults();
+    s.chats.get_mut("c1").unwrap().exchanges[0].proposal.tasks[0].keep = Some(true);
+    h.run_steps(4);
+    (h, site)
+}
+
+fn has(h: &Harness<'static, S>, button: &str) -> bool {
+    h.query_by_role_and_label(egui::Role::Button, button).is_some()
+}
+
+#[test]
+fn the_tasks_wait_for_a_drawing_taken_back_by_a_click() {
+    for w in [1300.0, 420.0] {
+        let (mut h, site) = on_a_screen(w);
+        h.get_by_label_contains("pour 3 maquettes");
+        for name in ["Ajouter les 3 tâches", "Dessiner d'abord", "Lancer un débat"] {
+            let r = h.get_by_role_and_label(egui::Role::Button, name).rect();
+            assert!(r.right() <= w, "{name}: {r:?}");
+        }
+        click(&mut h, "Dessiner d'abord");
+        assert_eq!(steps(&h, &site).len(), 5);
+        h.get_by_label_contains("4 tâches ajoutées au projet Site. L'équipe Design passe en premier");
+        // The link leads to the step to start.
+        let design = steps(&h, &site)[1].clone();
+        assert_eq!(design.title, "Export : dessiner l'écran");
+        click(&mut h, &design.title);
+        let opened = Act::Step(site.clone(), design.id.clone());
+        assert_eq!(h.state_mut().act.take(), Some(opened));
+        click(&mut h, "Annuler");
+        assert_eq!(steps(&h, &site).len(), 1);
+        assert!(has(&h, "Dessiner d'abord"));
+    }
+}
+
+#[test]
+fn the_mockups_received_lead_to_their_comparison() {
+    let (mut h, site) = on_a_screen(1300.0);
+    click(&mut h, "Dessiner d'abord");
+    let design = steps(&h, &site)[1].id.clone();
+    assert!(!has(&h, "Voir le choix"));
+    let pr = h.state_mut().ws.page_mut(&site).unwrap();
+    pr.project.as_mut().unwrap().await_choice(&design, "ailleurs");
+    h.run_steps(4);
+    h.get_by_label("Des maquettes attendent ton choix.");
+    assert!(!has(&h, "Annuler"), "it has begun");
+    click(&mut h, "Voir le choix");
+    assert_eq!(h.state_mut().act.take(), Some(Act::Mockups(site, design)));
+}
+
+#[test]
+fn a_debate_is_opened_followed_or_taken_back_from_the_answer() {
+    let (mut h, site) = on_a_screen(1300.0);
+    click(&mut h, "Lancer un débat");
+    let id = h.state().ws.debates[0].id.clone();
+    assert_eq!(h.state().chats.get("c1").unwrap().debate, id);
+    assert_eq!(data(h.state()).rows(Some(&site))[0].foot, "débat ouvert");
+    assert!(!has(&h, "Lancer un débat"), "one at a time");
+    click(&mut h, "Ouvrir le débat");
+    assert_eq!(h.state_mut().act.take(), Some(Act::Debate(id.clone())));
+
+    // An AI is speaking: it can't be taken back any more.
+    h.state_mut().speaking = id;
+    h.run_steps(4);
+    h.get_by_label("Débat sur cette idée : en débat");
+    h.state_mut().speaking.clear();
+    h.run_steps(4);
+    // The first « Annuler » is the card's, which turns the tasks down.
+    let undo = h.get_all_by_role_and_label(egui::Role::Button, "Annuler");
+    undo.last().unwrap().click();
+    h.run_steps(24);
+    assert!(h.state().chats.get("c1").unwrap().debate.is_empty());
+    assert!(has(&h, "Lancer un débat"));
+
+    // Given up later: where it ended is said, and another one can be opened.
+    click(&mut h, "Lancer un débat");
+    h.state_mut().ws.debates[1].decide(false).unwrap();
+    h.run_steps(4);
+    h.get_by_label("Débat sur cette idée : abandonnée");
+    assert!(has(&h, "Lancer un débat"));
+}
+
+#[test]
+fn a_way_on_that_makes_no_sense_is_not_shown() {
+    let (mut h, _) = on_a_screen(1300.0);
+    // A single AI has nobody to debate with.
+    h.state_mut().debaters = 1;
+    h.run_steps(4);
+    assert!(has(&h, "Dessiner d'abord") && !has(&h, "Lancer un débat"));
+    // The task about a button left out, no screen is left to draw.
+    h.get_by_role_and_label(egui::Role::CheckBox, "Export : ajouter le bouton PDF")
+        .click();
+    h.run_steps(24);
+    assert!(!has(&h, "Dessiner d'abord"));
+    assert!(h.query_by_label_contains("abonnement").is_none());
+
+    // Shown, but not for who can't add anything.
+    let (mut h, site) = on_a_screen(1300.0);
+    h.state_mut().reader = true;
+    h.run_steps(4);
+    click(&mut h, "Dessiner d'abord");
+    click(&mut h, "Lancer un débat");
+    assert_eq!(steps(&h, &site).len(), 1);
+    assert!(h.state().ws.debates.is_empty());
+}
+
+#[test]
+fn a_question_without_a_project_can_be_debated_but_not_drawn() {
+    let (mut h, [_, atelier, _]) = proposing("c2", Some(NO_PROJECT), 1300.0);
+    h.state_mut().ws.teams = crate::teams::defaults();
+    h.run_steps(4);
+    click(&mut h, "Dessiner d'abord");
+    assert!(steps(&h, &atelier).is_empty());
+    click(&mut h, "Lancer un débat");
+    assert_eq!(h.state().ws.debates[0].project, "");
 }
 
 #[test]

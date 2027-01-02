@@ -1,6 +1,7 @@
 //! The tasks an answer proposes (`sync::proposed`), in a violet card under it: each with its
 //! box, its title, its team and its details, all of which the person can change. Nothing joins a
-//! project without a click. Once they are added, the card gives way to the links to them.
+//! project without a click. Once they are added, the card gives way to the links to them. They
+//! can also be drawn first, or the idea debated (onward.rs).
 //!
 //! What was proposed, changed and added is kept with the exchange (`SavedExchange::proposal`).
 
@@ -51,6 +52,28 @@ pub struct Proposal {
     pub project: String,
     /// Added or turned down: the card is folded.
     pub closed: bool,
+    /// « Dessiner d'abord »: the Design team's step, which the tasks added with it wait for
+    /// (empty: none), and when.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub design: String,
+    #[serde(skip_serializing_if = "crate::app::ask_ui::onward::never")]
+    pub drawn: u64,
+    /// « Lancer un débat »: the debate opened on the idea (`Debate::id`; empty: none).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub debate: String,
+}
+
+/// What a click on the card asks, once what the person changed is kept.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Then {
+    #[default]
+    Nothing,
+    /// The tasks ticked join their project.
+    Add,
+    /// The same, after a mockup.
+    Draw,
+    /// The idea is debated.
+    Debate,
 }
 
 impl Proposal {
@@ -78,17 +101,23 @@ impl Proposal {
     }
 
     /// The steps added last, to take away again at `now`; none once it is too late, or once one
-    /// of them is gone, begun or finished.
+    /// of them is gone, begun or finished. Those that wait for a mockup have no time limit.
     fn undoable(&self, pr: &Project, now: u64) -> Vec<String> {
         let last = self.tasks.iter().map(|t| t.added).max().unwrap_or_default();
-        if last == 0 || now.saturating_sub(last) > UNDO_MS {
+        let drawing = self.drawn == last;
+        if last == 0 || !drawing && now.saturating_sub(last) > UNDO_MS {
             return vec![];
         }
         let batch = self.tasks.iter().filter(|t| t.added == last);
-        let ids: Vec<String> = batch.map(|t| t.step.clone()).collect();
+        let mut ids: Vec<String> = batch.map(|t| t.step.clone()).collect();
+        if drawing && !ids.contains(&self.design) {
+            ids.push(self.design.clone());
+        }
         let still = |id: &String| {
             let s = pr.steps.iter().find(|s| s.id == *id);
-            s.is_some_and(|s| s.status == StepStatus::Todo && s.held_by.is_empty())
+            // Once its mockups came, a step is to do again, but it was begun.
+            let new = |s: &Step| s.held_by.is_empty() && s.mockups.is_none() && !s.awaiting_merge();
+            s.is_some_and(|s| s.status == StepStatus::Todo && new(s))
         };
         if ids.iter().all(still) { ids } else { vec![] }
     }
@@ -122,27 +151,28 @@ fn twin<'a>(pr: &'a Project, title: &str) -> Option<&'a Step> {
 }
 
 /// Whether `t` is to be added to `pr`, when it isn't yet.
-fn ticked(t: &Task, pr: Option<&Project>) -> bool {
+pub(super) fn ticked(t: &Task, pr: Option<&Project>) -> bool {
     let free = || pr.is_none_or(|pr| twin(pr, &t.title).is_none());
     t.step.is_empty() && t.keep.unwrap_or_else(free)
 }
 
 /// The project the tasks `p` proposed in a conversation on `about` go to: its own, else the one
 /// chosen. None: still to choose.
-fn target<'a>(ws: &'a Workspace, about: &str, p: &Proposal) -> Option<&'a Page> {
+pub(super) fn target<'a>(ws: &'a Workspace, about: &str, p: &Proposal) -> Option<&'a Page> {
     let chosen = || ws.page(&p.project).filter(|x| x.project.is_some());
     ws.project_of(about).or_else(chosen).filter(|x| !x.trashed)
 }
 
-/// Why nothing can be added to `pr`, if so. `reader`: the person only reads this space.
-fn refusal(pr: &Project, reader: bool) -> Option<&'static str> {
+/// Why nothing can be added to `pr` (None: no project chosen yet), if so. `reader`: the person
+/// only reads this space.
+pub(super) fn refusal(pr: Option<&Project>, reader: bool) -> Option<&'static str> {
     if reader {
         return Some(crate::tr!(
             "Tu es lecteur dans cet espace : tu ne peux pas y ajouter de tâches.",
             "You are a reader in this space: you can't add tasks to it."
         ));
     }
-    pr.read_only.then_some(crate::tr!(
+    pr.is_some_and(|pr| pr.read_only).then_some(crate::tr!(
         "Ce projet est en lecture seule : rien ne peut y être ajouté.",
         "This project is read-only: nothing can be added to it."
     ))
@@ -163,7 +193,7 @@ pub(in crate::app) fn add(
     let teams = ws.teams.clone();
     let page = ws.page_mut(&id).ok_or_else(gone)?;
     let pr = page.project.as_mut().ok_or_else(gone)?;
-    if let Some(why) = refusal(pr, reader) {
+    if let Some(why) = refusal(Some(pr), reader) {
         return Err(why.into());
     }
     // Chosen before any is added: the first one isn't the twin of the next.
@@ -203,10 +233,21 @@ pub(in crate::app) fn undo(ws: &mut Workspace, c: &mut SavedChat, at: usize, now
         return 0;
     };
     let ids = p.undoable(pr, now);
+    let groups: BTreeSet<String> = {
+        let mine = pr.steps.iter().filter(|s| ids.contains(&s.id));
+        mine.filter_map(|s| s.group_id.clone()).collect()
+    };
     for id in &ids {
         pr.remove_step(id);
     }
+    for g in &groups {
+        pr.remove_empty_group(g);
+    }
     if !ids.is_empty() {
+        if ids.contains(&p.design) {
+            p.design.clear();
+            p.drawn = 0;
+        }
         page.touch();
         for t in p.tasks.iter_mut().filter(|t| ids.contains(&t.step)) {
             t.step.clear();
@@ -225,11 +266,13 @@ pub(super) fn show(ui: &mut egui::Ui, c: &SavedChat, at: usize, data: &Data) -> 
     if p.is_empty() {
         return None;
     }
-    if p.closed {
+    let act = if p.closed {
         folded(ui, c, at, p, data)
     } else {
         card(ui, c, at, p, data)
-    }
+    };
+    let debated = onward::debated(ui, c, at, data);
+    act.or(debated)
 }
 
 /// « Ajouter les 3 tâches ».
@@ -244,10 +287,10 @@ fn add_label(n: usize) -> String {
 /// « Je propose 3 tâches »: those not added yet, to change and to tick.
 fn card(ui: &mut egui::Ui, c: &SavedChat, at: usize, p: &Proposal, data: &Data) -> Option<Act> {
     let mut next = p.clone();
-    let mut add = false;
+    let mut then = Then::Nothing;
     let page = target(data.ws, &c.project, p);
     let pr = page.and_then(|x| x.project.as_ref());
-    let why = pr.and_then(|pr| refusal(pr, data.reader));
+    let why = refusal(pr, data.reader);
     let frame = kit::card_frame()
         .fill(palette::AI_CARD)
         .stroke(egui::Stroke::new(1.0, palette::AI_BORDER));
@@ -270,6 +313,7 @@ fn card(ui: &mut egui::Ui, c: &SavedChat, at: usize, p: &Proposal, data: &Data) 
         if let Some(why) = why {
             words(ui, why, typo::text(13.0), palette::BLOCKED);
         }
+        let ways = onward::Ways::of(&next, pr, data);
         ui.horizontal_wrapped(|ui| {
             let chosen = || next.tasks.iter().filter(|t| ticked(t, pr));
             let titled = chosen().all(|t| !t.title.trim().is_empty());
@@ -286,18 +330,24 @@ fn card(ui: &mut egui::Ui, c: &SavedChat, at: usize, p: &Proposal, data: &Data) 
                 crate::tr!("Une tâche n'a pas de titre", "A task has no title")
             };
             let button = ui.add_enabled_ui(ready, button).inner;
-            add = button.on_disabled_hover_text(wants).clicked();
+            if button.on_disabled_hover_text(wants).clicked() {
+                then = Then::Add;
+            }
+            if let Some(way) = ways.buttons(ui, (!ready).then_some(wants), why) {
+                then = way;
+            }
             let cancel = crate::tr!("Annuler", "Cancel");
             if kit::button(ui, cancel, false).clicked() {
                 next.closed = true;
             }
         });
+        ways.cost(ui);
     });
-    (add || next != *p).then(|| Act::Proposal {
+    (then != Then::Nothing || next != *p).then(|| Act::Proposal {
         chat: c.id.clone(),
         at,
         proposal: Box::new(next),
-        add,
+        then,
     })
 }
 
@@ -490,13 +540,26 @@ fn folded(ui: &mut egui::Ui, c: &SavedChat, at: usize, p: &Proposal, data: &Data
         );
         words(ui, said, typo::text(13.0), palette::TEXT_FAINT);
     } else {
-        let (n, s) = (added.len(), crate::i18n::plural(added.len()));
+        // The step of the Design team comes first, whether it was among those proposed or not.
+        let mut links: Vec<(&str, &str)> = vec![];
+        if !p.design.is_empty() {
+            let drawing = added.iter().find(|t| t.step == p.design);
+            let title = drawing.map_or(crate::tr!("Maquette", "Mockup"), |t| &t.title);
+            links.push((&p.design, title));
+        }
+        let others = added.iter().filter(|t| t.step != p.design);
+        links.extend(others.map(|t| (t.step.as_str(), t.title.as_str())));
+        let (n, s) = (links.len(), crate::i18n::plural(links.len()));
         let name = data.name(&p.project).unwrap_or_default();
         let said = crate::trf!(
             "{n} tâche{s} ajoutée{s} au projet {name}",
             "{n} task{s} added to the project {name}"
         );
-        let undoable = pr.filter(|pr| refusal(pr, data.reader).is_none());
+        let said = match pr.and_then(|pr| onward::drawing(p, pr)) {
+            Some(first) => format!("{said}. {first}"),
+            None => said,
+        };
+        let undoable = pr.filter(|pr| refusal(Some(pr), data.reader).is_none());
         let undoable = undoable.map(|pr| p.undoable(pr, crate::model::now_ms()));
         if undoable.is_some_and(|ids| !ids.is_empty()) {
             if kit::done_message(ui, &said) {
@@ -506,10 +569,10 @@ fn folded(ui: &mut egui::Ui, c: &SavedChat, at: usize, p: &Proposal, data: &Data
         } else {
             words(ui, &said, typo::text(13.0), palette::DONE);
         }
-        for t in added {
-            let step = pr.and_then(|pr| pr.steps.iter().find(|s| s.id == t.step));
+        for (id, title) in links {
+            let step = pr.and_then(|pr| pr.steps.iter().find(|s| s.id == id));
             let Some(step) = step else {
-                let gone = crate::trf!("{} (supprimée)", "{} (deleted)", t.title);
+                let gone = crate::trf!("{title} (supprimée)", "{title} (deleted)");
                 words(ui, &gone, typo::text(13.0), palette::TEXT_FAINT);
                 continue;
             };
@@ -524,6 +587,11 @@ fn folded(ui: &mut egui::Ui, c: &SavedChat, at: usize, p: &Proposal, data: &Data
                 .clicked()
             {
                 act = Some(Act::Step(p.project.clone(), step.id.clone()));
+            }
+            if step.id == p.design
+                && crate::app::mockup_choice::received(ui, &p.project, step)
+            {
+                act = Some(Act::Mockups(p.project.clone(), step.id.clone()));
             }
         }
     }
@@ -543,7 +611,7 @@ fn folded(ui: &mut egui::Ui, c: &SavedChat, at: usize, p: &Proposal, data: &Data
                     closed: false,
                     ..p.clone()
                 }),
-                add: false,
+                then: Then::Nothing,
             });
         }
     }

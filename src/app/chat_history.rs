@@ -472,6 +472,9 @@ mod tests {
             }],
             project: "p1".into(),
             closed: true,
+            design: "s1".into(),
+            drawn: 5,
+            debate: "d1".into(),
         };
         c.get_mut(&id).unwrap().exchanges[0].proposal = mine.clone();
         // A reply carries the thread on, which knows nothing of them.

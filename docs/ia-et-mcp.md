@@ -91,6 +91,18 @@ La carte « Je propose 3 tâches » (`src/app/ask_ui/proposal.rs`) les montre so
 - pour une question sans projet, la personne choisit où les mettre. Une page hors projet n'en
   propose pas.
 
+Deux autres suites sont sur la même carte (`src/app/ask_ui/onward.rs`). Aucune ne lance une IA :
+la personne lance elle-même la tâche ou le premier tour, et la carte dit ce que cela coûtera.
+
+- « Dessiner d'abord » ajoute les tâches cochées dans un même groupe, derrière une tâche de
+  l'équipe Design qui reçoit la question et la réponse. Les autres attendent le choix de la
+  maquette. Les maquettes reçues s'affichent aussi dans la conversation, avec le lien vers la
+  comparaison. Le bouton n'apparaît que si une tâche cochée parle d'un écran.
+- « Lancer un débat » ouvre un débat avec l'idée, l'avis déjà donné et les tâches proposées. Le
+  bouton n'apparaît que si deux IA peuvent débattre.
+- « Annuler » reste possible tant que rien n'a commencé, sans limite de temps. Un débat annulé
+  reste dans la liste comme abandonné : effacé, il reviendrait d'une autre copie.
+
 Ce qui est proposé, changé et ajouté est gardé avec la conversation, dans `conversations.json`.
 
 ### L'état du projet raccourci
