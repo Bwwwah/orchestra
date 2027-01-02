@@ -228,6 +228,19 @@ impl Versions {
         self.state(folder, ctx)?.ok()?.last_tag
     }
 
+    /// How many files of the folder's repository are changed and not saved (0 until it is
+    /// read, or for a folder that isn't one).
+    pub(super) fn changed_count(&mut self, folder: &str, ctx: &egui::Context) -> usize {
+        let folder = folder.trim();
+        if folder.is_empty() {
+            return 0;
+        }
+        match self.state(folder, ctx) {
+            Some(Ok(s)) => s.changes.len(),
+            _ => 0,
+        }
+    }
+
     /// The folder's `n` last commits, newest first; none until its repository is read, or for
     /// a folder that isn't one.
     pub(super) fn last_commits(
@@ -577,12 +590,12 @@ impl Card<'_> {
     }
 }
 
-/// From this width the Versions tab puts its two cards side by side.
+/// From this width the versions put their two cards side by side.
 const SPLIT_W: f32 = 640.0;
 /// Between those two cards.
 const SPLIT_GAP: f32 = 16.0;
 
-/// The Versions tab (drawn in `as_kit_cards`): once the repository is read and has commits,
+/// The versions of the « Code » tab (drawn in `as_kit_cards`): once the repository is read and has commits,
 /// the changes, the branch and the commit message in a card on the left, the history in a
 /// card on the right; a single card otherwise, or on a narrow page. `prefer`: the agent that
 /// worked on the project last.
@@ -688,7 +701,7 @@ pub(super) fn versions_tab(
     });
 }
 
-/// The Versions tab's two cards side by side, ending on the same line: « Modifications »
+/// The versions' two cards side by side, ending on the same line: « Modifications »
 /// (where the repository stands, the branch, the actions or the message being written, the
 /// branches) on the left, « Historique » (the last commits) on the right.
 fn split_cards(

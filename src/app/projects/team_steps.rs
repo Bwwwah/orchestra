@@ -180,7 +180,7 @@ pub(super) fn steps_tab(ui: &mut egui::Ui, cx: &mut Cx) {
             teams: &cx.teams,
             sessions: &cx.step_sessions,
             me: &cx.team.me,
-            versions: project_tabs(false, &cx.pr.modules()).contains(&ProjectTab::Versions),
+            versions: code_views(cx.pr.is_code(), &cx.pr.modules()).contains(&CodeView::Versions),
             debates: cx.debates,
             busy: if ro { vec![] } else { cx.ai.preparing(page_id) },
             selectable: vec![],
@@ -230,11 +230,7 @@ pub(super) fn steps_tab(ui: &mut egui::Ui, cx: &mut Cx) {
             set_mode(ui.ctx(), page_id, Mode::List);
         }
         Some(Asked::Team(id, team)) => change_team(ui, page_id, cx.pr, &cx.teams, &id, team),
-        Some(Asked::Changes) => {
-            let key = egui::Id::unique(("project-tab", page_id));
-            ui.data_mut(|d| d.insert_temp(key, ProjectTab::Versions));
-            ui.ctx().request_repaint();
-        }
+        Some(Asked::Changes) => show_code(ui.ctx(), page_id, CodeView::Versions),
         Some(Asked::Compare(design)) => {
             cx.actions.push(Action::ShowMockups(page_id.to_string(), design));
         }

@@ -147,8 +147,8 @@ fn module_texts(module: Module) -> (&'static str, &'static str) {
         Module::Git => (
             crate::tr!("Git", "Git"),
             crate::tr!(
-                "Les onglets Versions et Veille CVE, et la veille automatique.",
-                "The Versions and CVE watch tabs, and the automatic watch."
+                "Versions et Failles dans l'onglet Code, et la veille automatique.",
+                "Versions and Vulnerabilities in the Code tab, and the automatic watch."
             ),
         ),
         Module::Terminal => (
@@ -174,7 +174,7 @@ fn module_texts(module: Module) -> (&'static str, &'static str) {
         ),
         Module::Versions => (
             crate::tr!("Versions", "Versions"),
-            crate::tr!("L'onglet Versions.", "The Versions tab."),
+            crate::tr!("Versions, dans l'onglet Code.", "Versions, in the Code tab."),
         ),
         Module::Craft => (
             crate::tr!("Apps Craft", "Crafting Apps"),
@@ -191,7 +191,7 @@ fn module_rows(ui: &mut egui::Ui, pr: &mut Project, t: &Tone, l: &Look) {
     let git = pr.has_module(Module::Git);
     for module in Module::ALL {
         let (name, what) = module_texts(module);
-        // The Versions tab only comes with Git (`project_tabs`): off without it.
+        // The versions only come with Git (`code_views`): off without it.
         let needs_git = module == Module::Versions && !git;
         let mut on = !needs_git && pr.has_module(module);
         let what = if needs_git {

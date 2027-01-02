@@ -33,6 +33,8 @@ struct Around {
 enum Ask {
     Review,
     Fill,
+    /// The outside view of a project without a « Code » tab.
+    OutsideView,
     ReadSkills,
     /// An AI opened in the project's folder, with this model (empty: its own default).
     OpenAi(crate::auto::Agent, String),
@@ -59,6 +61,13 @@ fn rows(m: &mut Menu, page: &mut Page, x: &Around) -> Option<Ask> {
     let updated = page.updated;
     let pr = page.project.as_mut()?;
     ai_rows(m, pr, x, &mut ask);
+    // With code, the outside view is in the « Code » tab. Read-only: only one to read.
+    if code_views(pr.is_code(), &pr.modules()).is_empty()
+        && (!pr.read_only || pr.review.is_some())
+        && m.item(Item::new(crate::tr!("Regard extérieur", "Outside view")).icon(Icon::Search))
+    {
+        ask = Some(Ask::OutsideView);
+    }
     m.separator();
     visibility_rows(m, pr, &mut ask);
     m.sub(
@@ -361,6 +370,12 @@ impl NotesApp {
         match ask {
             None => {}
             Some(Ask::Review) => review = true,
+            Some(Ask::OutsideView) => {
+                super::show_review(&ctx, id);
+                if !on_page {
+                    actions.push(Action::Open(own()));
+                }
+            }
             Some(Ask::Fill) => {
                 let folder = self.ws.page(id).and_then(|p| p.project.as_ref()).map(|p| p.folder.trim().to_string());
                 let prefer = self.agents.by_project.get(id).and_then(|l| l.first()).map(|s| s.tool);
@@ -549,6 +564,22 @@ mod tests {
         click(&mut h, "Visibilité : Privé");
         click(&mut h, "Partagé");
         assert_eq!(h.state().asked, [Ask::Share(true)]);
+    }
+
+    /// A project without code has no « Code » tab: its outside view opens from here.
+    #[test]
+    fn the_outside_view_of_a_project_without_code_opens_from_the_menu() {
+        assert!(!seen(&opened(|_| {}), "Regard extérieur"), "in the « Code » tab");
+        let without = |s: &mut Tested| s.page.project.as_mut().unwrap().code = Some(false);
+        let mut h = opened(without);
+        click(&mut h, "Regard extérieur");
+        assert_eq!(h.state().asked, [Ask::OutsideView]);
+        // Read-only: still readable when there is one, nothing to ask for otherwise.
+        let h = opened(|s| {
+            without(s);
+            s.page.project.as_mut().unwrap().read_only = true;
+        });
+        assert!(!seen(&h, "Regard extérieur"));
     }
 
     /// They have their own panel (`settings_panel`): the menu closes.

@@ -112,6 +112,34 @@ pub(super) fn last_result(folder: &str) -> Option<(u64, Vec<Finding>)> {
     Some((*at, important(&all_findings(reports))))
 }
 
+/// How many vulnerabilities the last check of `folder` found, whatever their level (0
+/// before the first one).
+pub(super) fn known_count(folder: &str) -> usize {
+    let b = book().lock_or_recover();
+    let last = b.get(folder).and_then(|e| e.last.as_ref());
+    last.map_or(0, |(_, reports)| all_findings(reports).len())
+}
+
+/// As if a check of `folder` had just found `n` vulnerabilities.
+#[cfg(test)]
+pub(super) fn found_for_test(folder: &str, n: usize) {
+    let finding = |i: usize| Finding {
+        id: format!("CVE-{i}"),
+        package: "p".into(),
+        version: "1".into(),
+        title: String::new(),
+        severity: Severity::Low,
+        fix: None,
+        url: None,
+    };
+    let report = EcoReport {
+        eco: crate::audit::Eco::Cargo,
+        result: Ok((0..n).map(finding).collect()),
+    };
+    let mut b = book().lock_or_recover();
+    b.entry(folder.to_string()).or_default().last = Some((1, vec![report]));
+}
+
 /// Whether a check of `folder` is running.
 pub(super) fn checking(folder: &str) -> bool {
     book().lock_or_recover().get(folder).is_some_and(|e| e.running)

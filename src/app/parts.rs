@@ -262,6 +262,16 @@ pub(super) mod kit {
         current: &mut T,
         items: &[Tab<'_, T>],
     ) -> Response {
+        tabs_alerting(ui, current, items, None)
+    }
+
+    /// `tabs`, the counter of the tab `alert` in red.
+    pub fn tabs_alerting<T: PartialEq + Copy>(
+        ui: &mut Ui,
+        current: &mut T,
+        items: &[Tab<'_, T>],
+        alert: Option<T>,
+    ) -> Response {
         let left = ui.available_rect_before_wrap().left();
         let room = ui.available_width();
         let right = left + room;
@@ -276,7 +286,8 @@ pub(super) mod kit {
             ui.spacing_mut().item_spacing = egui::vec2(gap, 0.0);
             let mut picked = None;
             for t in items {
-                if tab(ui, t, *current == t.value).clicked() && *current != t.value {
+                let red = alert == Some(t.value);
+                if tab(ui, t, *current == t.value, red).clicked() && *current != t.value {
                     picked = Some(t.value);
                 }
             }
@@ -305,7 +316,7 @@ pub(super) mod kit {
         w(t.label, typo::medium(typo::TEXT)) + t.count.map_or(0.0, |c| 6.0 + pill(c))
     }
 
-    fn tab<T>(ui: &mut Ui, t: &Tab<'_, T>, on: bool) -> Response {
+    fn tab<T>(ui: &mut Ui, t: &Tab<'_, T>, on: bool, red: bool) -> Response {
         let p = ui.painter();
         let g = p.layout_no_wrap(
             t.label.into(),
@@ -333,12 +344,15 @@ pub(super) mod kit {
                 egui::pos2(rect.right() - pw / 2.0, mid),
                 egui::vec2(pw, PILL_H),
             );
-            p.rect_filled(pill, PILL_H / 2.0, palette::RAISED);
-            let c_ink = if on {
-                palette::ACCENT_LIGHT
+            let (fill, c_ink) = if red {
+                let ink = crate::app::style::RED;
+                (ink.gamma_multiply(0.16), ink)
+            } else if on {
+                (palette::RAISED, palette::ACCENT_LIGHT)
             } else {
-                palette::TEXT_FAINT
+                (palette::RAISED, palette::TEXT_FAINT)
             };
+            p.rect_filled(pill, PILL_H / 2.0, fill);
             p.galley(pill.center() - c.size() / 2.0, c, c_ink);
         }
         if on {
