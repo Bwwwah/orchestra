@@ -1,0 +1,985 @@
+{
+  "data_format": 1,
+  "pages": [
+    {
+      "id": "start-bienvenue",
+      "title": "Bienvenue dans Orchestra !",
+      "icon": "👋",
+      "parent": null,
+      "blocks": [
+        {
+          "id": "start-b0",
+          "kind": "callout",
+          "text": "Orchestra réunit vos **projets**, les **IA** qui travaillent dessus (Claude Code, Codex, Gemini CLI…) et vos **notes**. Tout reste sur votre ordinateur : pas de compte, pas de serveur.",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1798886920750
+        },
+        {
+          "id": "start-b1",
+          "kind": "heading2",
+          "text": "Comment ça marche",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1798886920751
+        },
+        {
+          "id": "start-b2",
+          "kind": "numbered",
+          "text": "**Branchez une IA** : Paramètres › IA. Orchestra s'ajoute de lui-même (par MCP) aux IA installées ; elles peuvent alors lire et écrire ici.",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1798886920752
+        },
+        {
+          "id": "start-b3",
+          "kind": "numbered",
+          "text": "**Créez un projet** : Projets › Nouveau projet, avec son dossier. L'IA remplit l'état des lieux et propose des étapes.",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1798886920753
+        },
+        {
+          "id": "start-b4",
+          "kind": "numbered",
+          "text": "**Écrivez vos étapes** dans le cadre « Étapes » du projet : une étape par ligne, ce que vous voulez voir fait.",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1798886920754
+        },
+        {
+          "id": "start-b5",
+          "kind": "numbered",
+          "text": "**Lancez une IA en autonomie** : Orchestration. Elle prend les étapes une à une, dans une copie à part du dossier, sans dépasser le budget fixé.",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1798886920755
+        },
+        {
+          "id": "start-b6",
+          "kind": "numbered",
+          "text": "**Répondez à ses questions** : Boîte de réception. Votre réponse lui parvient à l'étape suivante.",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1798886920756
+        },
+        {
+          "id": "start-b7",
+          "kind": "numbered",
+          "text": "**Gardez son travail** : à la fin de la session, Fusionner ramène la copie dans votre projet, Abandonner la jette.",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1798886920757
+        },
+        {
+          "id": "start-b8",
+          "kind": "heading2",
+          "text": "Dans la barre de gauche 👈",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1798886920758
+        },
+        {
+          "id": "start-b9",
+          "kind": "bullet",
+          "text": "**Accueil** : ce qui demande votre attention et les pages récentes.",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1798886920759
+        },
+        {
+          "id": "start-b10",
+          "kind": "bullet",
+          "text": "**Projets** : chaque projet, son état des lieux, ses étapes, ses sessions IA et ses versions (git).",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1798886920760
+        },
+        {
+          "id": "start-b11",
+          "kind": "bullet",
+          "text": "**Orchestration** : lancer, suivre et arrêter les IA autonomes, et régler leurs limites.",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1798886920761
+        },
+        {
+          "id": "start-b12",
+          "kind": "bullet",
+          "text": "**Boîte de réception** : questions des IA, fins de session, rapports et messages de l'app.",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1798886920762
+        },
+        {
+          "id": "start-b13",
+          "kind": "bullet",
+          "text": "**Projets** puis **Pages** : vos projets (un point vert quand une IA y travaille, orange quand elle attend votre réponse), puis vos notes, comme celle-ci ; elles ne quittent jamais votre ordinateur.",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1798886920763
+        },
+        {
+          "id": "start-b14",
+          "kind": "heading2",
+          "text": "Écrire dans une page",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1798886920764
+        },
+        {
+          "id": "start-b15",
+          "kind": "todo",
+          "text": "Cliquez n'importe où et **tapez** `/` pour choisir un bloc : titres, tableaux, cases à cocher…",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1798886920765
+        },
+        {
+          "id": "start-b16",
+          "kind": "todo",
+          "text": "Tapez `/page` pour créer une **sous-page** et y ranger ce que vous voulez",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1798886920766
+        },
+        {
+          "id": "start-b17",
+          "kind": "toggle",
+          "text": "Raccourcis utiles (cliquez sur le triangle)",
+          "checked": false,
+          "extra": "Entrée crée un bloc, Maj+Entrée va à la ligne, Tab décale un bloc vers la droite.\nGlissez la poignée ⋯ à gauche d'un bloc pour le déplacer.\nCmd/Ctrl+P ou K pour chercher dans toutes les pages.",
+          "indent": 0,
+          "updated": 1798886920767
+        },
+        {
+          "id": "start-b18",
+          "kind": "heading2",
+          "text": "Travailler à plusieurs",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1798886920768
+        },
+        {
+          "id": "start-b19",
+          "kind": "paragraph",
+          "text": "Un projet partagé part chez votre équipe avec ses pages et sa discussion ; le reste reste privé. Le bouton « Inviter », en haut d'une page du projet, donne le lien à envoyer.",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1798886920769
+        },
+        {
+          "id": "start-b20",
+          "kind": "divider",
+          "text": "",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1798886920770
+        },
+        {
+          "id": "start-b21",
+          "kind": "page_link",
+          "text": "",
+          "checked": false,
+          "extra": "start-notes",
+          "indent": 0,
+          "updated": 1798886920775
+        }
+      ],
+      "database": null,
+      "favorite": false,
+      "trashed": false,
+      "full_width": false,
+      "created": 1,
+      "updated": 1
+    },
+    {
+      "id": "start-taches",
+      "title": "Tâches",
+      "icon": "✅",
+      "parent": null,
+      "blocks": [],
+      "database": {
+        "columns": [
+          {
+            "id": "start-col0",
+            "name": "Nom",
+            "kind": "text",
+            "options": []
+          },
+          {
+            "id": "start-col1",
+            "name": "Statut",
+            "kind": "select",
+            "options": [
+              "À faire",
+              "En cours",
+              "Terminé"
+            ]
+          },
+          {
+            "id": "start-col2",
+            "name": "Date",
+            "kind": "date",
+            "options": []
+          }
+        ],
+        "rows": [
+          {
+            "id": "start-row0",
+            "cells": {
+              "start-col0": "Première ligne",
+              "start-col1": "À faire"
+            },
+            "page": null
+          }
+        ],
+        "view": "table",
+        "sort": null,
+        "filter": ""
+      },
+      "favorite": false,
+      "trashed": false,
+      "full_width": false,
+      "created": 1,
+      "updated": 1
+    },
+    {
+      "id": "start-notes",
+      "title": "Notes",
+      "icon": "📄",
+      "parent": "start-bienvenue",
+      "blocks": [
+        {
+          "id": "b6f8f80acf67",
+          "kind": "paragraph",
+          "text": "",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1798886920774
+        }
+      ],
+      "database": null,
+      "favorite": false,
+      "trashed": false,
+      "full_width": false,
+      "created": 1,
+      "updated": 1
+    },
+    {
+      "id": "625c7d84278c",
+      "title": "Boutique",
+      "icon": "🚀",
+      "parent": null,
+      "blocks": [
+        {
+          "id": "79f8b5c905cf",
+          "kind": "paragraph",
+          "text": "",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1798886920782
+        }
+      ],
+      "database": null,
+      "favorite": false,
+      "trashed": false,
+      "full_width": false,
+      "created": 1798886920779,
+      "updated": 1798886920864,
+      "project": {
+        "folder": "/Users/exemple/Code/boutique",
+        "status": "active",
+        "summary": "### Fait\n- Panier gardé\n\n### En cours\n- Reçu",
+        "summary_updated": 1798886920824,
+        "summary_by": "ia",
+        "steps": [
+          {
+            "id": "5b8871252d42",
+            "title": "Panier : garder les articles après la fermeture",
+            "status": "done",
+            "source": "ia",
+            "created": 1798886920793,
+            "updated": 1797850120747
+          },
+          {
+            "id": "618847fc0c08",
+            "title": "Paiement : afficher le reçu",
+            "status": "done",
+            "source": "ia",
+            "created": 1798886920795,
+            "updated": 1798714120747
+          },
+          {
+            "id": "e2b1b2705816",
+            "title": "Accueil : réduire les images",
+            "status": "done",
+            "source": "ia",
+            "created": 1798886920797,
+            "updated": 1798886920747
+          },
+          {
+            "id": "4b769c031975",
+            "title": "Recherche : trier par prix",
+            "status": "doing",
+            "source": "ia",
+            "created": 1798886920799,
+            "updated": 1798886920799
+          },
+          {
+            "id": "071cc61235f3",
+            "title": "Compte : changer le mot de passe",
+            "status": "todo",
+            "source": "ia",
+            "created": 1798886920801,
+            "updated": 1798886920801,
+            "assignee": "cle-sam"
+          },
+          {
+            "id": "6139564167c0",
+            "title": "Livraison : calculer les frais",
+            "status": "todo",
+            "source": "ia",
+            "created": 1798886920803,
+            "updated": 1798886920805,
+            "description": "Par poids et par pays."
+          }
+        ],
+        "sessions": [],
+        "last_activity": 1798886920825,
+        "read_only": false,
+        "shared": false,
+        "commit_to_main": false,
+        "code": true,
+        "members": [
+          {
+            "id": "cle-alex",
+            "name": "Alex",
+            "role": "admin"
+          },
+          {
+            "id": "cle-sam",
+            "name": "Sam",
+            "role": "reader"
+          },
+          {
+            "id": "ai:Claude",
+            "name": "Claude",
+            "role": "member",
+            "ai": "claude"
+          }
+        ],
+        "decisions": [
+          {
+            "id": "c1ace6e68ece",
+            "text": "Prix en centimes, pour éviter les arrondis.",
+            "author": "exemple",
+            "ai": "ia",
+            "at": 1798886920818
+          }
+        ]
+      }
+    },
+    {
+      "id": "3a8784be4636",
+      "title": "Exposé d'histoire",
+      "icon": "🚀",
+      "parent": null,
+      "blocks": [
+        {
+          "id": "c30396d3c0bc",
+          "kind": "paragraph",
+          "text": "",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1798886920789
+        }
+      ],
+      "database": null,
+      "favorite": false,
+      "trashed": false,
+      "full_width": false,
+      "created": 1798886920786,
+      "updated": 1798886920814,
+      "project": {
+        "folder": "",
+        "status": "active",
+        "summary": "",
+        "summary_updated": 0,
+        "summary_by": "",
+        "steps": [
+          {
+            "id": "04ab40acfffc",
+            "title": "Plan : choisir trois parties",
+            "status": "todo",
+            "source": "ia",
+            "created": 1798886920810,
+            "updated": 1798886920810
+          },
+          {
+            "id": "926e7a190c60",
+            "title": "Sources : relire la bibliographie",
+            "status": "todo",
+            "source": "ia",
+            "created": 1798886920812,
+            "updated": 1798886920812
+          }
+        ],
+        "sessions": [],
+        "last_activity": 1798886920813,
+        "read_only": false,
+        "shared": false,
+        "commit_to_main": false,
+        "code": false
+      }
+    },
+    {
+      "id": "2c8d93717dee",
+      "title": "Rapport de session",
+      "icon": "",
+      "parent": "625c7d84278c",
+      "blocks": [
+        {
+          "id": "7c6a374704de",
+          "kind": "paragraph",
+          "text": "",
+          "checked": false,
+          "extra": "",
+          "indent": 0,
+          "updated": 1798886920863
+        }
+      ],
+      "database": null,
+      "favorite": false,
+      "trashed": false,
+      "full_width": false,
+      "created": 1798886920862,
+      "updated": 1798886920862
+    }
+  ],
+  "deleted": {},
+  "settings": {
+    "dark": true,
+    "screen_granted_version": "",
+    "collab": {
+      "connector": "none",
+      "author": "",
+      "live_host": false,
+      "live_address": "",
+      "live_port": 0,
+      "live_remote": false,
+      "live_remote_address": "",
+      "live_on": false,
+      "server_on": false,
+      "server_port": 0,
+      "server_space": ""
+    },
+    "workspace_name": "Mon espace",
+    "open_tabs": [],
+    "active_tab": 0,
+    "last_screen": "debates",
+    "zoom": 0.0,
+    "sidebar_hidden": false,
+    "theme": "",
+    "hide_connect_card": false,
+    "tutorial_seen": true,
+    "sidebar_width": 0.0,
+    "start_fresh": false,
+    "no_auto_mcp": false,
+    "messaging": {
+      "on": false,
+      "service": "telegram"
+    },
+    "orch": {
+      "global_limit": 60.0,
+      "week_limit": 95.0,
+      "reserve_asked": false,
+      "default_limit": 20.0,
+      "allow_commits": false,
+      "report_hour": 19,
+      "max_turns": 50,
+      "extra_tools": "",
+      "last_daily": "",
+      "reports_page": "",
+      "auto_resume": true,
+      "pause_for_answer": false,
+      "budget_usd": 5.0
+    },
+    "no_update_check": false,
+    "new_ui": false
+  },
+  "order_version": 0,
+  "chat": {
+    "chat-0": {
+      "id": "chat-0",
+      "project": "625c7d84278c",
+      "author": "Alex",
+      "author_id": "cle-alex",
+      "text": "On lance lundi ?",
+      "at": 1798879720747
+    },
+    "chat-1": {
+      "id": "chat-1",
+      "project": "625c7d84278c",
+      "author": "Sam",
+      "author_id": "cle-sam",
+      "text": "Oui pour moi.",
+      "at": 1798883320747
+    }
+  },
+  "inbox": [
+    {
+      "id": "a2636e5e8dd3",
+      "at": 1798886920830,
+      "kind": "question",
+      "project": "625c7d84278c",
+      "title": "Question sur Boutique",
+      "text": "Faut-il vendre hors de France ?",
+      "read": false
+    },
+    {
+      "id": "msg-000",
+      "at": 1798786120747,
+      "kind": "question",
+      "project": "625c7d84278c",
+      "title": "Quelle couleur pour le bouton ?",
+      "text": "Texte du message.",
+      "read": false
+    },
+    {
+      "id": "msg-001",
+      "at": 1798793320747,
+      "kind": "info",
+      "project": "625c7d84278c",
+      "title": "Exporté : boutique.zip",
+      "text": "Texte du message.",
+      "read": false
+    },
+    {
+      "id": "msg-002",
+      "at": 1798800520747,
+      "kind": "erreur",
+      "project": "625c7d84278c",
+      "title": "Envoi impossible : pas de réseau",
+      "text": "Texte du message.",
+      "read": false
+    },
+    {
+      "id": "msg-003",
+      "at": 1798807720747,
+      "kind": "rapport",
+      "project": "625c7d84278c",
+      "title": "Rapport du jour",
+      "text": "Texte du message.",
+      "read": false
+    },
+    {
+      "id": "msg-004",
+      "at": 1798814920747,
+      "kind": "erreur",
+      "project": "3a8784be4636",
+      "title": "Enregistrement impossible : disque plein",
+      "text": "Texte du message.",
+      "read": true
+    },
+    {
+      "id": "msg-005",
+      "at": 1798822120747,
+      "kind": "mention",
+      "project": "625c7d84278c",
+      "title": "Sam vous a mentionné",
+      "text": "Texte du message.",
+      "read": false
+    },
+    {
+      "id": "msg-006",
+      "at": 1798829320747,
+      "kind": "assignation",
+      "project": "625c7d84278c",
+      "title": "Sam vous a confié une tâche",
+      "text": "Texte du message.",
+      "read": true
+    },
+    {
+      "id": "msg-007",
+      "at": 1798836520747,
+      "kind": "info",
+      "project": "625c7d84278c",
+      "title": "Claude Code est branché",
+      "text": "Texte du message.",
+      "read": true
+    },
+    {
+      "id": "msg-008",
+      "at": 1798843720747,
+      "kind": "question",
+      "project": "625c7d84278c",
+      "title": "Garder l'ancien logo ?",
+      "text": "Texte du message.",
+      "read": true,
+      "answer": "Oui, garde-le.",
+      "answered_at": 1798883320747
+    },
+    {
+      "id": "msg-009",
+      "at": 1798850920747,
+      "kind": "fin",
+      "project": "3a8784be4636",
+      "title": "Session finie sur Boutique",
+      "text": "Texte du message.",
+      "page": "2c8d93717dee",
+      "read": true
+    },
+    {
+      "id": "msg-010",
+      "at": 1798858120747,
+      "kind": "inconnu-plus-tard",
+      "project": "625c7d84278c",
+      "title": "Un type d'une autre version",
+      "text": "Texte du message.",
+      "read": false
+    },
+    {
+      "id": "msg-011",
+      "at": 1798865320747,
+      "kind": "fin",
+      "project": "625c7d84278c",
+      "title": "Ancienne session déjà fusionnée",
+      "text": "Texte du message.",
+      "read": false
+    },
+    {
+      "id": "msg-012",
+      "at": 1798872520747,
+      "kind": "question",
+      "project": "625c7d84278c",
+      "title": "Quelle couleur pour le bouton ? (13)",
+      "text": "Texte du message.",
+      "read": false
+    }
+  ],
+  "runs": [
+    {
+      "id": "run-ancien",
+      "project": "625c7d84278c",
+      "title": "Boutique",
+      "tool": "claude-code",
+      "root": "/Users/exemple/Code/boutique",
+      "worktree": "/Users/exemple/copies/boutique-1",
+      "branch": "orchestra/auto-boutique-1",
+      "started": 1798778920747,
+      "ended": 1798782520747,
+      "outcome": "mission terminée",
+      "turns": 4,
+      "pct": 6.5,
+      "tokens": 0,
+      "steps_done": [],
+      "commits_allowed": false,
+      "report": "2c8d93717dee",
+      "closed": "",
+      "limit": 0.0
+    }
+  ],
+  "teams": [
+    {
+      "id": "design",
+      "name": "Design",
+      "color": "#F472B6",
+      "rank": 0
+    },
+    {
+      "id": "dev",
+      "name": "Développement",
+      "color": "#60A5FA",
+      "rank": 1
+    },
+    {
+      "id": "tests",
+      "name": "Tests",
+      "color": "#4ADE80",
+      "rank": 2
+    },
+    {
+      "id": "security",
+      "name": "Sécurité",
+      "color": "#F5A524",
+      "rank": 3
+    }
+  ],
+  "teams_crdt": "bG9ybwAAAAAAAAAAAAAAAB7lCA8AA2MBAABMT1JPAAQiTRhgQIIoAQAA9wIBg4+FqN2OyaqHAQYAAgB2dhEA9ZgIAAwAh1UkddUBR4MAAAAAAAQABAEQAYNHAdV1JFWHAQEAAAAAAAUBAAABAAYBBAEAAAggBmRlc2lnbgNkZXYIc2VjdXJpdHkFdGVzdHMFdGVhbXMAEAEEAggABAEABgICCAsCCAEA+QEFOnsiaWQiOiJkZXNpZ24iLCJuYW1lIjoiRGVzaWduIiwiY29sb3IiOiIjRjQ3MkI2IiwicmFuayI6MH0FPzwAF3Y5ANjDqXZlbG9wcGVtZW50QQBlNjBBNUZBQQBDMX0FQEEABK8ABkYAMVPDqcIAKMOpQgBlRjVBNTI0QgBDM30FOEIAVnRlc3RzPwATVA8ABb0AZTRBREU4MDoAoDJ9AAAMAB0AAwAAAAAAfFMHAAEAAAAFAAAAAgBmcgEMAIdVJHXVAUeDAAAAAAo8rTFAAQAADAEAAExPUk8ABCJNGGBAgtEAAADyBQABAAQGZGVzaWduBDp7ImlkIjoiDwCxIiwibmFtZSI6IkQfAPUUIiwiY29sb3IiOiIjRjQ3MkI2IiwicmFuayI6MH0DZGV2BD9AABd2PQDYw6l2ZWxvcHBlbWVudEUAZTYwQTVGQUUA0zF9CHNlY3VyaXR5BECKAAQRAAZPADFTw6kkACjDqUsAZUY1QTUyNEsAozN9BXRlc3RzBDhIAAEOAAZFABNUDwAF0ABlNEFERTgwQADwCTJ9AAGDRwHVdSRVhwAAAAEAAgADAAABAAAAAAAutuJDAQAAAAUAAAAHAIAFdGVhbXMBBwCABXRlYW1zT+PIPOkAAAAAAAAA",
+  "debates": [
+    {
+      "id": "2011b62c5b81",
+      "subject": "Vendre hors de France",
+      "project": "625c7d84278c",
+      "first": {
+        "name": "Produit et design",
+        "ai": "claude"
+      },
+      "second": {
+        "name": "Développement et sécurité",
+        "ai": "codex"
+      },
+      "rounds": 3,
+      "arguments": [
+        {
+          "round": 1,
+          "side": "first",
+          "text": "Les clients le demandent.",
+          "ai": "claude",
+          "at": 1798886920835
+        }
+      ],
+      "status": "debating",
+      "created": 1798886920834,
+      "updated": 1798886920835
+    },
+    {
+      "id": "15e776d83281",
+      "subject": "Changer de prestataire de paiement",
+      "project": "625c7d84278c",
+      "first": {
+        "name": "Produit et design",
+        "ai": "claude"
+      },
+      "second": {
+        "name": "Développement et sécurité",
+        "ai": "codex"
+      },
+      "rounds": 3,
+      "arguments": [
+        {
+          "round": 1,
+          "side": "first",
+          "text": "Les clients le demandent.",
+          "ai": "claude",
+          "at": 1798886920837
+        },
+        {
+          "round": 1,
+          "side": "second",
+          "text": "Un argument de plus.",
+          "ai": "codex",
+          "at": 1798886920838
+        },
+        {
+          "round": 2,
+          "side": "first",
+          "text": "Un argument de plus.",
+          "ai": "codex",
+          "at": 1798886920839
+        },
+        {
+          "round": 2,
+          "side": "second",
+          "text": "Un argument de plus.",
+          "ai": "codex",
+          "at": 1798886920840
+        },
+        {
+          "round": 3,
+          "side": "first",
+          "text": "Un argument de plus.",
+          "ai": "codex",
+          "at": 1798886920841
+        },
+        {
+          "round": 3,
+          "side": "second",
+          "text": "Un argument de plus.",
+          "ai": "codex",
+          "at": 1798886920842
+        }
+      ],
+      "synthesis": {
+        "agreements": [
+          "Commencer petit"
+        ],
+        "disagreements": [
+          "Le moment"
+        ],
+        "risks": [
+          "Fuite de données personnelles"
+        ],
+        "recommendation": "Commencer par la Belgique.",
+        "ai": "claude",
+        "at": 1798886920843
+      },
+      "status": "to_decide",
+      "created": 1798886920836,
+      "updated": 1798886920843
+    },
+    {
+      "id": "2c1ef189fe34",
+      "subject": "Ouvrir un blog",
+      "first": {
+        "name": "Produit et design",
+        "ai": "claude"
+      },
+      "second": {
+        "name": "Développement et sécurité",
+        "ai": "codex"
+      },
+      "rounds": 3,
+      "arguments": [
+        {
+          "round": 1,
+          "side": "first",
+          "text": "Les clients le demandent.",
+          "ai": "claude",
+          "at": 1798886920845
+        },
+        {
+          "round": 1,
+          "side": "second",
+          "text": "Un argument de plus.",
+          "ai": "codex",
+          "at": 1798886920846
+        },
+        {
+          "round": 2,
+          "side": "first",
+          "text": "Un argument de plus.",
+          "ai": "codex",
+          "at": 1798886920847
+        },
+        {
+          "round": 2,
+          "side": "second",
+          "text": "Un argument de plus.",
+          "ai": "codex",
+          "at": 1798886920848
+        },
+        {
+          "round": 3,
+          "side": "first",
+          "text": "Un argument de plus.",
+          "ai": "codex",
+          "at": 1798886920849
+        },
+        {
+          "round": 3,
+          "side": "second",
+          "text": "Un argument de plus.",
+          "ai": "codex",
+          "at": 1798886920850
+        }
+      ],
+      "synthesis": {
+        "agreements": [
+          "Commencer petit"
+        ],
+        "disagreements": [
+          "Le moment"
+        ],
+        "risks": [
+          "Fuite de données personnelles"
+        ],
+        "recommendation": "Commencer par la Belgique.",
+        "ai": "claude",
+        "at": 1798886920851
+      },
+      "status": "accepted",
+      "created": 1798886920844,
+      "updated": 1798886920852
+    },
+    {
+      "id": "d35ec916feb4",
+      "subject": "Abandonner l'application mobile",
+      "project": "625c7d84278c",
+      "first": {
+        "name": "Produit et design",
+        "ai": "claude"
+      },
+      "second": {
+        "name": "Développement et sécurité",
+        "ai": "codex"
+      },
+      "rounds": 3,
+      "arguments": [
+        {
+          "round": 1,
+          "side": "first",
+          "text": "Les clients le demandent.",
+          "ai": "claude",
+          "at": 1798886920854
+        },
+        {
+          "round": 1,
+          "side": "second",
+          "text": "Un argument de plus.",
+          "ai": "codex",
+          "at": 1798886920855
+        },
+        {
+          "round": 2,
+          "side": "first",
+          "text": "Un argument de plus.",
+          "ai": "codex",
+          "at": 1798886920856
+        },
+        {
+          "round": 2,
+          "side": "second",
+          "text": "Un argument de plus.",
+          "ai": "codex",
+          "at": 1798886920857
+        },
+        {
+          "round": 3,
+          "side": "first",
+          "text": "Un argument de plus.",
+          "ai": "codex",
+          "at": 1798886920858
+        },
+        {
+          "round": 3,
+          "side": "second",
+          "text": "Un argument de plus.",
+          "ai": "codex",
+          "at": 1798886920859
+        }
+      ],
+      "synthesis": {
+        "agreements": [
+          "Commencer petit"
+        ],
+        "disagreements": [
+          "Le moment"
+        ],
+        "risks": [
+          "Fuite de données personnelles"
+        ],
+        "recommendation": "Commencer par la Belgique.",
+        "ai": "claude",
+        "at": 1798886920860
+      },
+      "status": "dropped",
+      "created": 1798886920853,
+      "updated": 1798886920861
+    }
+  ]
+}

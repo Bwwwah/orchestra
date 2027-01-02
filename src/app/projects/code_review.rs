@@ -445,8 +445,8 @@ fn ai_review(
                     ui,
                     t,
                     crate::tr!(
-                        "Elles apparaissent dans l'encadré Tâches du projet.",
-                        "They appear in the project's Tasks box."
+                        "Elles apparaissent dans l'onglet « Tâches » du projet.",
+                        "They appear in the project's “Tasks” tab."
                     )
                     .to_string(),
                 );

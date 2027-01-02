@@ -306,8 +306,8 @@ pub(super) fn dev_copy_in(copies: &Path, folder: &str, title: &str) -> Result<Co
     let root = git(&dir, &["rev-parse", "--show-toplevel"])
         .map_err(|_| {
             crate::tr!(
-                "le projet n'est pas un dépôt git : créez-le d'abord (encadré Versions)",
-                "the project isn't a git repository: create it first (Versions card)"
+                "le projet n'est pas un dépôt git : créez-le d'abord (onglet « Code » du projet, « Versions »)",
+                "the project isn't a git repository: create it first (the project's “Code” tab, “Versions”)"
             )
             .to_string()
         })?
@@ -416,11 +416,11 @@ pub fn park(r: &crate::model::RunRecord) -> Result<String, String> {
     ))
 }
 
-/// What a session started from the maestro's plan leaves to the person (carte Versions).
+/// What a session started from the maestro's plan leaves to the person (« Code » › « Versions »).
 pub fn ships_left() -> &'static str {
     crate::tr!(
-        "la fusion sur main, l'envoi sur GitHub et la publication d'une version vous reviennent (carte Versions).",
-        "merging into main, sending to GitHub and publishing a version are yours (Versions card)."
+        "la fusion sur main, l'envoi sur GitHub et la publication d'une version vous reviennent (onglet « Code » du projet, « Versions »).",
+        "merging into main, sending to GitHub and publishing a version are yours (the project's “Code” tab, “Versions”)."
     )
 }
 
@@ -439,8 +439,8 @@ pub(super) fn make_copy_in(copies: &Path, folder: &str, title: &str, from: &str)
     let root = git(&dir, &["rev-parse", "--show-toplevel"])
         .map_err(|_| {
             crate::tr!(
-                "le projet n'est pas un dépôt git : créez-le d'abord (encadré Versions)",
-                "the project isn't a git repository: create it first (Versions card)"
+                "le projet n'est pas un dépôt git : créez-le d'abord (onglet « Code » du projet, « Versions »)",
+                "the project isn't a git repository: create it first (the project's “Code” tab, “Versions”)"
             )
             .to_string()
         })?

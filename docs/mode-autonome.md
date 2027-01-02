@@ -93,7 +93,7 @@ La branche est **envoyée sur GitHub** (`origin`) après chaque tour qui a produ
 et en fin de session : on peut suivre le travail sur GitHub pendant qu'il avance. Fusionner
 ou abandonner supprime aussi la branche sur GitHub. Tant que la session n'est ni fusionnée
 ni abandonnée, sa branche est ouverte dans la copie : git refuse d'y passer depuis votre
-dossier (« already used by worktree »), l'encadré Versions l'explique et indique où se
+dossier (« already used by worktree »), l'onglet « Code » du projet (« Versions ») l'explique et indique où se
 trouve la copie.
 
 ## Où la lancer et la suivre
@@ -103,11 +103,11 @@ l'IA, le modèle, le plafond, une consigne, le mode sans fin) ou depuis une **é
 une IA (« Lancer »). En mode sans fin avec « sur main » coché, les réglages de lancement
 s'ouvrent pour demander confirmation.
 
-La page **Orchestration** ne montre que ce qui tourne : les sessions en cours ou suspendues de
-tous les projets et les alertes qui les empêchent de travailler. Sans session, elle dit
+L'écran **Sessions IA** ne montre que ce qui tourne : les sessions en cours ou suspendues de
+tous les projets et les alertes qui les empêchent de travailler. Sans session, il dit
 « Aucune session en cours ». Les questions, les copies à traiter et les rapports sont dans la
 **boîte de réception**. Les limites de chaque IA et les réglages communs des sessions sont dans
-**Paramètres › Sessions autonomes**.
+**Réglages › Sessions autonomes**.
 
 ## Quelle IA prend une étape d'une équipe
 
@@ -172,7 +172,7 @@ ouverte à la main (Antigravity…) ne reçoit pas `use_skill` : le détail de l
 ## Les étapes : la matière première
 
 Le mode autonome ne fait que les étapes du projet : leur qualité décide de celle du travail.
-« Suggérer des étapes » (carte Étapes d'un projet) demande à une IA de lire **le code** —
+« Suggérer des tâches » (onglet « Tâches » d'un projet) demande à une IA de lire **le code** —
 pas seulement le README — et de proposer 4 à 8 étapes, chacune :
 
 - dans un domaine : **Fonctionnalité**, **Technique** (bug probable, fragilité, tests
@@ -236,12 +236,13 @@ vous de la relancer.
 
 ## La veille des failles (CVE)
 
-La veille se règle **projet par projet**, sur la page du projet :
+La veille se règle **projet par projet**, dans l'onglet « Code » du projet :
 
 1. Ouvrez le projet (barre latérale → Projets, puis le projet).
-2. Descendez jusqu'à la carte **« VEILLE · CVE »**, à côté de la carte Versions. Elle
-   n'apparaît que pour un projet de code (dossier renseigné, dépôt git ou type « code »
-   choisi dans les réglages du projet).
+2. Ouvrez l'onglet **« Code »**, puis **« Failles »**, à côté de « Versions » et de
+   « Relecture ». L'onglet n'apparaît que pour un projet de code (dossier renseigné, dépôt git
+   ou type « code » choisi dans les réglages du projet) ; il dit en rouge combien de failles sont
+   connues.
 3. Cochez **« Veille automatique (une fois par jour) »** en bas de la carte.
 
 Tant qu'Orchestra est ouvert, les dépendances sont alors vérifiées une fois par jour

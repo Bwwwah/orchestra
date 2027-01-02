@@ -369,16 +369,17 @@ pub(super) fn inbox_filter_id() -> egui::Id {
     egui::Id::unique("inbox-filter")
 }
 
-/// Most questions `orch_questions` gives.
+/// Answered questions complete the list of `orch_questions` up to this many.
 pub(super) const ORCH_QUESTIONS: usize = 5;
 
 /// How long an answered question counts as recent in the tests of `orch_questions`.
 #[cfg(test)]
 pub(super) const ORCH_ANSWERED_MS: u64 = 3 * 86_400_000;
 
-/// The inbox questions to show (indexes in `inbox`): first those waiting for an answer,
-/// whatever their age, then those answered less than `answered_for` ms ago; newest first in
-/// each group, `ORCH_QUESTIONS` at most.
+/// The inbox questions to show (indexes in `inbox`): first all those waiting for an answer,
+/// whatever their age (the project's page counts them), then those answered less than
+/// `answered_for` ms ago, while there are less than `ORCH_QUESTIONS`; newest first in each
+/// group.
 pub(in crate::app) fn orch_questions(
     inbox: &[crate::model::InboxMsg],
     now: u64,
@@ -402,10 +403,9 @@ pub(in crate::app) fn orch_questions(
         .collect();
     open.sort_by(newest);
     answered.sort_by(|a, b| inbox[*b].answered_at.cmp(&inbox[*a].answered_at));
-    open.into_iter()
-        .chain(answered)
-        .take(ORCH_QUESTIONS)
-        .collect()
+    answered.truncate(ORCH_QUESTIONS.saturating_sub(open.len()));
+    open.append(&mut answered);
+    open
 }
 
 /// How long the red « Supprimer ? » waits for its confirming click (seconds).

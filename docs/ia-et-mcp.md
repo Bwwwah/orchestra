@@ -538,7 +538,7 @@ que dans le compte habituel. Pour vérifier avec les IA installées, dans des do
 `gh` a un seul compte actif sur l'ordinateur, et git la connexion de la machine. Un projet peut en
 prendre un autre dans ses « Réglages du projet » (« Compte GitHub », `src/git/account.rs`), parmi
 ceux où `gh` est connecté. Le choix est dans `github-accounts.json`, propre à l'ordinateur. Le
-suivent : la carte Versions, les commits et envois d'Orchestra, les sessions autonomes, les
+suivent : « Versions » (onglet « Code »), les commits et envois d'Orchestra, les sessions autonomes, les
 questions sans fenêtre et les IA du terminal intégré. Un terminal simple garde le compte de
 l'ordinateur, et `gh auth switch` n'est jamais lancé.
 
