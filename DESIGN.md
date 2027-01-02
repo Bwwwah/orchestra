@@ -370,7 +370,10 @@ Dans `src/app/parts.rs`, pour tous les écrans ; on les réutilise avant d'en de
   quand l'IA répond, rouge quand une réponse attend d'être lue. L'infobulle dit toujours en mots
   ce que fait le clic. Une page garde `BALL_ROOM` sous sa dernière ligne. Sans la place, elle ne
   s'affiche pas.
-- **Page Skills** (`skills_ui/screen.rs`) : une phrase dit ce qu'est un skill, puis la recherche,
+- **Page Skills** (`skills_ui/screen.rs`) : une section des Réglages (groupe IA), sans entrée dans
+  le volet de gauche ; ⌘K, la boîte de réception et le menu d'un projet y mènent. Elle prend toute
+  la place à droite des sections, avec son propre titre, et s'ouvre sur le projet affiché derrière.
+  Une phrase dit ce qu'est un skill, puis la recherche,
   un projet à la fois : la carte « Qui choisit les skills dans … », ses suggestions et ses skills
   en cartes, les éteints à la fin de la même liste. Une carte = interrupteur (38 × 22), nom, équipes, ce que fait le skill en français simple
   (`packs::summary` pour les skills connus, sinon sa description), puis une ligne d'état :

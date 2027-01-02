@@ -409,9 +409,10 @@ pub(in crate::app::projects) fn step_menu(
     ids: &[String],
     out: &mut Picked,
 ) {
-    let c = Ctx::of(cx);
     let folder = cx.pr.folder.trim();
     let open = menu::show_in(popup, |m| {
+        // Only for the menu that is open: it goes through all the tasks.
+        let c = Ctx::of(cx);
         rows(m, &c, s, ids, folder, &mut out.actions, &mut out.changes)
     });
     if open.is_some_and(|r| r.inner) {
@@ -493,6 +494,7 @@ mod tests {
                 let mut changes = vec![];
                 if s.ticked.is_empty() {
                     let c = Ctx {
+                        away: HashSet::new(),
                         page_id: "p",
                         t: &t,
                         ro: false,

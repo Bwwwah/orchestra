@@ -14,7 +14,13 @@ struct S {
     board: bool,
     tools: Vec<Tool>,
     chosen: HashMap<String, ChatAi>,
+    prefer: Option<Tool>,
+    no_web: std::collections::HashSet<String>,
     sessions: usize,
+    reader: bool,
+    debaters: usize,
+    /// The debate an AI is speaking in.
+    speaking: String,
 }
 
 fn exchange(q: &str, a: &str) -> SavedExchange {
@@ -65,7 +71,12 @@ fn space() -> (S, [String; 3]) {
         board: false,
         tools: vec![],
         chosen: HashMap::new(),
+        prefer: None,
+        no_web: Default::default(),
         sessions: 0,
+        reader: false,
+        debaters: 2,
+        speaking: String::new(),
     };
     (s, [site, atelier, page])
 }
@@ -86,16 +97,53 @@ fn harness(s: S, w: f32, h: f32) -> Harness<'static, S> {
                 no_ai: s.no_ai,
                 tools: s.tools.clone(),
                 chosen: &s.chosen,
+                prefer: &|_| s.prefer,
+                no_web: &s.no_web,
                 effort: &|_| Default::default(),
                 sessions: s.sessions,
+                reader: s.reader,
+                debaters: s.debaters,
+                debating: &|id| s.speaking == id,
             };
             let act = if s.board {
                 card(ui, &mut s.state, &data)
             } else {
                 screen(ui, &mut s.state, &data)
             };
-            if let Some(a) = act {
-                s.act = Some(a);
+            // What is done to the tasks proposed is done at once, as the app does.
+            let now = crate::model::now_ms();
+            match act {
+                Some(Act::Proposal {
+                    chat,
+                    at,
+                    proposal,
+                    then,
+                }) => {
+                    let c = s.chats.get_mut(&chat).unwrap();
+                    c.exchanges[at].proposal = *proposal;
+                    match then {
+                        Then::Nothing => {}
+                        Then::Add => {
+                            proposal::add(&mut s.ws, c, at, s.reader, now).unwrap();
+                        }
+                        Then::Draw => {
+                            onward::draw(&mut s.ws, c, at, s.reader, now).unwrap();
+                        }
+                        Then::Debate => {
+                            onward::debate(&mut s.ws, c, at, s.reader).unwrap();
+                        }
+                    }
+                }
+                Some(Act::UndoDebate { chat, at }) => {
+                    let c = s.chats.get_mut(&chat).unwrap();
+                    assert!(onward::undo_debate(&mut s.ws, c, at, |_| false));
+                }
+                Some(Act::UndoTasks { chat, at }) => {
+                    let c = s.chats.get_mut(&chat).unwrap();
+                    assert!(proposal::undo(&mut s.ws, c, at, now) > 0);
+                }
+                Some(a) => s.act = Some(a),
+                None => {}
             }
         },
         s,
@@ -133,8 +181,13 @@ fn data(s: &S) -> Data<'_> {
         no_ai: s.no_ai,
         tools: s.tools.clone(),
         chosen: &s.chosen,
+        prefer: &|_| None,
+        no_web: &s.no_web,
         effort: &|_| Default::default(),
         sessions: s.sessions,
+        reader: s.reader,
+        debaters: s.debaters,
+        debating: &|_| false,
     }
 }
 
@@ -225,6 +278,150 @@ fn a_new_question_goes_to_the_project_chosen_then_named_then_filtered_then_last_
         ..data(&s)
     };
     assert_eq!(none.target(&AskUi::default()), NO_PROJECT);
+}
+
+/// Debates of every origin and state: on « Site », « Atelier », a project that is gone, none.
+fn debated(s: &mut S, [site, atelier, _]: &[String; 3]) {
+    use crate::debate::{Debate, Status, start};
+    let mut add = |subject: &str, project: &str, status: Status, updated: u64| {
+        let d = Debate::new(subject, project);
+        let (id, question) = (subject.to_string(), format!("question {subject}"));
+        s.ws.debates.push(Debate { id, question, status, updated, ..d });
+    };
+    add("Un thème clair", site, Status::ToDecide, 10);
+    add("Un mode hors ligne", atelier, Status::Debating, 50);
+    add("Un export", "disparu", Status::Accepted, 60);
+    add("Des raccourcis", "", Status::Dropped, 40);
+    // From an idea, a task, the discussion.
+    s.ws.debates[1].idea = Some(start::Idea::default());
+    let pr = s.ws.page_mut(site).unwrap().project.as_mut().unwrap();
+    pr.add_group("Thème", Some("Un thème clair"));
+}
+
+/// Clicks one of the two filters over the list.
+fn filter(h: &mut Harness<'static, S>, name: &str) {
+    h.get_by_role_and_label(egui::Role::Tab, name).click();
+    h.run_steps(24);
+}
+
+/// The names of the rows of the list, from the top, by how they begin.
+fn in_order(h: &Harness<'static, S>, names: &[&str]) {
+    let mut last = 0.0;
+    for name in names {
+        let start = format!("{name}, ");
+        let row = h.get_by(|n| n.label().is_some_and(|l| l.starts_with(&start)));
+        assert!(row.rect().top() > last, "{name}");
+        last = row.rect().top();
+    }
+}
+
+#[test]
+fn the_debates_are_a_filter_of_the_list_what_waits_for_a_decision_first() {
+    let (mut s, ids) = space();
+    debated(&mut s, &ids);
+    let mut h = harness(s, 1300.0, 800.0);
+    // The questions first, with how many debates wait.
+    in_order(&h, &["Par quoi commencer ?", "Et au four ?"]);
+    assert!(h.query_by_label_contains("Un thème clair, ").is_none());
+    filter(&mut h, "Débats 1");
+    assert!(h.query_by_label_contains("Par quoi commencer ?, ").is_none());
+    // All of them, whatever they come from, the one of a project that is gone too.
+    let all = ["Un thème clair", "Un mode hors ligne", "Un export", "Des raccourcis"];
+    in_order(&h, &all);
+    h.get_by_label_contains("Un thème clair, Site · il y a ");
+    h.get_by_label_contains(", À trancher");
+    h.get_by_label_contains(", En débat · Tour 1 sur 3");
+    open(&mut h, "Un mode hors ligne");
+    assert_eq!(h.state_mut().act.take(), Some(Act::Debate("Un mode hors ligne".into())));
+    // An AI speaking in one shows.
+    h.state_mut().speaking = "Un mode hors ligne".into();
+    h.run_steps(3);
+    h.get_by_label_contains(", Une IA répond…");
+    // With the filter by project.
+    h.state_mut().state.filter = Some(ids[1].clone());
+    h.run_steps(3);
+    in_order(&h, &["Un mode hors ligne"]);
+    assert!(h.query_by_label_contains("Un export, ").is_none());
+    h.get_by_role_and_label(egui::Role::Tab, "Débats");
+    // A new question brings the questions back.
+    click(&mut h, "+ Nouvelle question");
+    in_order(&h, &["Par quoi commencer ?"]);
+}
+
+#[test]
+fn a_debate_starts_without_a_question() {
+    let (s, [site, atelier, _]) = space();
+    let mut h = harness(s, 1300.0, 800.0);
+    filter(&mut h, "Débats");
+    h.get_by_label("Aucun débat pour l'instant.");
+    click(&mut h, "Idées");
+    assert_eq!(h.state_mut().act.take(), Some(Act::Ideas));
+    click(&mut h, "+ Nouveau débat");
+    click(&mut h, "Lancer le débat");
+    assert_eq!(h.state_mut().act.take(), None, "nothing written");
+    assert!(on_project(&h, "Atelier"));
+    write(&mut h, "Un mode hors ligne pour le site");
+    assert!(on_project(&h, "Site"), "the project it names");
+    click(&mut h, "Lancer le débat");
+    let text = "Un mode hors ligne pour le site".to_string();
+    let asked = Act::StartDebate { project: site.clone(), text: text.clone() };
+    assert_eq!(h.state_mut().act.take(), Some(asked.clone()));
+    // Kept until the debate is there: it may be refused.
+    click(&mut h, "Lancer le débat");
+    assert_eq!(h.state_mut().act.take(), Some(asked));
+
+    let s = h.state_mut();
+    assert!(debates::start(&mut s.ws, &site, &text, true).is_err(), "a reader");
+    let read_only = |ws: &mut Workspace, on| {
+        ws.page_mut(&atelier).unwrap().project.as_mut().unwrap().read_only = on
+    };
+    read_only(&mut s.ws, true);
+    assert!(debates::start(&mut s.ws, &atelier, &text, false).is_err());
+    assert!(s.ws.debates.is_empty());
+    let id = debates::start(&mut s.ws, &site, &text, false).unwrap();
+    assert_eq!((&s.ws.debates[0].id, &s.ws.debates[0].project), (&id, &site));
+    debates::start(&mut s.ws, NO_PROJECT, &text, false).unwrap();
+    assert_eq!(s.ws.debates[1].project, "");
+}
+
+#[test]
+fn a_reader_sees_the_debates_but_starts_none() {
+    let (mut s, ids) = space();
+    debated(&mut s, &ids);
+    s.reader = true;
+    let mut h = harness(s, 1300.0, 800.0);
+    filter(&mut h, "Débats 1");
+    in_order(&h, &["Un thème clair", "Un mode hors ligne"]);
+    assert!(h.query_by_label("+ Nouveau débat").is_none());
+}
+
+#[test]
+fn in_a_narrow_window_the_debates_take_the_place_of_the_conversation() {
+    let (mut s, ids) = space();
+    debated(&mut s, &ids);
+    s.state.show_debates();
+    let mut h = harness(s, 420.0, 800.0);
+    in_order(&h, &["Un thème clair", "Un mode hors ligne"]);
+    click(&mut h, "+ Nouveau débat");
+    assert!(h.query_by_label_contains("Un mode hors ligne, ").is_none());
+    let launch = h.get_by_role_and_label(egui::Role::Button, "Lancer le débat");
+    assert!(launch.rect().right() <= 420.0);
+}
+
+#[test]
+fn a_project_s_tab_lists_its_own_debates() {
+    let (mut s, ids) = space();
+    debated(&mut s, &ids);
+    s.state = AskUi::of(&ids[0]);
+    let mut h = harness(s, 1300.0, 800.0);
+    filter(&mut h, "Débats 1");
+    in_order(&h, &["Un thème clair"]);
+    assert!(h.query_by_label_contains("Un mode hors ligne, ").is_none());
+    click(&mut h, "+ Nouveau débat");
+    write(&mut h, "Un export");
+    click(&mut h, "Lancer le débat");
+    let asked = Act::StartDebate { project: ids[0].clone(), text: "Un export".into() };
+    assert_eq!(h.state_mut().act.take(), Some(asked));
 }
 
 /// The button of the new question's project, by the name it shows.
@@ -961,6 +1158,111 @@ fn the_ai_and_its_model_are_chosen_by_the_field() {
     assert_eq!((chat.as_str(), ai.model), ("c1", Some(id)));
 }
 
+/// « Recherche web »: whether it is lit, None when it isn't there.
+fn web_lit(h: &Harness<'static, S>) -> Option<bool> {
+    let button = h.query_by_role_and_label(egui::Role::CheckBox, "Recherche web")?;
+    Some(button.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True))
+}
+
+fn click_web(h: &mut Harness<'static, S>) -> Option<Act> {
+    h.get_by_role_and_label(egui::Role::CheckBox, "Recherche web")
+        .click();
+    h.run_steps(24);
+    h.state_mut().act.take()
+}
+
+#[test]
+fn the_web_search_is_lit_until_switched_off_for_the_ais_that_have_one() {
+    let (mut h, [site, ..]) = tab(1300.0, 800.0);
+    let web = |chat: &str, on: bool| {
+        Some(Act::Web {
+            project: site.clone(),
+            chat: chat.into(),
+            on,
+        })
+    };
+    h.state_mut().tools = vec![Tool::ClaudeCode, Tool::Vibe];
+    h.run_steps(4);
+    assert_eq!(web_lit(&h), Some(true));
+    assert_eq!(click_web(&mut h), web("", false));
+    h.state_mut().no_web.insert(site.clone());
+    h.run_steps(4);
+    assert_eq!(web_lit(&h), Some(false));
+    assert_eq!(click_web(&mut h), web("", true));
+    // « Automatique » takes the AI that worked on the project: this one has no web search.
+    h.state_mut().prefer = Some(Tool::Vibe);
+    h.run_steps(4);
+    assert_eq!(web_lit(&h), None);
+    let codex = ChatAi {
+        tool: Some(Tool::Codex),
+        model: None,
+    };
+    h.state_mut().chosen.insert(site.clone(), codex);
+    h.run_steps(4);
+    assert!(web_lit(&h).is_some());
+    // A conversation has its own, which the next question's doesn't change.
+    open(&mut h, "Faut-il un thème clair ?");
+    assert_eq!(web_lit(&h), Some(true));
+    assert_eq!(click_web(&mut h), web("c1", false));
+    h.state_mut().chats.chats[0].no_web = true;
+    h.run_steps(4);
+    assert_eq!(web_lit(&h), Some(false));
+
+    // Nothing of a page outside any project goes to the web; a general question may.
+    let (mut s, _) = space();
+    s.tools = vec![Tool::ClaudeCode];
+    s.chats.chats[2].tool = Tool::ClaudeCode.name().into();
+    s.state.open = Open::Chat("c3".into());
+    let mut h = harness(s, 1300.0, 800.0);
+    assert_eq!(web_lit(&h), None);
+    h.state_mut().state.project = Some(NO_PROJECT.into());
+    h.state_mut().state.open = Open::New;
+    h.run_steps(4);
+    assert_eq!(web_lit(&h), Some(true));
+    // On the dashboard too, whatever its width.
+    let (mut h, _) = board(320.0);
+    h.state_mut().tools = vec![Tool::ClaudeCode];
+    h.run_steps(4);
+    let r = h
+        .get_by_role_and_label(egui::Role::CheckBox, "Recherche web")
+        .rect();
+    assert!(r.left() >= 0.0 && r.right() <= 320.0, "{r:?}");
+}
+
+#[test]
+fn an_answer_says_what_the_ai_read_and_lists_it_once_clicked() {
+    use crate::sync::reads::{Kind, Read};
+    let (mut s, _) = space();
+    let read = |kind, what: &str| Read {
+        kind,
+        what: what.into(),
+    };
+    s.chats.chats[0].exchanges[0].reads = vec![
+        read(Kind::File, "src/main.rs"),
+        read(Kind::File, "README.md"),
+        read(Kind::Decision, "Un seul thème, sombre."),
+        read(Kind::WebSearch, "egui dark mode"),
+    ];
+    s.state.open = Open::Chat("c1".into());
+    let mut h = harness(s, 1300.0, 800.0);
+    let said = "A lu 2 fichiers et 1 décision · 1 recherche web";
+    assert!(h.query_by_label_contains("src/main.rs").is_none());
+    click(&mut h, &format!("{said} ▸"));
+    for line in [
+        "Fichier : src/main.rs",
+        "Décision : Un seul thème, sombre.",
+        "Recherche web : egui dark mode",
+    ] {
+        h.get_by_label(line);
+    }
+    click(&mut h, &format!("{said} ▾"));
+    assert!(h.query_by_label_contains("src/main.rs").is_none());
+    // Nothing known: nothing said.
+    open(&mut h, "Par quoi commencer ?");
+    h.get_by_label("Réponse à c2");
+    assert!(h.query_by_label_contains("A lu").is_none());
+}
+
 #[test]
 fn a_project_s_conversation_leads_to_tasks_a_plan_and_the_effort() {
     let (mut h, [site, ..]) = tab(1300.0, 800.0);
@@ -992,6 +1294,248 @@ fn a_project_s_conversation_leads_to_tasks_a_plan_and_the_effort() {
     let h = harness(s, 1300.0, 800.0);
     h.get_by_label("Réponse à c3");
     assert!(h.query_by_label("Proposer les tâches").is_none());
+}
+
+/// The screen on conversation `id`, whose answer proposes three tasks, the first of which
+/// « Site » has already; the ids of the projects.
+fn proposing(id: &str, about: Option<&str>, w: f32) -> (Harness<'static, S>, [String; 3]) {
+    let (mut s, ids) = space();
+    s.ws.teams = vec![crate::model::Team {
+        id: "t1".into(),
+        name: "Tests".into(),
+        ..Default::default()
+    }];
+    let pr = s.ws.page_mut(&ids[0]).unwrap().project.as_mut().unwrap();
+    pr.add_step("Export : ajouter un bouton PDF", "moi");
+    let answer = "Voici.\n\n```etapes\n### Export : ajouter le bouton PDF\n### Tests : vérifier l'export\n\
+                  Équipe : Tests\nConstat : rien ne le teste.\n### Docs : décrire l'export\n```";
+    let (text, found) = crate::sync::proposed::split(answer);
+    assert_eq!((text.as_str(), found.len()), ("Voici.", 3));
+    let c = s.chats.get_mut(id).unwrap();
+    c.tasks.clear();
+    if let Some(about) = about {
+        c.project = about.into();
+    }
+    c.exchanges[0].proposal = proposal::Proposal::of(found, &s.ws.teams);
+    s.state.open = Open::Chat(id.into());
+    (harness(s, w, 1000.0), ids)
+}
+
+fn steps<'a>(h: &'a Harness<'static, S>, id: &str) -> &'a [crate::project::Step] {
+    &h.state().ws.page(id).unwrap().project.as_ref().unwrap().steps
+}
+
+#[test]
+fn the_tasks_proposed_are_added_by_a_click_then_taken_away_again() {
+    let (mut h, [site, ..]) = proposing("c1", None, 1300.0);
+    h.get_by_label("Je propose 3 tâches");
+    h.get_by_label("Existe déjà, ouverte : « Export : ajouter un bouton PDF »");
+    h.get_by_label("Équipe de « Tests : vérifier l'export » : Tests");
+    assert_eq!(steps(&h, &site).len(), 1, "nothing without a click");
+    click(&mut h, "Ajouter les 2 tâches");
+    assert_eq!(steps(&h, &site).len(), 3);
+    assert!(steps(&h, &site)[1].description.contains("rien ne le teste"));
+    h.get_by_label("2 tâches ajoutées au projet Site");
+    assert_eq!(data(h.state()).rows(Some(&site))[0].foot, "2 tâches ajoutées");
+    assert!(h.query_by_label("Je propose 3 tâches").is_none());
+
+    // The link leads to the task.
+    let step = steps(&h, &site)[1].id.clone();
+    click(&mut h, "Tests : vérifier l'export");
+    assert_eq!(h.state_mut().act.take(), Some(Act::Step(site.clone(), step)));
+
+    click(&mut h, "Annuler");
+    assert_eq!(steps(&h, &site).len(), 1);
+    h.get_by_label("Je propose 3 tâches");
+}
+
+#[test]
+fn a_task_proposed_is_unticked_changed_or_turned_down() {
+    let (mut h, [site, ..]) = proposing("c1", None, 1300.0);
+    h.get_by_role_and_label(egui::Role::CheckBox, "Tests : vérifier l'export")
+        .click();
+    h.run_steps(24);
+    h.get_by_label("Ajouter la tâche");
+    h.get_by_label("Équipe de « Docs : décrire l'export » : Sans équipe")
+        .click();
+    h.run_steps(24);
+    h.get_by_label("Tests").click();
+    h.run_steps(24);
+    h.get_by_label("Équipe de « Docs : décrire l'export » : Tests");
+
+    // Its details unfold, and are changed there.
+    let folded = h.get_all_by_role_and_label(egui::Role::Button, "Détails ▸");
+    folded.last().unwrap().click();
+    h.run_steps(24);
+    let field = "Détails de « Docs : décrire l'export »";
+    h.get_by_label(field).focus();
+    h.run_steps(3);
+    h.get_by_label(field).type_text("Dans le guide.");
+    h.run_steps(3);
+
+    click(&mut h, "Annuler");
+    assert_eq!(steps(&h, &site).len(), 1);
+    h.get_by_label("Tâches proposées écartées : rien n'a été ajouté.");
+    click(&mut h, "Revoir les 3 tâches non ajoutées");
+    // As they were left.
+    click(&mut h, "Ajouter la tâche");
+    let s = &steps(&h, &site)[1];
+    assert_eq!(
+        (s.title.as_str(), s.team_id.as_deref()),
+        ("Docs : décrire l'export", Some("t1"))
+    );
+    assert_eq!(s.description, "Dans le guide.");
+}
+
+#[test]
+fn nothing_can_be_added_by_a_reader_or_to_a_read_only_project() {
+    for reader in [true, false] {
+        let (mut h, [site, ..]) = proposing("c1", None, 1300.0);
+        h.state_mut().reader = reader;
+        let pr = h.state_mut().ws.page_mut(&site).unwrap();
+        pr.project.as_mut().unwrap().read_only = !reader;
+        h.run_steps(4);
+        h.get_by_label_contains(if reader { "Tu es lecteur" } else { "en lecture seule" });
+        click(&mut h, "Ajouter les 2 tâches");
+        assert_eq!(steps(&h, &site).len(), 1);
+    }
+}
+
+#[test]
+fn the_tasks_of_a_question_without_a_project_ask_which_one() {
+    // On a narrow window too.
+    for w in [1300.0, 760.0] {
+        let (mut h, [_, atelier, _]) = proposing("c2", Some(NO_PROJECT), w);
+        h.get_by_label("Dans quel projet les mettre ?");
+        click(&mut h, "Ajouter les 3 tâches");
+        assert!(steps(&h, &atelier).is_empty());
+        click(&mut h, "Choisir un projet ▾");
+        h.get_by_label("Atelier").click();
+        h.run_steps(24);
+        click(&mut h, "Ajouter les 3 tâches");
+        assert_eq!(steps(&h, &atelier).len(), 3);
+        h.get_by_label("3 tâches ajoutées au projet Atelier");
+    }
+}
+
+/// The same, in a space with the usual teams, the first task (a button) wanted all the same.
+fn on_a_screen(w: f32) -> (Harness<'static, S>, String) {
+    let (mut h, [site, ..]) = proposing("c1", None, w);
+    let s = h.state_mut();
+    s.ws.teams = crate::teams::defaults();
+    s.chats.get_mut("c1").unwrap().exchanges[0].proposal.tasks[0].keep = Some(true);
+    h.run_steps(4);
+    (h, site)
+}
+
+fn has(h: &Harness<'static, S>, button: &str) -> bool {
+    h.query_by_role_and_label(egui::Role::Button, button).is_some()
+}
+
+#[test]
+fn the_tasks_wait_for_a_drawing_taken_back_by_a_click() {
+    for w in [1300.0, 420.0] {
+        let (mut h, site) = on_a_screen(w);
+        h.get_by_label_contains("pour 3 maquettes");
+        for name in ["Ajouter les 3 tâches", "Dessiner d'abord", "Lancer un débat"] {
+            let r = h.get_by_role_and_label(egui::Role::Button, name).rect();
+            assert!(r.right() <= w, "{name}: {r:?}");
+        }
+        click(&mut h, "Dessiner d'abord");
+        assert_eq!(steps(&h, &site).len(), 5);
+        h.get_by_label_contains("4 tâches ajoutées au projet Site. L'équipe Design passe en premier");
+        // The link leads to the step to start.
+        let design = steps(&h, &site)[1].clone();
+        assert_eq!(design.title, "Export : dessiner l'écran");
+        click(&mut h, &design.title);
+        let opened = Act::Step(site.clone(), design.id.clone());
+        assert_eq!(h.state_mut().act.take(), Some(opened));
+        click(&mut h, "Annuler");
+        assert_eq!(steps(&h, &site).len(), 1);
+        assert!(has(&h, "Dessiner d'abord"));
+    }
+}
+
+#[test]
+fn the_mockups_received_lead_to_their_comparison() {
+    let (mut h, site) = on_a_screen(1300.0);
+    click(&mut h, "Dessiner d'abord");
+    let design = steps(&h, &site)[1].id.clone();
+    assert!(!has(&h, "Voir le choix"));
+    let pr = h.state_mut().ws.page_mut(&site).unwrap();
+    pr.project.as_mut().unwrap().await_choice(&design, "ailleurs");
+    h.run_steps(4);
+    h.get_by_label("Des maquettes attendent ton choix.");
+    assert!(!has(&h, "Annuler"), "it has begun");
+    click(&mut h, "Voir le choix");
+    assert_eq!(h.state_mut().act.take(), Some(Act::Mockups(site, design)));
+}
+
+#[test]
+fn a_debate_is_opened_followed_or_taken_back_from_the_answer() {
+    let (mut h, site) = on_a_screen(1300.0);
+    click(&mut h, "Lancer un débat");
+    let id = h.state().ws.debates[0].id.clone();
+    assert_eq!(h.state().chats.get("c1").unwrap().debate, id);
+    assert_eq!(data(h.state()).rows(Some(&site))[0].foot, "débat ouvert");
+    assert!(!has(&h, "Lancer un débat"), "one at a time");
+    click(&mut h, "Ouvrir le débat");
+    assert_eq!(h.state_mut().act.take(), Some(Act::Debate(id.clone())));
+
+    // An AI is speaking: it can't be taken back any more.
+    h.state_mut().speaking = id;
+    h.run_steps(4);
+    h.get_by_label("Débat sur cette idée : en débat");
+    h.state_mut().speaking.clear();
+    h.run_steps(4);
+    // The first « Annuler » is the card's, which turns the tasks down.
+    let undo = h.get_all_by_role_and_label(egui::Role::Button, "Annuler");
+    undo.last().unwrap().click();
+    h.run_steps(24);
+    assert!(h.state().chats.get("c1").unwrap().debate.is_empty());
+    assert!(has(&h, "Lancer un débat"));
+
+    // Given up later: where it ended is said, and another one can be opened.
+    click(&mut h, "Lancer un débat");
+    h.state_mut().ws.debates[1].decide(false).unwrap();
+    h.run_steps(4);
+    h.get_by_label("Débat sur cette idée : abandonnée");
+    assert!(has(&h, "Lancer un débat"));
+}
+
+#[test]
+fn a_way_on_that_makes_no_sense_is_not_shown() {
+    let (mut h, _) = on_a_screen(1300.0);
+    // A single AI has nobody to debate with.
+    h.state_mut().debaters = 1;
+    h.run_steps(4);
+    assert!(has(&h, "Dessiner d'abord") && !has(&h, "Lancer un débat"));
+    // The task about a button left out, no screen is left to draw.
+    h.get_by_role_and_label(egui::Role::CheckBox, "Export : ajouter le bouton PDF")
+        .click();
+    h.run_steps(24);
+    assert!(!has(&h, "Dessiner d'abord"));
+    assert!(h.query_by_label_contains("abonnement").is_none());
+
+    // Shown, but not for who can't add anything.
+    let (mut h, site) = on_a_screen(1300.0);
+    h.state_mut().reader = true;
+    h.run_steps(4);
+    click(&mut h, "Dessiner d'abord");
+    click(&mut h, "Lancer un débat");
+    assert_eq!(steps(&h, &site).len(), 1);
+    assert!(h.state().ws.debates.is_empty());
+}
+
+#[test]
+fn a_question_without_a_project_can_be_debated_but_not_drawn() {
+    let (mut h, [_, atelier, _]) = proposing("c2", Some(NO_PROJECT), 1300.0);
+    h.state_mut().ws.teams = crate::teams::defaults();
+    h.run_steps(4);
+    click(&mut h, "Dessiner d'abord");
+    assert!(steps(&h, &atelier).is_empty());
+    click(&mut h, "Lancer un débat");
+    assert_eq!(h.state().ws.debates[0].project, "");
 }
 
 #[test]

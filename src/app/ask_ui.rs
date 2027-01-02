@@ -13,6 +13,8 @@
 //! A project's page has the same screen as its second tab (`ask_tab`), on its conversations
 //! only and without a project to choose (`AskUi::scope`). Its new question is its own; the
 //! replies being typed are shared with the main screen.
+//!
+//! Over the list, two filters: « Toutes », the questions, and « Débats » (debates.rs).
 
 use super::ai_fill::{AiReq, Asking, ChatAi, request};
 use super::chat_history::{Chats, NO_PROJECT, SavedChat, SavedExchange};
@@ -29,6 +31,12 @@ use crate::sync::QUESTION_MAX;
 
 mod about;
 mod ai;
+mod debates;
+pub mod onward;
+pub mod proposal;
+
+use debates::Listed;
+use proposal::Then;
 
 /// The list's width, and the conversation's widest.
 const LIST_W: f32 = 280.0;
@@ -59,6 +67,8 @@ enum Open {
     Asking(String),
     /// A kept conversation, by its id.
     Chat(String),
+    /// The field of a debate without a question.
+    NewDebate,
 }
 
 /// The screen's state.
@@ -67,6 +77,8 @@ pub struct AskUi {
     /// The project whose tab this is; None: the main screen, on every project.
     scope: Option<String>,
     open: Open,
+    /// What the list holds: the questions or the debates.
+    showing: Listed,
     /// Only this project's conversations (`NO_PROJECT`: the general ones).
     filter: Option<String>,
     /// The project chosen by hand for the new question (`NO_PROJECT`: none), until it is sent.
@@ -90,10 +102,19 @@ struct Data<'a> {
     /// The AIs a new conversation can go to, and the one chosen for each project's next.
     tools: Vec<Tool>,
     chosen: &'a HashMap<String, ChatAi>,
+    /// The AI « Automatique » takes first for a project: the one that worked on it last.
+    prefer: &'a dyn Fn(&str) -> Option<Tool>,
+    /// The projects whose next questions go without the web.
+    no_web: &'a std::collections::HashSet<String>,
     /// The effort a project's next sessions will put in.
     effort: &'a dyn Fn(&str) -> Saving,
     /// How many sessions the AIs have in the folder of the project whose tab this is.
     sessions: usize,
+    /// The person only reads this space.
+    reader: bool,
+    /// How many AIs can be asked for a debate here, and whether one is speaking in this one.
+    debaters: usize,
+    debating: &'a dyn Fn(&str) -> bool,
 }
 
 /// What a click asks, done once the screen is drawn.
@@ -118,14 +139,51 @@ pub(super) enum Act {
     /// The AI answering about this project stops.
     Stop(String),
     OpenProject(String),
-    /// The « Liste détaillée » of the project's tasks, where the steps proposed wait.
+    /// The « Liste détaillée » of the project's tasks.
     Tasks(String),
+    /// This step of a project, opened there.
+    Step(String, String),
+    /// What the person made of the tasks proposed in exchange `at` of a conversation, and what
+    /// to do `then`.
+    Proposal {
+        chat: String,
+        at: usize,
+        proposal: Box<proposal::Proposal>,
+        then: proposal::Then,
+    },
+    /// The tasks just added from that exchange are taken away again.
+    UndoTasks {
+        chat: String,
+        at: usize,
+    },
+    /// The debate just opened from that exchange is taken back.
+    UndoDebate {
+        chat: String,
+        at: usize,
+    },
+    /// This debate, on its screen.
+    Debate(String),
+    /// A debate without a question, on this proposal (`NO_PROJECT`: about no project).
+    StartDebate {
+        project: String,
+        text: String,
+    },
+    /// « Idées de fonctionnalités »: the base of ideas.
+    Ideas,
+    /// The mockups of this step of a project, side by side.
+    Mockups(String, String),
     Terminal(String),
     /// The AI and model of a conversation (`chat`), or of the project's next one (« »).
     Ai {
         project: String,
         chat: String,
         ai: ChatAi,
+    },
+    /// « Recherche web » switched on or off, for a conversation or the next one as in `Ai`.
+    Web {
+        project: String,
+        chat: String,
+        on: bool,
     },
     /// The AI proposes the tasks of the plan agreed on in this conversation.
     ProposeTasks(String),
@@ -243,13 +301,18 @@ impl Data<'_> {
     /// one its text names, else the filter's, else the last one asked about, else the first
     /// one. `NO_PROJECT` when it was chosen, or when there is no project.
     fn target(&self, state: &AskUi) -> String {
+        self.target_of(state, "")
+    }
+
+    /// The same for the text typed under `key` in the drafts.
+    fn target_of(&self, state: &AskUi, key: &str) -> String {
         if let Some(tab) = &state.scope {
             return tab.clone();
         }
         let project = |id: &str| self.page(id).is_some_and(|p| p.project.is_some());
         let there = |id: &String| id == NO_PROJECT || project(id);
         // Only how it begins: what a long pasted text names is not what the question is about.
-        let text = state.drafts.get("").map_or("", |t| t);
+        let text = state.drafts.get(key).map_or("", |t| t);
         let end = text
             .char_indices()
             .nth(NAMED_IN)
@@ -293,12 +356,21 @@ impl AskUi {
         self.scope.clone().unwrap_or_default()
     }
 
-    /// Shows `open`, the cursor in its field.
+    /// Shows `open`, the cursor in its field, and the list it is in.
     fn show(&mut self, open: Open) {
         // A choice made by hand stays with the text not sent yet.
-        if open == Open::New && !self.drafts.contains_key(&self.new_key()) {
+        let key = match open {
+            Open::New => Some(self.new_key()),
+            Open::NewDebate => Some(self.debate_key()),
+            Open::Asking(_) | Open::Chat(_) => None,
+        };
+        if key.is_some_and(|k| !self.drafts.contains_key(&k)) {
             self.project = None;
         }
+        self.showing = match open {
+            Open::NewDebate => Listed::Debates,
+            _ => Listed::Questions,
+        };
         self.open = open;
         self.list = false;
         self.focus = true;
@@ -449,9 +521,8 @@ fn head(ui: &mut egui::Ui, state: &mut AskUi, data: &Data) {
     });
 }
 
-/// A row of the list, without its project in a project's tab (`tab`). True when clicked.
-fn row(ui: &mut egui::Ui, r: &Row, on: bool, tab: bool) -> bool {
-    let under = if tab { &r.when } else { &r.under };
+/// A row of the list: its title, what is under it, its state in `ink`. True when clicked.
+fn row(ui: &mut egui::Ui, [title, under, foot]: [&str; 3], ink: Color32, on: bool) -> bool {
     let size = egui::vec2(ui.available_width(), ROW_H);
     let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
     let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
@@ -464,30 +535,39 @@ fn row(ui: &mut egui::Ui, r: &Row, on: bool, tab: bool) -> bool {
         let ring = egui::Stroke::new(1.5, palette::ACCENT);
         p.rect_stroke(rect, 10.0, ring, egui::StrokeKind::Inside);
     }
-    let foot = if r.busy {
-        palette::ACCENT_LIGHT
-    } else if r.gave {
-        palette::DONE
-    } else {
-        palette::TEXT_FAINT
-    };
     let lines = [
-        (&r.title, typo::medium(13.5), palette::TEXT, 10.0),
+        (title, typo::medium(13.5), palette::TEXT, 10.0),
         (under, typo::text(12.0), palette::TEXT_SECOND, 30.0),
-        (&r.foot, typo::text(12.0), foot, 48.0),
+        (foot, typo::text(12.0), ink, 48.0),
     ];
     for (text, font, ink, y) in lines {
-        let mut job = egui::text::LayoutJob::simple_singleline(text.clone(), font, ink);
+        let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font, ink);
         job.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() - 24.0).max(1.0));
         p.galley(rect.min + egui::vec2(12.0, y), p.layout_job(job), ink);
     }
-    let said = format!("{}, {under}, {}", r.title, r.foot);
+    let said = format!("{title}, {under}, {foot}");
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &said));
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked()
 }
 
-/// « Nouvelle question », the way to the AIs' own sessions, then the conversations.
+impl Row {
+    /// Drawn; without its project in a project's tab (`tab`). True when clicked.
+    fn show(&self, ui: &mut egui::Ui, on: bool, tab: bool) -> bool {
+        let under = if tab { &self.when } else { &self.under };
+        let ink = if self.busy {
+            palette::ACCENT_LIGHT
+        } else if self.gave {
+            palette::DONE
+        } else {
+            palette::TEXT_FAINT
+        };
+        row(ui, [&self.title, under, &self.foot], ink, on)
+    }
+}
+
+/// « Nouvelle question », the way to the AIs' own sessions, then the conversations or the
+/// debates.
 fn list(ui: &mut egui::Ui, state: &mut AskUi, data: &Data) -> Option<Act> {
     let mut act = None;
     ui.horizontal(|ui| {
@@ -515,7 +595,15 @@ fn list(ui: &mut egui::Ui, state: &mut AskUi, data: &Data) -> Option<Act> {
             }
         });
     }
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.add_space(12.0);
+        debates::filters(ui, state, data);
+    });
     ui.add_space(8.0);
+    if state.on_debates() {
+        return act.or(debates::list(ui, state, data));
+    }
     let rows = data.rows(state.listed());
     if rows.is_empty() {
         let none = crate::tr!(
@@ -532,7 +620,7 @@ fn list(ui: &mut egui::Ui, state: &mut AskUi, data: &Data) -> Option<Act> {
         .auto_shrink([false, false])
         .show_rows(ui, ROW_H, rows.len(), |ui, seen| {
             for r in &rows[seen] {
-                if row(ui, r, state.open == r.open, tab) {
+                if r.show(ui, state.open == r.open, tab) {
                     state.show(r.open.clone());
                 }
             }
@@ -606,9 +694,10 @@ fn bubble(ui: &mut egui::Ui, text: &str) {
     ui.put(rect.shrink2(pad), egui::Label::new(words));
 }
 
-/// An answer, without a frame: its text, the steps it proposed, what can be made of it.
-fn answer(ui: &mut egui::Ui, c: &SavedChat, e: &SavedExchange, in_project: bool) -> Option<Act> {
-    let mut act = None;
+/// The answer of exchange `at`, without a frame: its text, the tasks it proposes, what can be
+/// made of it.
+fn answer(ui: &mut egui::Ui, c: &SavedChat, at: usize, data: &Data, in_project: bool) -> Option<Act> {
+    let e = &c.exchanges[at];
     if e.failed {
         let why = if e.answer == crate::sync::AUTH_ERROR {
             crate::sync::auth_error_text().to_string()
@@ -620,14 +709,12 @@ fn answer(ui: &mut egui::Ui, c: &SavedChat, e: &SavedExchange, in_project: bool)
     }
     let t = tone(true);
     ui.scope(|ui| super::rich::markdown(ui, &e.answer, typo::TEXT, &t));
-    if e.steps > 0 && in_project {
+    let mut act = proposal::show(ui, c, at, data);
+    // Of a conversation from before the proposals were kept: only how many there were.
+    if e.steps > 0 && e.proposal.is_empty() && in_project {
         ui.horizontal_wrapped(|ui| {
             let s = crate::i18n::plural(e.steps);
-            let said = crate::trf!(
-                "{} tâche{s} proposée{s} : coche celles à garder dans la liste détaillée du projet.",
-                "{} task{s} proposed: tick the ones to keep in the project's detailed list.",
-                e.steps
-            );
+            let said = crate::trf!("{} tâche{s} proposée{s}.", "{} task{s} proposed.", e.steps);
             words(ui, &said, typo::text(13.0), palette::DONE);
             if super::team_talk::small_button(ui, crate::tr!("Voir les tâches", "See the tasks")) {
                 act = Some(Act::Tasks(c.project.clone()));
@@ -646,7 +733,29 @@ fn answer(ui: &mut egui::Ui, c: &SavedChat, e: &SavedExchange, in_project: bool)
             super::side::message_actions(ui, &c.project, &c.id, &e.answer, &e.by, &t);
         }
     });
+    opened(ui, c, e);
     act
+}
+
+/// « A lu 3 fichiers et 1 décision » under an answer, and the list once clicked; nothing when
+/// the AI opened nothing, or when its program doesn't say it.
+fn opened(ui: &mut egui::Ui, c: &SavedChat, e: &SavedExchange) {
+    let said = crate::sync::reads::said(&e.reads);
+    if said.is_empty() {
+        return;
+    }
+    let key = egui::Id::unique(("ask-reads", &c.id, &e.question, &e.answer));
+    let open = ui.data(|d| d.get_temp::<bool>(key)).unwrap_or_default();
+    let mark = if open { "▾" } else { "▸" };
+    if super::team_talk::small_button(ui, &format!("{said} {mark}")) {
+        ui.data_mut(|d| d.insert_temp(key, !open));
+    }
+    if open {
+        for r in &e.reads {
+            let line = crate::trf!("{} : {}", "{}: {}", r.kind.label(), r.what);
+            words(ui, &line, typo::text(typo::CAPTION), palette::TEXT_SECOND);
+        }
+    }
 }
 
 /// The AI is at work on a question about `project`; it can be stopped.
@@ -939,7 +1048,7 @@ fn field(ui: &mut egui::Ui, state: &mut AskUi, data: &Data, to: To) -> Option<Ac
     let mut draft = state.drafts.remove(&key).unwrap_or_default();
     let mut send = None;
     egui::Frame::new()
-        .fill(palette::CARD)
+        .fill(if board { palette::AI_FIELD } else { palette::CARD })
         .stroke(egui::Stroke::new(1.0, palette::AI_BORDER))
         .corner_radius(kit::CARD_ROUND)
         .inner_margin(egui::Margin::same(12))
@@ -1033,6 +1142,19 @@ fn field(ui: &mut egui::Ui, state: &mut AskUi, data: &Data, to: To) -> Option<Ac
                         });
                     }
                 }
+                if (first || asked.is_none()) && ai::has_web(data, &project, tool, !first) {
+                    let on = match &to {
+                        To::Chat(c) => !c.no_web,
+                        _ => !data.no_web.contains(&project),
+                    };
+                    if ai::web(ui, on) {
+                        act = Some(Act::Web {
+                            project: project.clone(),
+                            chat: if first { String::new() } else { key.clone() },
+                            on: !on,
+                        });
+                    }
+                }
                 act = act.take().or(kept(ui));
                 // The rest of the row, at once: in a `Ui` of its own, a button wouldn't go to
                 // the next line.
@@ -1086,6 +1208,9 @@ fn field(ui: &mut egui::Ui, state: &mut AskUi, data: &Data, to: To) -> Option<Ac
 /// The conversation opened (or the new question), and the field under it.
 fn conversation(ui: &mut egui::Ui, state: &mut AskUi, data: &Data) -> Option<Act> {
     let open = state.open.clone();
+    if open == Open::NewDebate {
+        return debates::new(ui, state, data);
+    }
     let tab = state.scope.is_some();
     let chat = match &open {
         Open::Chat(id) => data.chats.get(id),
@@ -1112,7 +1237,7 @@ fn conversation(ui: &mut egui::Ui, state: &mut AskUi, data: &Data) -> Option<Act
         act = act.or(column(ui, |ui| chat_head(ui, c, data, busy, tab)));
     }
     let salt = match &open {
-        Open::New => "",
+        Open::New | Open::NewDebate => "",
         Open::Asking(id) | Open::Chat(id) => id,
     };
     let seen = egui::ScrollArea::vertical()
@@ -1152,7 +1277,7 @@ fn thread(ui: &mut egui::Ui, c: &SavedChat, data: &Data) -> Option<Act> {
                 question(ui, &e.question, &e.pictures);
                 ui.add_space(10.0);
             }
-            act = act.take().or(answer(ui, c, e, in_project));
+            act = act.take().or(answer(ui, c, i, data, in_project));
             ui.add_space(14.0);
         });
     }
@@ -1367,13 +1492,19 @@ impl NotesApp {
 
     /// Opens project `pid`'s page on its « Demander à l'IA » tab, on its latest exchange.
     pub(super) fn open_ask_tab(&mut self, pid: &str) {
-        self.open_ask_tab_with(pid, "");
+        self.open_ask_tab_with(pid, "", "");
     }
 
-    /// The same, on a new question holding what was `typed` elsewhere, if anything.
-    pub(super) fn open_ask_tab_with(&mut self, pid: &str, typed: &str) {
-        self.chats();
-        let open = if typed.trim().is_empty() {
+    /// The same, on conversation `chat` (empty: none in particular), with what was `typed`
+    /// elsewhere in its field; without a conversation, on a new question holding it.
+    pub(super) fn open_ask_tab_with(&mut self, pid: &str, chat: &str, typed: &str) {
+        let known = self.chats().get(chat).is_some_and(|c| c.project == pid);
+        let open = if known {
+            if !typed.trim().is_empty() {
+                add_typed(&mut self.ask.drafts, chat, typed);
+            }
+            Open::Chat(chat.into())
+        } else if typed.trim().is_empty() {
             self.ask_latest(pid)
         } else {
             add_typed(&mut self.ask.drafts, pid, typed);
@@ -1395,9 +1526,55 @@ impl NotesApp {
             no_ai: self.ais.none_plugged(),
             tools: self.chat_tools(),
             chosen: &self.ai.chat_ai,
+            prefer: &|pid| self.last_ai(pid),
+            no_web: &self.ai.no_web,
             effort: &|pid| self.project_saving(pid),
             sessions: sessions.map_or(0, Vec::len),
+            reader: self.reads_only(),
+            debaters: self.debate_ais().len(),
+            debating: &|id| self.debates.answering(id),
         })
+    }
+
+    /// The person is a reader of this team space.
+    fn reads_only(&self) -> bool {
+        use crate::team::Role;
+        self.ws.whole_shared && Role::from_key(&crate::space::current().role) == Some(Role::Reader)
+    }
+
+    /// What exchange `at` of conversation `chat` proposes is now `p`, and what was asked `then`
+    /// is done.
+    fn set_proposal(&mut self, chat: &str, at: usize, p: proposal::Proposal, then: Then) {
+        let reader = self.reads_only();
+        self.chats();
+        let chats = self.ai.chats.as_mut();
+        let Some(c) = chats.and_then(|all| all.get_mut(chat)) else {
+            return;
+        };
+        let Some(e) = c.exchanges.get_mut(at) else {
+            return;
+        };
+        e.proposal = p;
+        let (ws, now) = (&mut self.ws, crate::model::now_ms());
+        let done = match then {
+            Then::Nothing => return self.ai.chats_typed(),
+            Then::Add => proposal::add(ws, c, at, reader, now).map(|_| ()),
+            Then::Draw => onward::draw(ws, c, at, reader, now).map(|_| ()),
+            Then::Debate => onward::debate(ws, c, at, reader).map(|_| ()),
+        };
+        match done {
+            Ok(()) => {
+                self.dirty_since.get_or_insert_with(Instant::now);
+            }
+            Err(why) => self.fail(why),
+        }
+        self.save_chats();
+    }
+
+    /// The AI of the latest session in project `pid`'s folder.
+    fn last_ai(&self, pid: &str) -> Option<Tool> {
+        let sessions = self.agents.by_project.get(pid)?;
+        sessions.first().map(|s| s.tool)
     }
 
     /// The dashboard's card, on the state `ask` taken out of the app; what a click asks is
@@ -1445,6 +1622,7 @@ impl NotesApp {
         match act {
             Act::Questions => {
                 self.ask.list = true;
+                self.ask.showing = Listed::Questions;
                 self.view = View::Ask;
             }
             Act::Ask {
@@ -1458,8 +1636,7 @@ impl NotesApp {
                     .and_then(|p| p.project.as_ref())
                     .map(|pr| pr.folder.trim().to_string())
                     .unwrap_or_default();
-                let sessions = self.agents.by_project.get(&project);
-                let prefer = sessions.and_then(|l| l.first()).map(|s| s.tool);
+                let prefer = self.last_ai(&project);
                 request(
                     ctx,
                     AiReq::Question {
@@ -1491,6 +1668,7 @@ impl NotesApp {
                 self.ask_reply(ctx, &chat, ask, vec![], true)
             }
             Act::Ai { project, chat, ai } => self.set_chat_ai(&project, &chat, ai),
+            Act::Web { project, chat, on } => self.set_web(&project, &chat, on),
             Act::Effort(project, saving) => self.set_project_saving(&project, saving),
             Act::Session(id) => {
                 let c = self.chats().get(&id);
@@ -1508,6 +1686,41 @@ impl NotesApp {
             Act::Tasks(id) => {
                 projects::show_plan(ctx, &id, false);
                 actions.push(Action::Open(id));
+            }
+            Act::Step(id, step) => {
+                projects::show_step_details(ctx, &id, &step);
+                actions.push(Action::Open(id));
+            }
+            Act::Proposal {
+                chat,
+                at,
+                proposal,
+                then,
+            } => self.set_proposal(&chat, at, *proposal, then),
+            Act::Debate(id) => self.show_debate(id),
+            Act::StartDebate { project, text } => self.start_debate(&project, &text, tab),
+            Act::Ideas => self.open_ideas(actions),
+            Act::Mockups(project, step) => self.show_mockups(&project, &step),
+            Act::UndoDebate { chat, at } => {
+                self.chats();
+                let speaking = |id: &str| self.debates.answering(id);
+                let chats = self.ai.chats.as_mut();
+                if let Some(c) = chats.and_then(|all| all.get_mut(&chat))
+                    && onward::undo_debate(&mut self.ws, c, at, speaking)
+                {
+                    self.dirty_since.get_or_insert_with(Instant::now);
+                    self.save_chats();
+                }
+            }
+            Act::UndoTasks { chat, at } => {
+                self.chats();
+                let chats = self.ai.chats.as_mut();
+                if let Some(c) = chats.and_then(|all| all.get_mut(&chat))
+                    && proposal::undo(&mut self.ws, c, at, crate::model::now_ms()) > 0
+                {
+                    self.dirty_since.get_or_insert_with(Instant::now);
+                    self.save_chats();
+                }
             }
             Act::Terminal(id) => {
                 let c = self.chats().get(&id);

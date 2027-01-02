@@ -1,4 +1,4 @@
-//! « Skills » (`View::Skills`): the search (`search`), then one project at a time, who chooses
+//! Settings › IA › Skills: the search (`search`), then one project at a time, who chooses
 //! its skills (`auto`), the skills as cards, each with its switch and its state, those switched
 //! off last, then the settings of the screen. What a skill asks or says (its details, a danger
 //! to confirm, a new version, its deletion) shows in a window.
@@ -15,7 +15,10 @@ use crate::skills::picker::Picker;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-const PAD: f32 = 32.0;
+/// Room on each side: the settings' cross (`settings::close_rect`) is over the right one.
+const PAD: f32 = 44.0;
+/// Above the title, as on the settings' other pages: clear of the cross.
+const TOP: f32 = 40.0;
 const MAX_W: f32 = 1160.0;
 const GAP: f32 = 12.0;
 /// A card's least width: two side by side when there is room for both.
@@ -917,7 +920,7 @@ fn screen(
     let margin = if avail < 600.0 { 16.0 } else { PAD };
     let width = (avail - 2.0 * margin).clamp(240.0, MAX_W);
     let mut asked = None;
-    ui.add_space(20.0);
+    ui.add_space(TOP);
     ui.horizontal(|ui| {
         ui.add_space(((avail - width) / 2.0).max(0.0));
         ui.vertical(|ui| {
@@ -1030,16 +1033,23 @@ fn screen(
 }
 
 impl NotesApp {
-    /// Shows the screen Skills in place of the settings' tab (`settings_upkeep`), with what was
-    /// asked there: a danger to confirm.
-    pub(in crate::app) fn skills_screen_asked(&mut self) {
-        self.view = View::Skills;
-        let s = &mut self.skill_add;
-        s.lessons_open = false;
-        if s.reveal_confirm
-            && let Some(dir) = s.confirm.as_ref().map(|c| c.dir.clone())
+    /// Each frame the skills aren't shown (`settings_upkeep`): the lessons' window won't come
+    /// back with them, and they will open on the project now on the screen, if one is.
+    pub(in crate::app) fn skills_left(&mut self) {
+        self.skill_add.lessons_open = false;
+        if self.settings_shown() {
+            return;
+        }
+        let on_screen = match self.view {
+            View::Page => self.current.as_deref().and_then(|id| self.ws.project_of(id)),
+            View::Browser => self.ws.page(self.browser_project()),
+            View::Mockups => self.ws.page(self.mockups.project()),
+            _ => None,
+        };
+        if let Some(p) = on_screen
+            && self.skill_add.project.as_ref() != Some(&p.id)
         {
-            self.skill_detail(dir);
+            self.skill_add.project = Some(p.id.clone());
         }
     }
 
@@ -1079,7 +1089,8 @@ impl NotesApp {
         }
     }
 
-    /// The project shown: the one chosen, else the one open behind, else the last active.
+    /// The project shown: the one chosen or opened from (`skills_left`), else the last page's,
+    /// else the last active.
     pub(super) fn skills_project(&self) -> Option<String> {
         let projects = &self.skill_add.projects;
         let there = |id: &String| projects.iter().any(|p| p.id == *id);
@@ -1158,17 +1169,22 @@ impl NotesApp {
         }
     }
 
-    /// The screen Skills.
+    /// The screen Skills, in all the room the settings' sections leave (`settings_content`).
     pub(in crate::app) fn skills_screen(&mut self, ui: &mut egui::Ui) {
-        // Dark only, whatever the theme.
-        let full = ui.available_rect_before_wrap();
-        ui.painter().rect_filled(full, 0.0, palette::BG);
         let ctx = ui.ctx().clone();
+        // Switching a skill on asked for a confirmation, here or elsewhere: in its window.
+        let s = &self.skill_add;
+        if s.reveal_confirm
+            && let Some(dir) = s.confirm.as_ref().map(|c| c.dir.clone())
+        {
+            self.skill_detail(dir);
+        }
         self.read_skills(&ctx);
         if self.skill_versions_due() {
             self.check_skill_versions(&ctx);
         }
-        let dark = ui.visuals().dark_mode;
+        // The screen is dark whatever the theme; its windows follow it.
+        let dark = ctx.theme() == egui::Theme::Dark;
         let (t, l) = (tone(dark), crate::app::settings::look(dark));
         let mut query = self.skill_add.search.text.clone();
         let shown = self.skills_project();
@@ -1870,6 +1886,43 @@ mod tests {
         );
         h.run();
         h
+    }
+
+    /// In the settings, beside their sections: wide, narrow, and with the sections as icons.
+    #[test]
+    fn in_the_settings_the_cross_covers_nothing_and_all_fits() {
+        use crate::app::settings::close_rect;
+        for width in [1100.0, 890.0, 520.0, 400.0] {
+            let mut h = Harness::builder().with_size([width, 900.0]).build_ui_state(
+                |ui, (ready, page): &mut (bool, Page)| {
+                    if !*ready {
+                        crate::app::setup_fonts(ui.ctx());
+                        *ready = true;
+                        return;
+                    }
+                    let full = ui.ctx().content_rect();
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(full), |ui| {
+                        screen(ui, page, &mut String::new(), |_, _| {});
+                    });
+                },
+                (false, page()),
+            );
+            h.run();
+            let cross = close_rect(h.ctx.content_rect());
+            // Said once: the section has no other title.
+            let title = h.get_by_label("Skills").rect();
+            let add = h.get_by_label("Ajouter depuis un dossier").rect();
+            let card = h.get_by_label("review").rect();
+            for r in [title, add, card] {
+                assert!(!r.intersects(cross), "{width}: {r:?}");
+                assert!(r.left() >= 0.0 && r.right() <= width, "{width}: {r:?}");
+            }
+            // Scrolled, the cards don't pass under it either where there is room.
+            if width > 600.0 {
+                let last = h.get_by_label("maison").rect();
+                assert!(add.right().max(last.right()) <= cross.left(), "{width}");
+            }
+        }
     }
 
     /// Under the projects, for the one shown.

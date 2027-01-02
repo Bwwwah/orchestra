@@ -35,6 +35,13 @@ pub(super) enum SkillNow {
     Missing,
 }
 
+impl SkillNow {
+    /// Nothing is left for the person to do about it.
+    pub(super) fn settled(self) -> bool {
+        matches!(self, SkillNow::Allowed | SkillNow::Kept)
+    }
+}
+
 /// The skills of the message shown, as they were at the last look.
 pub(in crate::app) struct AsksLook {
     msg: String,
@@ -79,7 +86,7 @@ pub(in crate::app) enum Asked {
 
 /// Where the skill `name` stands in the project of `open`, from those of Orchestra and those
 /// `kept` as they are.
-fn skill_now(name: &str, added: &[Added], open: &Open, kept: &[String]) -> SkillNow {
+pub(super) fn skill_now(name: &str, added: &[Added], open: &Open, kept: &[String]) -> SkillNow {
     let found = added.iter().find(|a| a.fetched.name.eq_ignore_ascii_case(name));
     let read = |a: &Added| {
         autonomous::validated_as_listed(&a.fetched) || open.lets_as_listed(&a.fetched, &a.dir)
@@ -206,7 +213,7 @@ fn picker_card(ui: &mut egui::Ui, k: &Picker, left: usize) -> Option<Asked> {
 /// A card per skill.
 pub(super) fn skills_list(ui: &mut egui::Ui, k: &Skills, now: &[SkillNow]) -> Option<Asked> {
     let mut asked = None;
-    if !now.is_empty() && now.iter().all(|s| matches!(s, SkillNow::Allowed | SkillNow::Kept)) {
+    if !now.is_empty() && now.iter().all(|s| s.settled()) {
         let said = crate::tr!(
             "Tout est réglé : tu n'as plus rien à faire ici.",
             "All settled: nothing left for you to do here."
@@ -256,8 +263,8 @@ fn skill_card(ui: &mut egui::Ui, i: usize, name: &str, now: SkillNow) -> Option<
                     "The security check found a danger in this skill: it can't be used when an AI works alone."
                 )),
                 SkillNow::Missing => Some(crate::tr!(
-                    "Ce skill n'est pas dans Orchestra sur cet ordinateur : ajoute-le d'abord depuis l'écran Skills.",
-                    "This skill isn't in Orchestra on this computer: add it first from the Skills screen."
+                    "Ce skill n'est pas dans Orchestra sur cet ordinateur : ajoute-le d'abord depuis Réglages › Skills.",
+                    "This skill isn't in Orchestra on this computer: add it first from Settings › Skills."
                 )),
             };
             let off = crate::tr!(
@@ -395,10 +402,15 @@ impl NotesApp {
                 }
                 Ok(())
             }
-            (Asked::Keep(k, yes), Some(Ask::Skills(s))) => match s.skills.get(k) {
-                Some(name) => start_asks::keep(&s.team, name, yes),
-                None => Ok(()),
-            },
+            (Asked::Keep(k, yes), Some(Ask::Skills(s))) => {
+                if !yes {
+                    m.settled_at = 0;
+                }
+                match s.skills.get(k) {
+                    Some(name) => start_asks::keep(&s.team, name, yes),
+                    None => Ok(()),
+                }
+            }
             (Asked::DesignOpen, _) => {
                 self.show_design_team();
                 Ok(())
@@ -433,6 +445,7 @@ impl NotesApp {
         };
         // Read again at once, and on coming back from the skill's request.
         self.asks_look = None;
+        self.inbox_look_again();
         if let Err(e) = saved {
             self.fail(e);
         }

@@ -195,6 +195,7 @@ impl NotesApp {
             self.ws.settings.collab.live_on = live_on;
         }
         let settings = self.ws.settings.clone();
+        self.flush_chats();
         store::use_space(id);
         self.windows.moved(held);
         let path = store::workspace_path();

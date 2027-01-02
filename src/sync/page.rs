@@ -1,10 +1,11 @@
 //! A question asked on a page that belongs to no project: the AI gets the page's title and
 //! text, and nothing else. It runs in an empty folder of Orchestra's, never in a code folder,
-//! opens no file, changes nothing and proposes no step (there is no Steps box to put it in).
-//! A general question, about no project, is asked the same way without any page.
+//! opens no file, changes nothing and proposes no task (there is no project to put it in).
+//! A general question, about no project, is asked the same way without any page; the tasks the
+//! person asks for then go to the project they choose.
 
 use super::split::{Sight, images_said};
-use super::{QUESTION_MAX, Question, QuestionReply, answer_length};
+use super::{QUESTION_MAX, Question, QuestionReply, answer_length, proposed};
 use std::path::{Path, PathBuf};
 
 /// The folder's name, in Orchestra's data folder.
@@ -77,7 +78,9 @@ pub fn ask(page: &str, q: &Question) -> Result<QuestionReply, String> {
     let text = q.whole(QUESTION_MAX)?;
     let dir = empty_folder()?.display().to_string();
     let prompt = prompt(page, text, q.framing, q.images);
-    super::first_message(dir, &prompt, "", DENIED, q)
+    // The page is all it gets, and its text goes nowhere else: no web search.
+    let q = Question { web: false, history: None, teams: &[], ..*q };
+    super::first_message(dir, &prompt, "", DENIED, &q)
 }
 
 /// The first message of a general question: what the AI is asked to be, the exchange so far
@@ -86,15 +89,24 @@ pub fn ask(page: &str, q: &Question) -> Result<QuestionReply, String> {
 fn general_prompt(before: &str, question: &str, framing: bool, images: &[String]) -> String {
     let q = question.trim();
     let how = how(framing);
+    let tasks = if framing {
+        crate::tr!("Ne propose aucune tâche.", "Propose no task.").to_string()
+    } else {
+        let only = crate::tr!(
+            "Propose des tâches seulement si la personne en demande : elle choisira dans quel projet les mettre.",
+            "Propose tasks only if the person asks for some: they will choose which project to put them in."
+        );
+        format!("{only} {}", proposed::rule())
+    };
     let mut out = crate::trf!(
         "Tu es l'assistant de la personne dans Orchestra. Sa question est générale : elle ne porte sur aucun de ses \
          projets. Réponds dans la langue de la personne, avec des mots simples. {how} À part les images jointes, s'il y \
-         en a, tu ne peux ouvrir aucun fichier ni lancer de commande, et tu ne modifies RIEN. Ne propose pas d'étapes de \
-         projet. Ne donne aucune estimation de durée, sauf si on te la demande. N'invente rien ; dis ce qui te manque.\n\n",
+         en a, tu ne peux ouvrir aucun fichier ni lancer de commande, et tu ne modifies RIEN. Ne donne aucune \
+         estimation de durée, sauf si on te la demande. N'invente rien ; dis ce qui te manque. {tasks}\n\n",
         "You are the person's assistant in Orchestra. Their question is general: it is about none of their projects. \
          Answer in the person's language, in plain words. {how} Apart from the pictures joined, if any, you can't open \
-         any file or run a command, and you change NOTHING. Don't propose project steps. Give no estimate of time unless \
-         asked for one. Don't make anything up; say what you are missing.\n\n"
+         any file or run a command, and you change NOTHING. Give no estimate of time unless asked for one. Don't make \
+         anything up; say what you are missing. {tasks}\n\n"
     );
     if !before.trim().is_empty() {
         out.push_str(before.trim());
@@ -114,7 +126,8 @@ pub fn ask_general(before: &str, q: &Question) -> Result<QuestionReply, String> 
     let text = q.whole(QUESTION_MAX)?;
     let dir = empty_folder()?.display().to_string();
     let prompt = general_prompt(before, text, q.framing, q.images);
-    super::first_message(dir, &prompt, "", DENIED, q)
+    let q = Question { history: None, ..*q };
+    super::first_message(dir, &prompt, "", DENIED, &q)
 }
 
 #[cfg(test)]
@@ -149,15 +162,14 @@ mod tests {
     }
 
     #[test]
-    fn a_general_question_has_no_page_no_step_and_no_folder() {
+    fn a_general_question_has_no_page_and_no_folder() {
         for framing in [false, true] {
             let p = general_prompt("", " Quel nom choisir ? ", framing, &[]);
             assert!(p.ends_with("\nQuel nom choisir ?"), "{p}");
             assert!(crate::sessions::is_internal_prompt(&p), "{p}");
-            assert!(
-                !p.contains("```") && !p.contains("<page>") && !p.contains("<images>"),
-                "{p}"
-            );
+            assert!(!p.contains("<page>") && !p.contains("<images>"), "{p}");
+            // It may propose tasks when asked, but not before its opinion on an idea is discussed.
+            assert_eq!(p.contains(&proposed::rule()), !framing, "{p}");
         }
         let shot = ["/images/a.png".to_string()];
         let p = general_prompt("[Toi]\nBonjour", "Et là ?", false, &shot);

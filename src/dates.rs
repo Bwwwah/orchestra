@@ -65,6 +65,11 @@ pub fn civil(z: i64) -> (i64, u32, u32) {
     (yoe + era * 400 + i64::from(m <= 2), m, d)
 }
 
+/// The day (since 1970-01-01) of `ms`, in a time zone `offset` ms ahead of UTC.
+pub fn day_of(ms: u64, offset: i64) -> i64 {
+    (ms as i64).saturating_add(offset).div_euclid(86_400_000)
+}
+
 /// "2026-11-18" in local time.
 pub fn local_day(ms: u64) -> String {
     let (y, m, d) = civil((ms as i64 + local_offset_ms()).div_euclid(86_400_000));

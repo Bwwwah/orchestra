@@ -124,8 +124,8 @@ pub(super) fn tour_stops() -> Vec<Stop> {
             place: home,
             title: crate::tr!("Le volet de gauche", "The left column"),
             text: crate::tr!(
-                "Tous les écrans, du tableau de bord aux skills, sous la recherche. Un skill allumé dans un projet sert avec vous comme quand une IA y travaille seule. Dessous, vos équipes ; tout en bas, la discussion et les réglages.",
-                "Every screen, from the dashboard to the skills, under the search. A skill switched on in a project serves with you and when an AI works alone there. Below them, your teams; at the very bottom, the discussion and the settings."
+                "Tous les écrans, du tableau de bord au Wiki, sous la recherche. Dessous, vos équipes ; tout en bas, la discussion et les réglages, où sont aussi les skills. Un skill allumé dans un projet sert avec vous comme quand une IA y travaille seule.",
+                "Every screen, from the dashboard to the Wiki, under the search. Below them, your teams; at the very bottom, the discussion and the settings, where the skills are too. A skill switched on in a project serves with you and when an AI works alone there."
             ),
         },
         Stop {

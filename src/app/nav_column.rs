@@ -52,22 +52,18 @@ pub(super) enum Entry {
     Tasks,
     Sessions,
     Inbox,
-    Debates,
     Wiki,
-    Skills,
 }
 
 impl Entry {
-    pub const ALL: [Entry; 9] = [
+    pub const ALL: [Entry; 7] = [
         Entry::Ask,
         Entry::Dashboard,
         Entry::Projects,
         Entry::Tasks,
         Entry::Sessions,
         Entry::Inbox,
-        Entry::Debates,
         Entry::Wiki,
-        Entry::Skills,
     ];
 
     pub fn label(self) -> &'static str {
@@ -78,9 +74,7 @@ impl Entry {
             Entry::Tasks => crate::tr!("Mes tâches", "My tasks"),
             Entry::Sessions => crate::tr!("Sessions IA", "AI sessions"),
             Entry::Inbox => crate::tr!("Boîte de réception", "Inbox"),
-            Entry::Debates => crate::tr!("Débats", "Debates"),
             Entry::Wiki => crate::tr!("Wiki", "Wiki"),
-            Entry::Skills => crate::tr!("Skills", "Skills"),
         }
     }
 
@@ -92,9 +86,7 @@ impl Entry {
             Entry::Tasks => Icon::TodoList,
             Entry::Sessions => Icon::Sparkle,
             Entry::Inbox => Icon::Download,
-            Entry::Debates => Icon::Quote,
             Entry::Wiki => Icon::Page,
-            Entry::Skills => Icon::Library,
         }
     }
 }
@@ -106,8 +98,10 @@ pub(super) enum Count {
     None,
     /// A number in grey: how many there are.
     Plain(usize),
-    /// A violet badge: what waits for the person.
+    /// A violet badge: messages not read.
     Badge(usize),
+    /// A violet badge: what waits for something the person does.
+    Todo(usize),
 }
 
 impl Count {
@@ -117,6 +111,9 @@ impl Count {
     }
     fn badge(n: usize) -> Count {
         if n > 0 { Count::Badge(n) } else { Count::None }
+    }
+    fn todo(n: usize) -> Count {
+        if n > 0 { Count::Todo(n) } else { Count::None }
     }
 }
 
@@ -261,6 +258,7 @@ fn said(label: &str, count: Count) -> String {
     match count {
         Count::None => label.to_string(),
         Count::Plain(n) => format!("{label}, {n}"),
+        Count::Todo(n) => crate::trf!("{label}, {n} à traiter", "{label}, {n} to deal with"),
         Count::Badge(1) => crate::trf!("{label}, 1 non lu", "{label}, 1 unread"),
         Count::Badge(n) => crate::trf!("{label}, {n} non lus", "{label}, {n} unread"),
     }
@@ -331,7 +329,7 @@ fn nav_row(
     );
     if folded {
         // What waits for the person is one violet dot on the icon's corner.
-        if let Count::Badge(_) = count {
+        if let Count::Badge(_) | Count::Todo(_) = count {
             let at = egui::pos2(icon_x + 9.0, rect.center().y - 8.0);
             p.circle_filled(at, 5.0, palette::SIDE);
             p.circle_filled(at, 3.5, palette::ACCENT);
@@ -360,7 +358,7 @@ fn nav_row(
                 palette::TEXT_FAINT,
             );
         }
-        Count::Badge(n) => {
+        Count::Badge(n) | Count::Todo(n) => {
             room -= paint_badge(&p, right, n) + COUNT_GAP;
         }
     }
@@ -819,9 +817,8 @@ impl NotesApp {
             View::Tasks => Some(Entry::Tasks),
             View::Orchestra => Some(Entry::Sessions),
             View::Inbox => Some(Entry::Inbox),
-            View::Ask => Some(Entry::Ask),
-            View::Debates => Some(Entry::Debates),
-            View::Skills => Some(Entry::Skills),
+            // The debates are a filter of « Demander à l'IA ».
+            View::Ask | View::Debates => Some(Entry::Ask),
             View::Browser if self.browser_from_session() => Some(Entry::Sessions),
             View::Browser | View::Mockups => Some(Entry::Projects),
             View::Trash | View::DesignTeam => None,
@@ -849,7 +846,7 @@ impl NotesApp {
 
     /// Whether the screen shown is on the second level of navigation: a page (a project's, a
     /// wiki page, a database), its « Aperçu », the trash, the settings, a session followed, a debate. The first
-    /// level is the column's own entries (questions, dashboard, projects, tasks, sessions, inbox, debates);
+    /// level is the column's own entries (questions, dashboard, projects, tasks, sessions, inbox);
     /// a screen of the second level is where one works: the column leaves it room when asked
     /// to (« Repli automatique ») or when the window is narrow.
     fn nav_second_level(&self) -> bool {
@@ -893,11 +890,7 @@ impl NotesApp {
         }
         let me = super::members_ui::my_id(ctx);
         let tasks = super::my_tasks::sidebar_count(&self.ws, &me, &self.my_tasks_now());
-        let unread = if self.inbox_badges_visible() {
-            self.ws.unread()
-        } else {
-            0
-        };
+        let waiting = self.inbox_waiting().len();
         let rows = Entry::ALL
             .into_iter()
             .map(|e| match e {
@@ -910,18 +903,13 @@ impl NotesApp {
                     off: None,
                 },
                 Entry::Inbox => Row {
-                    count: Count::badge(unread),
-                    off: None,
-                },
-                Entry::Debates => Row {
-                    count: Count::plain(super::debate_ui::open_count(&self.ws)),
+                    count: Count::todo(waiting),
                     off: None,
                 },
                 Entry::Ask
                 | Entry::Dashboard
                 | Entry::Projects
-                | Entry::Wiki
-                | Entry::Skills => Row::default(),
+                | Entry::Wiki => Row::default(),
             })
             .collect();
         // The dashboard filtered on a team lights the team's row, not « Tableau de bord ».
@@ -975,12 +963,10 @@ impl NotesApp {
             Entry::Tasks => self.view = View::Tasks,
             Entry::Sessions => self.view = View::Orchestra,
             Entry::Inbox => self.view = View::Inbox,
-            Entry::Debates => self.show_debates(),
             Entry::Wiki => actions.push(match self.wiki_page() {
                 Some(id) => Action::Open(id),
                 None => Action::NewPage(None),
             }),
-            Entry::Skills => self.view = View::Skills,
         }
     }
 
@@ -1068,8 +1054,8 @@ mod tests {
     fn state() -> NavState {
         let mut rows = vec![Row::default(); Entry::ALL.len()];
         rows[Entry::Tasks as usize].count = Count::Plain(3);
-        rows[Entry::Inbox as usize].count = Count::Badge(2);
-        rows[Entry::Debates as usize].off = Some("Les débats arrivent bientôt.");
+        rows[Entry::Inbox as usize].count = Count::Todo(2);
+        rows[Entry::Wiki as usize].off = Some("Le Wiki arrive bientôt.");
         NavState {
             space: "Atelier".into(),
             shared: false,
@@ -1145,10 +1131,8 @@ mod tests {
             (Entry::Projects, "Projets"),
             (Entry::Tasks, "Mes tâches, 3"),
             (Entry::Sessions, "Sessions IA"),
-            (Entry::Inbox, "Boîte de réception, 2 non lus"),
-            (Entry::Debates, "Débats"),
+            (Entry::Inbox, "Boîte de réception, 2 à traiter"),
             (Entry::Wiki, "Wiki"),
-            (Entry::Skills, "Skills"),
         ] {
             let r = h.get_by_label(said).rect();
             assert_eq!(r.height(), ROW_H, "{e:?}");
@@ -1156,6 +1140,8 @@ mod tests {
             assert!(r.width() <= NAV_WIDTH - 2.0 * PAD as f32 + 0.5);
             last = r.top();
         }
+        assert!(h.query_by_label("Skills").is_none(), "they are in the settings");
+        assert!(h.query_by_label("Débats").is_none(), "they are in « Demander à l'IA »");
         // The violet badge of the inbox.
         let shapes: Vec<_> = h.output().shapes.iter().map(|c| c.shape.clone()).collect();
         assert!(
@@ -1243,7 +1229,7 @@ mod tests {
     #[test]
     fn a_screen_not_there_yet_cant_be_clicked() {
         let mut h = harness(state(), 700.0);
-        h.get_by_label("Débats").click();
+        h.get_by_label("Wiki").click();
         h.run();
         assert_eq!(h.state().2, None);
         h.get_by_label("Discussion").click();
@@ -1262,8 +1248,8 @@ mod tests {
         let me = h
             .get_by_label("Camille Martin, Administrateur, ton profil")
             .rect();
-        let skills = h.get_by_label("Skills").rect();
-        assert!(talk.top() > skills.bottom() && gear.top() > talk.bottom());
+        let wiki = h.get_by_label("Wiki").rect();
+        assert!(talk.top() > wiki.bottom() && gear.top() > talk.bottom());
         assert!(me.top() > gear.bottom() && me.bottom() <= 700.0);
         h.get_by_label("Discussion, 4 non lus").click();
         h.run();
@@ -1317,10 +1303,8 @@ mod tests {
             "Projets",
             "Mes tâches, 3",
             "Sessions IA",
-            "Boîte de réception, 2 non lus",
-            "Débats",
+            "Boîte de réception, 2 à traiter",
             "Wiki",
-            "Skills",
             "Discussion, 4 non lus",
             "Réglages",
             "Camille Martin, ton profil",
@@ -1427,12 +1411,12 @@ mod tests {
     #[test]
     fn the_teams_come_under_the_screens_and_open_the_dashboard() {
         let mut h = harness(with_teams(), 900.0);
-        let skills = h.get_by_label("Skills").rect();
+        let wiki = h.get_by_label("Wiki").rect();
         let design = h.get_by_label("Design, Claude").rect();
         let dev = h.get_by_label("Développement, Claude +1").rect();
         let tests = h.get_by_label("Tests").rect();
         let security = h.get_by_label("Sécurité").rect();
-        assert!(design.top() > skills.bottom() + 16.0, "a title in between");
+        assert!(design.top() > wiki.bottom() + 16.0, "a title in between");
         assert!(dev.top() > design.top() && tests.top() > dev.top());
         assert!(security.top() > tests.top());
         assert_eq!(dev.height(), TEAM_ROW_H);

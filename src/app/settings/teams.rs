@@ -519,8 +519,8 @@ fn team_skills(ui: &mut egui::Ui, team: &Team, offer: &Offer, act: &mut Option<T
             caption(
                 ui,
                 crate::tr!(
-                    "Aucun skill sur cet ordinateur : l'écran Skills en propose.",
-                    "No skill on this computer: the Skills screen offers some."
+                    "Aucun skill sur cet ordinateur : Réglages › Skills en propose.",
+                    "No skill on this computer: Settings › Skills offers some."
                 ),
             );
         }

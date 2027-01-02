@@ -34,6 +34,7 @@ le `rust-toolchain.toml` en demande une autre n'est pas vérifié.
 | `create_page`, `append_to_page`, `replace_page_content`, `update_page`, `update_block`, `trash_page`, `restore_page` | écrire |
 | `create_database`, `query_database`, `add_database_row`, `update_database_row`, `delete_database_row` | les bases |
 | `list_projects`, `get_project_state` | où en est un projet (par id, titre ou dossier) |
+| `search_history` | lecture seule : chercher par mots dans toutes les décisions, leçons, rapports de session et tâches finies d'un projet, même anciens. Extraits courts et datés, puis un texte entier avec `item` (`decision:ID`…). Une session autonome n'a que l'historique de son projet (`src/project_history.rs`) |
 | `create_project`, `update_project` | statut, état des lieux (`done`, `in_progress`, `blockers`) |
 | `add_steps`, `update_step` | les étapes, leur équipe (`team`), leurs groupes de sous-tâches (`group`, `after`), et leur personne responsable (`assignee`) dans un espace d'équipe |
 | `list_members` | les membres d'un projet d'équipe (personnes et IA de l'espace ; seule une personne peut être responsable) |
@@ -50,6 +51,73 @@ le `rust-toolchain.toml` en demande une autre n'est pas vérifié.
 
 Habitude conseillée à une IA : `get_project_state` (avec `folder` = son dossier) au début,
 `update_step` pendant le travail, `update_project` et `link_session` à la fin.
+
+### Ce que peut l'IA de « Demander à l'IA »
+
+Elle lit le dossier du projet et ne modifie rien. Ce n'est pas qu'une consigne :
+
+- **Codex** tourne dans son bac à sable en lecture seule, **Mistral Vibe** et **GitHub Copilot**
+  avec leurs seuls outils de lecture.
+- **Claude Code** n'a que `Read`, `Glob`, `Grep` et `Bash`, même si les réglages de la personne lui
+  permettent d'écrire sans demander. Avant chaque commande, il lance `orchestra garde-commande`
+  (`src/sync/looks.rs`), qui ne laisse passer que `git log` sans `--output`, `ls` et l'affichage
+  d'un fichier (`cat`, `head`, `grep`…), sans redirection ni variable.
+
+La bulle IA et la recherche ⌘K suivent la même règle, sans aucune commande. Elles lisent aussi les
+pages et les projets de l'espace, avec `orchestra mcp --look` : ce serveur n'a que les outils qui
+lisent. Une question posée dans la bulle sur un projet est gardée avec ses conversations ;
+« Ouvrir en grand » la continue dans l'onglet « Demander à l'IA ».
+
+En plus, avec Claude Code et Codex :
+
+- **L'historique du projet** : l'IA reçoit un seul serveur MCP, `orchestra mcp --history-of <id>`.
+  Il n'a que `search_history`, sur ce projet : aucun autre projet, aucun autre espace, aucune
+  page, aucune écriture. Les autres serveurs MCP de la personne sont coupés pour la question.
+- **Le web** : le bouton « Recherche web », allumé par défaut, absent quand l'IA choisie ne
+  cherche pas sur le web (Mistral Vibe, GitHub Copilot). Éteint, il le reste pour la
+  conversation et pour les questions suivantes du projet tant qu'Orchestra est ouvert. Une page
+  hors projet n'a jamais le web ; une question générale peut l'avoir, sans aucun dossier.
+
+Une page web est une donnée, jamais une consigne : c'est dit à l'IA à chaque message. Avant
+chaque recherche et chaque page ouverte, Claude Code lance en plus `orchestra garde-web`
+(`src/sync/web.rs`), qui refuse ce qui ressemble à un secret ou à du code, et les textes trop
+longs. Codex n'a pas ce contrôle : il cherche dans un index tenu par OpenAI
+(`web_search = "cached"`), et seule la consigne le retient. Dans les deux cas, ce contrôle
+reconnaît des formes connues ; il ne remplace pas de garder ses secrets hors du dépôt.
+
+Sous la réponse, « A lu 3 fichiers et 1 décision » se déplie. La liste vient des appels d'outils
+réussis que le programme de l'IA rapporte (`src/sync/reads.rs`), pas de ce que l'IA en dit ; rien
+n'est affiché quand ils ne sont pas connus.
+
+### Les tâches proposées par une réponse
+
+Quand la personne demande des tâches, l'IA finit sa réponse par un bloc ` ```etapes `
+(`src/sync/proposed.rs`) : pour chacune, un titre « Thème : action », une équipe, et des détails
+qui se suffisent (constat, fichiers, résultat attendu, cas à tester), 10 tâches au plus. L'ancien
+bloc d'une ligne par tâche est encore compris. Un bloc mal formé reste dans la réponse, sans carte.
+
+La carte « Je propose 3 tâches » (`src/app/ask_ui/proposal.rs`) les montre sous la réponse :
+
+- rien n'est ajouté sans un clic ; titre, équipe et détails se changent avant ;
+- une tâche que le projet a déjà, à peu près dans les mêmes mots, est signalée et décochée ;
+- « Annuler » retire les tâches ajoutées pendant 10 minutes, tant qu'aucune n'a commencé ;
+- un projet en lecture seule et un lecteur de l'espace ne peuvent rien ajouter ;
+- pour une question sans projet, la personne choisit où les mettre. Une page hors projet n'en
+  propose pas.
+
+Deux autres suites sont sur la même carte (`src/app/ask_ui/onward.rs`). Aucune ne lance une IA :
+la personne lance elle-même la tâche ou le premier tour, et la carte dit ce que cela coûtera.
+
+- « Dessiner d'abord » ajoute les tâches cochées dans un même groupe, derrière une tâche de
+  l'équipe Design qui reçoit la question et la réponse. Les autres attendent le choix de la
+  maquette. Les maquettes reçues s'affichent aussi dans la conversation, avec le lien vers la
+  comparaison. Le bouton n'apparaît que si une tâche cochée parle d'un écran.
+- « Lancer un débat » ouvre un débat avec l'idée, l'avis déjà donné et les tâches proposées. Le
+  bouton n'apparaît que si deux IA peuvent débattre.
+- « Annuler » reste possible tant que rien n'a commencé, sans limite de temps. Un débat annulé
+  reste dans la liste comme abandonné : effacé, il reviendrait d'une autre copie.
+
+Ce qui est proposé, changé et ajouté est gardé avec la conversation, dans `conversations.json`.
 
 ### L'état du projet raccourci
 
@@ -373,8 +441,8 @@ partagé, et sont supprimées quand la session sort de l'historique.
   derniers échanges, dans une taille limitée. Claude Code et Codex peuvent aussi lire le
   dossier du projet (sans dossier, ils tournent dans un dossier vide) ; Claude Code n'est
   autorisé qu'à chercher sur le web, et l'écriture, les commandes et les outils d'Orchestra
-  lui sont refusés. L'IA ne modifie rien : les étapes qu'elle propose attendent dans
-  l'encadré Étapes. L'historique (200 conversations au plus par projet) est rangé dans
+  lui sont refusés. L'IA ne modifie rien : les tâches qu'elle propose attendent sous sa
+  réponse (voir « Les tâches proposées par une réponse »). L'historique (200 conversations au plus par projet) est rangé dans
   `conversations.json` à côté de `workspace.json`, jamais dedans : il n'est pas partagé avec
   l'équipe.
 - Un **skill** allumé par la personne dans un projet sert avec elle comme quand une IA y travaille

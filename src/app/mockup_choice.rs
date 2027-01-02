@@ -710,6 +710,76 @@ pub(super) fn followed(
     open
 }
 
+/// The mockups of step `s` of `project` where they were asked for (« Demander à l'IA »): where
+/// the choice stands, the last ones in small, and the way to compare them. Nothing until the
+/// first ones come. True: the screen of the choice is to open.
+pub(super) fn received(ui: &mut egui::Ui, project: &str, s: &crate::project::Step) -> bool {
+    s.mockups.is_some() && strip(ui, s, &look(ui.ctx(), project, &s.id))
+}
+
+fn strip(ui: &mut egui::Ui, s: &crate::project::Step, kept: &[Kept]) -> bool {
+    let chosen = mockups::chosen(s, kept);
+    let shown = chosen.map(|(k, _)| k).or(kept.last());
+    let n = shown.map_or(0, |k| k.proposal.mockups.len());
+    let (said, ink) = match s.picked() {
+        _ if s.awaiting_choice() && n == 1 => (
+            crate::tr!("Une maquette attend ton accord.", "A mockup waits for your approval.").into(),
+            palette::BLOCKED,
+        ),
+        _ if s.awaiting_choice() => (
+            crate::tr!("Des maquettes attendent ton choix.", "Mockups wait for your choice.").into(),
+            palette::BLOCKED,
+        ),
+        Some(p) => (
+            crate::trf!("Maquette choisie : « {} ».", "Mockup chosen: « {} ».", p.name),
+            palette::DONE,
+        ),
+        None if s.wants_others() => (
+            crate::tr!(
+                "Tu as demandé d'autres pistes : elles arriveront ici.",
+                "You asked for other options: they will come here."
+            )
+            .into(),
+            palette::ACCENT_LIGHT,
+        ),
+        None => (
+            crate::tr!("La suite se fait sans maquette.", "The work goes on without a mockup.")
+                .to_string(),
+            palette::TEXT_SECOND,
+        ),
+    };
+    caption(ui, &said, ink);
+    let mut open = false;
+    match shown {
+        Some(k) => {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
+                let w = ui.available_width().min(180.0);
+                for (i, m) in k.proposal.mockups.iter().enumerate() {
+                    let down = egui::Layout::top_down(egui::Align::Min);
+                    ui.allocate_ui_with_layout(egui::vec2(w, 134.0), down, |ui| {
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        let shot = shot(ui.ctx(), &k.picture(i), SMALL);
+                        let name = crate::trf!("Voir « {} » en grand", "See « {} » in large", m.name);
+                        open |= picture(ui, &shot, egui::vec2(w, 110.0), &name).clicked();
+                        let on = chosen.is_some_and(|(_, at)| at == i);
+                        let ink = if on { palette::DONE } else { palette::TEXT_SECOND };
+                        let name = RichText::new(&m.name).font(typo::text(typo::CAPTION)).color(ink);
+                        ui.add(egui::Label::new(name).truncate());
+                    });
+                }
+            });
+        }
+        None => caption(ui, picture_elsewhere(), palette::TEXT_FAINT),
+    }
+    let label = match n {
+        0 => crate::tr!("Voir le choix", "See the choice"),
+        1 => crate::tr!("Voir la maquette en grand", "See the mockup in large"),
+        _ => crate::tr!("Comparer les maquettes en grand", "Compare the mockups in large"),
+    };
+    kit::button(ui, label, false).clicked() || open
+}
+
 /// What the project's decisions keep of the choice.
 fn decision(task: &str, p: &Picked) -> String {
     let task = crate::richtext::one_line(task, 120);

@@ -58,8 +58,8 @@ fn tell(ws: &mut Workspace, manual: bool) {
             "Skills: your projects stay on Manual"
         );
         let text = crate::tr!(
-            "« Je choisis » devient « Manuel », un réglage propre à chaque projet. Rien n'est ajouté à tes projets sans ton clic. Des suggestions s'affichent maintenant dans l'écran Skills.\n\nUn nouveau projet commence en « Automatique » : Orchestra peut y ajouter lui-même des skills d'auteurs connus, si le contrôle de sécurité n'a rien relevé. Le réglage se change en haut de l'écran Skills.",
-            "« I choose » becomes « Manual », a setting of each project. Nothing is added to your projects without your click. Suggestions now show on the Skills screen.\n\nA new project starts on « Automatic »: Orchestra may add skills from known authors to it by itself, if the security check found nothing. The setting is changed at the top of the Skills screen."
+            "« Je choisis » devient « Manuel », un réglage propre à chaque projet. Rien n'est ajouté à tes projets sans ton clic. Des suggestions s'affichent maintenant dans Réglages › Skills.\n\nUn nouveau projet commence en « Automatique » : Orchestra peut y ajouter lui-même des skills d'auteurs connus, si le contrôle de sécurité n'a rien relevé. Le réglage se change en haut de Réglages › Skills.",
+            "« I choose » becomes « Manual », a setting of each project. Nothing is added to your projects without your click. Suggestions now show in Settings › Skills.\n\nA new project starts on « Automatic »: Orchestra may add skills from known authors to it by itself, if the security check found nothing. The setting is changed at the top of Settings › Skills."
         );
         ws.notify(super::monthly::KIND, "", title, text, None);
     } else {

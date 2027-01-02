@@ -64,7 +64,7 @@ impl NotesApp {
                     }
                     self.detect_changes();
                 }
-                Err(e) => self.fail(crate::trf!(
+                Err(e) => self.fail_on(&id, crate::trf!(
                     "Regard extérieur impossible : {e}",
                     "Outside view failed: {e}"
                 )),

@@ -32,6 +32,8 @@ pub(in crate::app::orch_ui) struct Launch<'a> {
     /// are the person's (`RunRecord::person_ships`): the copy is on `dev`, never merged into
     /// main nor pushed.
     pub person_ships: bool,
+    /// Started again by itself after a limit: the session it goes on (`RunRecord::session`).
+    pub goes_on: &'a str,
 }
 
 impl<'a> Launch<'a> {
@@ -48,6 +50,7 @@ impl<'a> Launch<'a> {
             model: "",
             step: None,
             person_ships: false,
+            goes_on: "",
         }
     }
 
@@ -570,6 +573,7 @@ impl Start<'_> {
             model_reason: self.picked.reason.clone(),
             mode: self.agent.effective_mode(self.pr.session_mode()),
             person_ships: self.l.person_ships,
+            goes_on: self.l.goes_on.to_string(),
             ..Default::default()
         }
     }
@@ -784,6 +788,7 @@ impl NotesApp {
             let _ = crate::mockups::work_folder(Path::new(&start.copy.worktree));
         }
         let rec = start.record(&id, kept);
+        let session = rec.session().to_string();
         let live = start.live(id, term, first_prompt, &self.ws.settings);
         // A new session replaces any planned restart of this project.
         let replaced = cancel_resumes(&mut self.ws.runs, project);
@@ -791,14 +796,16 @@ impl NotesApp {
         self.ws.settings.screen_granted_version = granted_version;
         self.dirty_since.get_or_insert_with(Instant::now);
         self.orch.runs.push(live);
-        self.tell_security(project, issues);
-        for ask in asks {
-            let gone = crate::start_asks::send(&mut self.ws, project, ask);
-            self.inbox_removed.extend(gone);
-        }
-        if let Err(e) = asks_kept {
-            self.fail(e);
-        }
+        self.writing_as(&session, |app| {
+            app.tell_security(project, issues);
+            for ask in asks {
+                let gone = crate::start_asks::send(&mut app.ws, project, ask);
+                app.inbox_removed.extend(gone);
+            }
+            if let Err(e) = asks_kept {
+                app.fail(e);
+            }
+        });
         // The step a replaced restart was waiting on is released.
         for left in replaced {
             if Some(left.step.as_str()) != step {

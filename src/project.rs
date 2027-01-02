@@ -14,12 +14,14 @@ use std::time::{Duration, Instant};
 
 mod choice;
 mod compared;
+mod finished;
 mod groups;
 mod images;
 pub use choice::{DETAIL_MAX, MAX_ROUNDS, Picked, StepMockups};
 #[cfg(test)]
 pub use compared::tests as compared_tests;
 pub use compared::{Checked, Comparison, GAP_MAX, GAPS_MAX, Gap, Verdict};
+pub use finished::FinishedTask;
 pub use groups::{AFTER_MAX, GroupPlan, TaskGroup};
 pub use images::{IMAGES_MAX, StepImages, is_image_name};
 
@@ -406,6 +408,22 @@ pub struct Step {
         deserialize_with = "crate::lenient::or_default"
     )]
     pub skills: Option<crate::skills::assign::TaskSkills>,
+    /// When it was finished (ms; 0: it is open, or was finished before this was kept). Read with
+    /// `Step::finished_at`. Shared and merged like the status.
+    #[serde(
+        default,
+        skip_serializing_if = "is_zero",
+        deserialize_with = "crate::lenient::or_default"
+    )]
+    pub done_at: u64,
+    /// Who did it: an AI (`Agent::holder`), a person (`ProjectMember::id`, or `SOURCE_PERSON` in
+    /// a project without members). Empty: not known. Kept while it waits for the merge. Shared.
+    #[serde(
+        default,
+        skip_serializing_if = "String::is_empty",
+        deserialize_with = "crate::lenient::or_default"
+    )]
+    pub done_by: String,
 }
 
 /// A step sent back by the Security team before the merge, or a sub-task by Security or
@@ -1289,6 +1307,7 @@ impl Project {
             }
             match self.steps.iter_mut().find(|s| s.id == ts.id) {
                 Some(s) if takes_theirs(s, ts) => {
+                    (s.done_at, s.done_by) = Step::received_end(ts, Some(s));
                     s.title = clean(ts);
                     s.status = ts.status;
                     s.updated = ts.updated;
@@ -1321,6 +1340,7 @@ impl Project {
                 Some(_) => {}
                 None => {
                     let mut s = ts.clone();
+                    (s.done_at, s.done_by) = Step::received_end(ts, None);
                     s.title = clean(ts);
                     s.received = true;
                     s.assignee = received_person(&ts.assignee);
@@ -1440,7 +1460,7 @@ impl Project {
         } else {
             self.deleted_steps.remove(&step.id);
         }
-        step.updated = now_ms();
+        step.mark_edited();
         let id = step.id.clone();
         if !self.steps.iter().any(|s| s.id == id) {
             self.steps.insert(index.min(self.steps.len()), step);
@@ -1507,6 +1527,8 @@ impl Project {
             compared: Vec::new(),
             images: StepImages::default(),
             skills: None,
+            done_at: 0,
+            done_by: String::new(),
         };
         let id = s.id.clone();
         self.steps.push(s);
@@ -1519,9 +1541,11 @@ impl Project {
             return false;
         };
         if s.status != status {
+            s.done_by = if status == StepStatus::Done { s.finisher() } else { String::new() };
             s.status = status;
             s.blocked.clear();
             s.updated = now_ms();
+            s.done_at = if status == StepStatus::Done { s.updated } else { 0 };
             self.last_activity = s.updated;
             if status != StepStatus::Doing {
                 s.held_by.clear();
@@ -1594,7 +1618,7 @@ impl Project {
         };
         if s.assignee != member {
             s.assignee = member.to_string();
-            s.updated = now_ms();
+            s.mark_edited();
             self.last_activity = s.updated;
         }
         true
@@ -1612,7 +1636,7 @@ impl Project {
         };
         if s.title != title {
             s.title = title.to_string();
-            s.updated = now_ms();
+            s.mark_edited();
             self.last_activity = s.updated;
         }
         true
@@ -1627,7 +1651,7 @@ impl Project {
         };
         if s.description != text {
             s.description = text;
-            s.updated = now_ms();
+            s.mark_edited();
             self.last_activity = s.updated;
         }
         true
@@ -1645,7 +1669,7 @@ impl Project {
         };
         if s.branch != branch {
             s.branch = branch.to_string();
-            s.updated = now_ms();
+            s.mark_edited();
             self.last_activity = s.updated;
         }
         true
@@ -1658,7 +1682,7 @@ impl Project {
         };
         if s.priority != priority {
             s.priority = priority;
-            s.updated = now_ms();
+            s.mark_edited();
             self.last_activity = s.updated;
         }
         true
@@ -1676,7 +1700,7 @@ impl Project {
         };
         if s.due != due {
             s.due = due;
-            s.updated = now_ms();
+            s.mark_edited();
             self.last_activity = s.updated;
         }
         true
@@ -1692,7 +1716,10 @@ impl Project {
         if s.team_id != team {
             s.team_id = team;
             s.finished_by = None;
-            s.updated = now_ms();
+            if s.status != StepStatus::Done {
+                s.done_by.clear();
+            }
+            s.mark_edited();
             self.last_activity = s.updated;
         }
         true
@@ -1708,7 +1735,7 @@ impl Project {
         };
         // The AI and its model stay on this computer: not an edit for the other copies.
         if s.team_id != was.team_id || s.priority != was.priority {
-            s.updated = now_ms();
+            s.mark_edited();
         }
         s.team_id = was.team_id.clone();
         s.finished_by = was.finished_by.clone();
@@ -1727,7 +1754,7 @@ impl Project {
         };
         if s.sent_back != back {
             s.sent_back = back;
-            s.updated = now_ms();
+            s.mark_edited();
             self.last_activity = s.updated;
         }
         true
@@ -1815,6 +1842,8 @@ impl Project {
             ));
         }
         s.status = StepStatus::Doing;
+        s.done_at = 0;
+        s.done_by.clear();
         s.blocked.clear();
         s.held_by = me.to_string();
         s.held_at = now;
@@ -1866,7 +1895,6 @@ impl Project {
         last_activity > self.sessions_cleared
     }
 
-    /// Delete every finished step; returns how many went.
     /// Move step `id` just before step `before`, or, with None, just after the last step not
     /// yet done (the end of the open list, as shown). False when nothing moved.
     pub fn move_step(&mut self, id: &str, before: Option<&str>) -> bool {
@@ -1927,20 +1955,6 @@ impl Project {
             self.touch();
         }
         moved
-    }
-
-    pub fn remove_done_steps(&mut self) -> usize {
-        let before = self.steps.len();
-        let t = now_ms();
-        for s in self.steps.iter().filter(|s| s.status == StepStatus::Done) {
-            self.deleted_steps.insert(s.id.clone(), t);
-        }
-        self.steps.retain(|s| s.status != StepStatus::Done);
-        let n = before - self.steps.len();
-        if n > 0 {
-            self.touch();
-        }
-        n
     }
 
     pub fn progress(&self) -> (usize, usize) {
@@ -2081,7 +2095,7 @@ impl Project {
                     return false;
                 };
                 s.blocked = crate::richtext::one_line(why, BLOCKED_MAX);
-                s.updated = now_ms();
+                s.mark_edited();
                 self.last_activity = s.updated;
                 true
             }
@@ -2865,7 +2879,7 @@ pub fn project_to_markdown_with(
         };
         // How urgent and by when, when the person said so.
         let urgency = match (s.priority, s.due.as_str()) {
-            _ if s.status == StepStatus::Done => String::new(),
+            _ if s.status == StepStatus::Done => s.end_said(),
             (StepPriority::Normal, "") => String::new(),
             (p, "") => crate::trf!(" — priorité {}", " — priority {}", p.label().to_lowercase()),
             (p, day) => {
@@ -3680,10 +3694,6 @@ mod tests {
         p.set_step_status(&a, StepStatus::Done);
         assert_eq!(p.progress(), (1, 2));
         assert!(!p.set_step_status("nope", StepStatus::Done));
-        assert_eq!(p.remove_done_steps(), 1);
-        assert_eq!(p.progress(), (0, 1));
-        assert_eq!(p.steps[0].id, b);
-        assert_eq!(p.remove_done_steps(), 0);
     }
 
     #[test]

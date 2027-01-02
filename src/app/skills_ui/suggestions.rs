@@ -660,7 +660,7 @@ impl NotesApp {
         said: String,
         skills: Vec<(PathBuf, bool)>,
     ) {
-        if !matches!(self.view, View::Skills) {
+        if !self.skills_shown() {
             self.ack(said.clone());
         }
         let project = project.unwrap_or_default();

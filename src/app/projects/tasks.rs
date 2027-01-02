@@ -5,7 +5,7 @@
 use super::*;
 use crate::app::style::RED;
 use crate::project::{Step, StepPriority};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 mod board;
 pub(super) mod drag;
@@ -57,7 +57,6 @@ enum Filter {
     Doing,
     Blocked,
     Mine,
-    Done,
     All,
 }
 
@@ -68,19 +67,19 @@ impl Filter {
             Filter::Doing => crate::tr!("En cours", "In progress"),
             Filter::Blocked => crate::tr!("Bloquées", "Blocked"),
             Filter::Mine => crate::tr!("À moi", "Mine"),
-            Filter::Done => crate::tr!("Terminées", "Done"),
             Filter::All => crate::tr!("Toutes", "All"),
         }
     }
 
+    /// « Ouvertes » also shows, ticked, the tasks finished today. What only « Terminées » shows
+    /// (`Project::put_away`) is left out before.
     fn keeps(self, s: &Step, me: &str) -> bool {
         let open = s.status != StepStatus::Done;
         match self {
-            Filter::Open => open,
+            Filter::Open => open || s.finished_today(),
             Filter::Doing => s.status == StepStatus::Doing,
             Filter::Blocked => open && !s.blocked.is_empty(),
             Filter::Mine => open && !me.is_empty() && s.assignee == me,
-            Filter::Done => !open,
             Filter::All => true,
         }
     }
@@ -185,7 +184,12 @@ pub(super) fn set_status(pr: &mut Project, id: &str, st: StepStatus, me: &str) {
         if merge && !pr.role_of(me).may_merge() {
             return;
         }
+        let finished = |s: &&Step| s.status == StepStatus::Done || s.awaiting_merge();
+        let before = pr.steps.iter().find(|s| s.id == id).is_some_and(|s| finished(&s));
         crate::teams::finish(pr, id);
+        if !before {
+            pr.note_done_by(id, if me.is_empty() { crate::project::SOURCE_PERSON } else { me });
+        }
     } else {
         pr.set_step_status(id, st);
     }
@@ -335,6 +339,8 @@ struct Ctx<'a> {
     own_ais: &'a [crate::own_ai::OwnAi],
     /// The sub-tasks no session can start yet, and why (`waiting`).
     waiting: Vec<(String, String)>,
+    /// The tasks that only « Terminées » shows (`Project::put_away`).
+    away: HashSet<String>,
     /// The tasks the AI is splitting or has proposed to, and why it can't (`AiJobs`).
     splitting: Vec<String>,
     no_split: Option<String>,
@@ -374,6 +380,7 @@ impl<'a> Ctx<'a> {
             skills: cx.skills.as_deref(),
             own_ais: cx.own_ais.as_slice(),
             waiting: waiting(cx.pr, &cx.teams),
+            away: cx.pr.put_away_now(),
             splitting: cx.ai.splitting(cx.page_id),
             no_split: cx.ai.no_split.clone(),
         }
@@ -435,6 +442,7 @@ pub(super) fn steps_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
         skills: cx.skills.as_deref(),
         own_ais: cx.own_ais.as_slice(),
         waiting: waiting(cx.pr, &cx.teams),
+            away: cx.pr.put_away_now(),
         splitting: cx.ai.splitting(page_id),
         no_split: cx.ai.no_split.clone(),
     };
@@ -454,7 +462,7 @@ pub(super) fn steps_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
     {
         v.selected = None;
     }
-    v.checked.retain(|id| pr.steps.iter().any(|s| s.id == *id));
+    v.checked.retain(|id| !c.away.contains(id) && pr.steps.iter().any(|s| s.id == *id));
     let board = as_board(ui.ctx(), page_id);
     if board {
         v.filter = board::board_filter(v.filter);
@@ -487,7 +495,7 @@ pub(super) fn steps_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
                     add_button(ui, page_id, t);
                 }
                 if !pr.steps.is_empty() {
-                    toolbar(ui, page_id, &mut v, pr, &me, board, t);
+                    toolbar(ui, page_id, &mut v, pr, &c.away, &me, board, t);
                 }
             });
         });
@@ -568,6 +576,13 @@ pub(super) fn steps_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
                 );
             });
         } else {
+            // A task of « Terminées » has no row to open its details under.
+            if let Some(id) = v.selected.clone().filter(|id| c.away.contains(id)) {
+                panel_frame(ui, t, |ui| {
+                    task_panel(ui, &c, &mut v, pr, &id, &folder, vers, actions, &mut changes);
+                });
+                ui.add_space(6.0);
+            }
             task_list(
                 ui,
                 &c,
@@ -579,9 +594,6 @@ pub(super) fn steps_card(ui: &mut egui::Ui, cx: &mut Cx, extra: f32) -> f32 {
                 &mut changes,
                 true,
             );
-        }
-        if v.filter == Filter::Done || v.filter == Filter::All {
-            clear_done(ui, page_id, pr, ro, t);
         }
     });
     commit(pr, page_id, changes, c.me, c.teams, actions);
@@ -633,6 +645,7 @@ fn toolbar(
     page_id: &str,
     v: &mut View,
     pr: &Project,
+    away: &HashSet<String>,
     me: &str,
     board: bool,
     t: &Tone,
@@ -653,13 +666,18 @@ fn toolbar(
             Filter::Doing,
             Filter::Blocked,
             Filter::Mine,
-            Filter::Done,
             Filter::All,
         ]
     };
+    // « Ouvertes » says how many are left to do.
+    let counted = |f: Filter, s: &Step| f != Filter::Open || s.status != StepStatus::Done;
+    let held = |f: Filter| {
+        let here = pr.steps.iter().filter(|s| !away.contains(&s.id));
+        here.filter(|s| f.keeps(s, me) && counted(f, s)).count()
+    };
     let filters: Vec<(Filter, usize)> = offered
     .iter()
-    .map(|&f| (f, pr.steps.iter().filter(|s| f.keeps(s, me)).count()))
+    .map(|&f| (f, held(f)))
     // « À moi » only in a team; « Bloquées » only when some are.
     .filter(|&(f, n)| {
         !((f == Filter::Mine && (!team || me.is_empty())) || (f == Filter::Blocked && n == 0))
@@ -901,7 +919,7 @@ fn task_list(
     let (page_id, t, ro) = (c.page_id, c.t, c.ro);
     let query = v.query.trim().to_string();
     let shown =
-        |s: &Step| v.filter.keeps(s, c.me) && (query.is_empty() || matches_search(s, &query));
+        |s: &Step| !c.away.contains(&s.id) && v.filter.keeps(s, c.me) && (query.is_empty() || matches_search(s, &query));
     let groups = step_groups(&pr.steps);
     let rows: Vec<(usize, usize)> = groups
         .iter()
@@ -921,11 +939,17 @@ fn task_list(
         return;
     }
     if rows.is_empty() {
-        ui.label(
-            RichText::new(crate::tr!(
+        let finished = pr.steps.iter().all(|s| s.status == StepStatus::Done);
+        let said = if finished && query.is_empty() {
+            crate::tr!("Toutes les tâches sont finies.", "Every task is finished.")
+        } else {
+            crate::tr!(
                 "Aucune tâche ici : changez de filtre ou de recherche.",
                 "No task here: change the filter or the search."
-            ))
+            )
+        };
+        ui.label(
+            RichText::new(said)
             .color(t.tertiary)
             .italics(),
         );
@@ -2216,18 +2240,26 @@ fn bulk_bar(
                 if gone.is_some_and(|r| r.inner) {
                     v.checked.clear();
                 }
-                tick_links(ui, v, pr, me, t);
+                tick_links(ui, v, pr, &c.away, me, t);
             });
         });
 }
 
 /// « Tout sélectionner » (every task the list shows, for the person `me`) and « Tout
 /// désélectionner ».
-fn tick_links(ui: &mut egui::Ui, v: &mut View, pr: &Project, me: &str, t: &Tone) {
+fn tick_links(
+    ui: &mut egui::Ui,
+    v: &mut View,
+    pr: &Project,
+    away: &HashSet<String>,
+    me: &str,
+    t: &Tone,
+) {
     let query = v.query.trim().to_string();
     let all: Vec<String> = pr
         .steps
         .iter()
+        .filter(|s| !away.contains(&s.id))
         .filter(|s| v.filter.keeps(s, me) && (query.is_empty() || matches_search(s, &query)))
         .map(|s| s.id.clone())
         .collect();
@@ -2238,59 +2270,6 @@ fn tick_links(ui: &mut egui::Ui, v: &mut View, pr: &Project, me: &str, t: &Tone)
     }
     if quiet_link(ui, crate::tr!("Tout désélectionner", "Deselect all"), t).clicked() {
         v.checked.clear();
-    }
-}
-
-/// « Supprimer les terminées »: a second click confirms, nothing goes on one slip.
-fn clear_done(ui: &mut egui::Ui, page_id: &str, pr: &mut Project, ro: bool, t: &Tone) {
-    let done = pr.progress().0;
-    if ro || done == 0 {
-        return;
-    }
-    ui.add_space(6.0);
-    let confirm_key = ("clear-done", page_id);
-    let confirming = flag(ui, confirm_key);
-    let mut clear = false;
-    ui.horizontal(|ui| {
-        if confirming {
-            let sure = if done == 1 {
-                crate::tr!(
-                    "Confirmer : supprimer 1 tâche terminée",
-                    "Confirm: delete 1 finished task"
-                )
-                .to_string()
-            } else {
-                crate::trf!(
-                    "Confirmer : supprimer {done} tâches terminées",
-                    "Confirm: delete {done} finished tasks"
-                )
-            };
-            if ui
-                .add(
-                    egui::Label::new(RichText::new(sure).size(13.0).color(RED))
-                        .sense(egui::Sense::click()),
-                )
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .clicked()
-            {
-                clear = true;
-                toggle_flag(ui, confirm_key);
-            }
-            if quiet_link(ui, crate::tr!("Annuler", "Cancel"), t).clicked() {
-                toggle_flag(ui, confirm_key);
-            }
-        } else if quiet_link(
-            ui,
-            crate::tr!("Supprimer les terminées", "Delete finished ones"),
-            t,
-        )
-        .clicked()
-        {
-            toggle_flag(ui, confirm_key);
-        }
-    });
-    if clear {
-        pr.remove_done_steps();
     }
 }
 
@@ -2364,12 +2343,12 @@ mod tests {
                 .map(|s| s.id.clone())
                 .collect()
         };
-        assert_eq!(ids(Filter::Open, ""), [a.clone(), b.clone()]);
+        // « C », finished today, stays ticked there.
+        assert_eq!(ids(Filter::Open, ""), [a.clone(), b.clone(), c.clone()]);
         assert_eq!(ids(Filter::Doing, ""), [b.clone()]);
         assert_eq!(ids(Filter::Blocked, ""), [a.clone()]);
         assert_eq!(ids(Filter::Mine, "moi-id"), [a.clone()]);
         assert!(ids(Filter::Mine, "").is_empty());
-        assert_eq!(ids(Filter::Done, ""), [c.clone()]);
         assert_eq!(ids(Filter::All, "").len(), 3);
     }
 

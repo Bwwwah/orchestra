@@ -64,9 +64,16 @@ impl Trail {
     }
 }
 
-/// The name `v` is saved under in `Settings::last_screen`: never changed once written.
-fn key(v: View) -> &'static str {
+/// What `Settings::last_screen` holds when the skills were shown last, from the time they had a
+/// screen of their own: still read, no longer written.
+const SKILLS: &str = "skills";
+
+/// The name `v` is saved under in `Settings::last_screen`: never changed once written. « Demander
+/// à l'IA » on its filter « Débats » (`on_debates`) has the name of the debates, which had a
+/// screen of their own: both reopen there (`debates_screen`).
+fn key(v: View, on_debates: bool) -> &'static str {
     match v {
+        View::Ask if on_debates => "debates",
         View::Page => "page",
         View::Home => "home",
         View::Trash => "trash",
@@ -76,7 +83,6 @@ fn key(v: View) -> &'static str {
         View::Inbox => "inbox",
         View::Ask => "ask",
         View::Debates => "debates",
-        View::Skills => "skills",
         View::Browser => "browser",
         View::DesignTeam => "design-team",
         View::Mockups => "mockups",
@@ -110,13 +116,20 @@ pub(super) fn at_start(ws: &Workspace) -> Option<Place> {
         "inbox" => View::Inbox,
         "ask" => View::Ask,
         "debates" => View::Debates,
-        "skills" => View::Skills,
+        // Behind the settings, which open (`settings_at_start`).
+        SKILLS => View::Home,
         "design-team" => View::DesignTeam,
         // « Aperçu » needs its project's server, stopped since: its project's page. So does a
         // name written by a later version.
         _ => return page(Some(&s.last_page)),
     };
     Some(Place { view, page: None })
+}
+
+/// The settings' section to open at start: the skills', for a file whose last screen was theirs.
+pub(super) fn settings_at_start(ws: &Workspace) -> Option<SettingsTab> {
+    let s = &ws.settings;
+    (!s.start_fresh && s.last_screen == SKILLS).then_some(SettingsTab::Skills)
 }
 
 impl NotesApp {
@@ -178,9 +191,10 @@ impl NotesApp {
             View::Mockups => self.mockups.project().to_string(),
             _ => now.page.clone().unwrap_or_default(),
         };
+        let screen = key(now.view, self.ask.on_debates());
         let s = &mut self.ws.settings;
-        if s.last_screen != key(now.view) || s.last_page != page {
-            s.last_screen = key(now.view).into();
+        if s.last_screen != screen || s.last_page != page {
+            s.last_screen = screen.into();
             s.last_page = page;
         }
         self.trail.arrive(now);
@@ -281,20 +295,38 @@ mod tests {
             View::Inbox,
             View::Ask,
             View::Debates,
-            View::Skills,
             View::DesignTeam,
         ] {
-            ws.settings.last_screen = key(v).into();
+            ws.settings.last_screen = key(v, false).into();
             assert_eq!(at_start(&ws), Some(on(v)));
+            assert_eq!(settings_at_start(&ws), None);
         }
+        // The list of the debates, with or without one opened since.
+        for v in [View::Ask, View::Debates] {
+            assert_eq!(key(v, true), "debates");
+        }
+        assert_eq!(key(View::Home, true), "home");
         // « Aperçu » and the mockups come back as their project's page.
         ws.settings.last_page = ids[0].clone();
         for v in [View::Browser, View::Mockups] {
-            ws.settings.last_screen = key(v).into();
+            ws.settings.last_screen = key(v, false).into();
             assert_eq!(at_start(&ws), Some(page(&ids[0])));
         }
 
         ws.settings.start_fresh = true;
+        assert_eq!(at_start(&ws), None);
+    }
+
+    /// Written while the skills had a screen of their own.
+    #[test]
+    fn the_former_skills_screen_reopens_in_the_settings() {
+        let mut ws = Workspace::default();
+        ws.settings.last_screen = "skills".into();
+        assert_eq!(settings_at_start(&ws), Some(SettingsTab::Skills));
+        // What closing the settings shows.
+        assert_eq!(at_start(&ws), Some(on(View::Home)));
+        ws.settings.start_fresh = true;
+        assert_eq!(settings_at_start(&ws), None);
         assert_eq!(at_start(&ws), None);
     }
 }

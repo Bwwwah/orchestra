@@ -234,6 +234,26 @@ pub fn from_text(ws: &mut Workspace, text: &str, project: &str) -> Result<String
     Ok(add(ws, d))
 }
 
+/// The debate on an idea already talked over with an AI (« Demander à l'IA »): `details` has
+/// what that gave. Its id. `project` may be empty.
+pub fn from_talk(
+    ws: &mut Workspace,
+    idea: &str,
+    details: &str,
+    project: &str,
+) -> Result<String, String> {
+    let mut d = on(idea, project)?;
+    d.set_details(details);
+    Ok(add(ws, d))
+}
+
+/// Takes back debate `id`, just started, before any AI spoke in it. It stays, given up: one
+/// removed would come back from another copy of the space. False: too late, or no such debate.
+pub fn take_back(ws: &mut Workspace, id: &str) -> bool {
+    let found = ws.debates.iter_mut().find(|d| d.id == id);
+    found.is_some_and(|d| !d.begun() && d.decide(false).is_ok())
+}
+
 /// The debate on question `msg` of the inbox, with the options the responder found; its id.
 pub fn from_question(ws: &mut Workspace, msg: &str) -> Result<String, String> {
     if let Some(id) = of_question(ws, msg) {
@@ -509,6 +529,26 @@ mod tests {
         pr.read_only = true;
         assert!(!close_tasks(&mut ws, "b"));
         assert_eq!(count(&ws), (1, 0, 1));
+    }
+
+    #[test]
+    fn a_debate_from_a_talk_is_taken_back_until_an_ai_speaks() {
+        use crate::debate::Side;
+        let (mut ws, _, site) = space();
+        let id = from_talk(&mut ws, "Un export PDF", "Avis : oui.", &site).unwrap();
+        let d = debate(&mut ws, &id).clone();
+        assert_eq!((d.subject.as_str(), &d.project), ("Un export PDF", &site));
+        assert_eq!(d.details, "Avis : oui.");
+        assert!(take_back(&mut ws, &id));
+        assert_eq!(debate(&mut ws, &id).status, Status::Dropped);
+        assert!(!take_back(&mut ws, &id), "once");
+
+        let id = from_talk(&mut ws, "Un export PDF", "", "").unwrap();
+        debate(&mut ws, &id).argue(Side::First, "Oui", "codex").unwrap();
+        assert!(!take_back(&mut ws, &id));
+        assert_eq!(debate(&mut ws, &id).status, Status::Debating);
+        assert!(!take_back(&mut ws, "absent"));
+        assert!(from_talk(&mut ws, " ", "Avis", &site).is_err());
     }
 
     #[test]

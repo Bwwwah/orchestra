@@ -9,9 +9,11 @@
 #[macro_use]
 mod i18n;
 mod accounts;
+mod activity;
 mod agents;
 mod app;
 mod assignments;
+mod attention;
 mod audit;
 mod auto;
 mod awake;
@@ -57,6 +59,7 @@ mod previews;
 mod proc;
 mod proxy;
 mod project;
+mod project_history;
 mod review;
 mod richtext;
 mod risk;
@@ -173,7 +176,10 @@ fn main() {
             println!("orchestra {}", env!("CARGO_PKG_VERSION"));
             0
         }
-        Some("mcp") => mcp::run(),
+        Some("mcp") => mcp::run(&args[1..]),
+        // Started by Claude Code before a web search of a question (see sync/web.rs).
+        Some("garde-web") => sync::web::guard_main(),
+        Some(sync::looks::GUARD) => sync::looks::guard_main(),
         // The responder, started by the MCP server for a question an AI asked (see triage.rs).
         Some("trier") => triage::run(args.get(1).map(String::as_str)),
         Some("statusline") => {

@@ -1,6 +1,6 @@
-//! The inbox: the messages in a list on the left,
-//! filtered by kind (Tout, Questions, Fins de session, Rapports, Erreurs), each with its kind
-//! in colour and a dot while unread; on the right, the one chosen. A question shows the
+//! The inbox: the messages in a list on the left, in two parts, « À traiter » (what waits for
+//! something the person does, `attention`) and « Activité » (everything else), each message
+//! with its kind in colour; on the right, the one chosen. A question shows the
 //! responder's analysis, one row per option with the recommended one marked, a field to
 //! answer, « Envoyer », « En faire un débat » and « Plus tard »; any other message its key
 //! facts and what can be done with it. On a narrow window the list fills the screen and the
@@ -9,9 +9,11 @@
 use super::asks;
 use super::security::{PointAsked, points_list};
 use super::*;
+use crate::activity::Story;
 use crate::app::parts::kit;
 use crate::app::skills_ui::{NewsAsked, news};
 use crate::app::style::{palette, typo};
+use crate::attention::{Rule, Why};
 use crate::debate::start;
 use crate::model::{InboxMsg, RunRecord};
 
@@ -30,65 +32,55 @@ const HEAD_ONE_ROW_W: f32 = 560.0;
 /// The kind's stripe on the left of a row.
 const STRIPE_W: f32 = 3.0;
 
-/// The list's filters.
+/// The two lists.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub(in crate::app) enum Filter {
+pub(in crate::app) enum Shown {
+    /// « À traiter »: what waits for something the person does (`attention`).
     #[default]
-    All,
-    Questions,
-    Ends,
-    Reports,
-    Errors,
+    Todo,
+    /// « Activité »: everything else.
+    Activity,
 }
 
-impl Filter {
-    const ALL: [Filter; 5] = [
-        Filter::All,
-        Filter::Questions,
-        Filter::Ends,
-        Filter::Reports,
-        Filter::Errors,
-    ];
+impl Shown {
+    const ALL: [Shown; 2] = [Shown::Todo, Shown::Activity];
 
     fn label(self) -> &'static str {
         match self {
-            Filter::All => crate::tr!("Tout", "All"),
-            Filter::Questions => crate::tr!("Questions", "Questions"),
-            Filter::Ends => crate::tr!("Fins de session", "Session ends"),
-            Filter::Reports => crate::tr!("Rapports", "Reports"),
-            Filter::Errors => crate::tr!("Erreurs", "Errors"),
+            Shown::Todo => crate::tr!("À traiter", "To deal with"),
+            Shown::Activity => crate::tr!("Activité", "Activity"),
         }
     }
 
-    /// What the list says when the filter keeps nothing.
+    /// What the list says when it is empty.
     fn empty(self) -> &'static str {
         match self {
-            Filter::All => crate::tr!("Rien pour l'instant.", "Nothing yet."),
-            Filter::Questions => crate::tr!("Aucune question des IA.", "No question from the AIs."),
-            Filter::Ends => crate::tr!("Aucune fin de session.", "No session end."),
-            Filter::Reports => crate::tr!("Aucun rapport.", "No report."),
-            Filter::Errors => crate::tr!("Aucune erreur.", "No error."),
-        }
-    }
-
-    pub(in crate::app) fn keeps(self, m: &InboxMsg) -> bool {
-        match self {
-            Filter::All => true,
-            Filter::Questions => m.kind == "question",
-            Filter::Ends => m.kind == "fin",
-            Filter::Reports => m.kind == "rapport",
-            Filter::Errors => m.kind == "erreur",
+            Shown::Todo => crate::tr!("Rien n'attend ta réponse.", "Nothing waits for your answer."),
+            Shown::Activity => crate::tr!("Rien pour l'instant.", "Nothing yet."),
         }
     }
 }
 
-/// The messages `f` lists (indices in `inbox`), newest first; the questions still with the
-/// responder are not the person's yet.
-pub(in crate::app) fn listed(inbox: &[InboxMsg], f: Filter) -> Vec<usize> {
+/// The messages of the list `tab` (indices in `inbox`), newest first; `waiting`: those « À
+/// traiter ». The one `held`, just dealt with, stays there while it is shown: its « Annuler »
+/// is on it. The questions still with the responder are not the person's yet.
+pub(in crate::app) fn listed(
+    inbox: &[InboxMsg],
+    waiting: &[(usize, Why)],
+    tab: Shown,
+    held: Option<&str>,
+) -> Vec<usize> {
+    let waits = |i: usize| waiting.iter().any(|(k, _)| *k == i);
+    let todo = |i: usize| waits(i) || held == Some(inbox[i].id.as_str());
     (0..inbox.len())
         .rev()
-        .filter(|&i| !inbox[i].being_sorted() && f.keeps(&inbox[i]))
+        .filter(|&i| !inbox[i].being_sorted() && todo(i) == (tab == Shown::Todo))
         .collect()
+}
+
+/// Whether « Vider l'activité » takes `m`: not an answer no AI has received yet.
+fn clearable(m: &InboxMsg) -> bool {
+    m.kind != "question" || m.project.is_empty() || m.answer_seen()
 }
 
 /// The message shown on the right: the one chosen (`id`) while the list holds it, else the
@@ -123,6 +115,24 @@ fn moved(listed: &[usize], i: usize, step: isize) -> Option<usize> {
     listed.get(to as usize).copied()
 }
 
+/// The message that takes the place of `i` when it leaves the list: below it, else above.
+fn beside(listed: &[usize], i: usize) -> Option<usize> {
+    let other = |step| moved(listed, i, step).filter(|&k| k != i);
+    other(1).or_else(|| other(-1))
+}
+
+/// The latest message of each line.
+fn heads(lines: &[Vec<usize>]) -> Vec<usize> {
+    lines.iter().map(|l| l[0]).collect()
+}
+
+/// `beside` among the lines: what is left of the session of `i` first.
+fn next_to(lines: &[Vec<usize>], i: usize) -> Option<usize> {
+    let line = lines.iter().find(|l| l.contains(&i))?;
+    let left = line.iter().copied().find(|&k| k != i);
+    left.or_else(|| beside(&heads(lines), i))
+}
+
 /// A message's kind: its colour and its name.
 pub(in crate::app) fn kind_look(kind: &str) -> (Color32, &'static str) {
     match kind {
@@ -138,6 +148,7 @@ pub(in crate::app) fn kind_look(kind: &str) -> (Color32, &'static str) {
         crate::preflight::known::KIND => (palette::BLOCKED, crate::tr!("Sécurité", "Security")),
         crate::start_asks::MOCKUPS_KIND => (palette::BLOCKED, crate::tr!("Maquette", "Mockup")),
         crate::debate::TASK_KIND => (palette::ACCENT_LIGHT, crate::tr!("Débat", "Debate")),
+        crate::debate::DECIDE_KIND => (palette::BLOCKED, crate::tr!("Débat", "Debate")),
         _ => (palette::TEXT_FAINT, crate::tr!("Info", "Info")),
     }
 }
@@ -164,7 +175,7 @@ pub(in crate::app) fn question_state(m: &InboxMsg) -> Option<(Color32, &'static 
 }
 
 /// « 12 min », « 1 h 05 », « moins d'une minute ».
-fn span(ms: u64) -> String {
+pub(super) fn span(ms: u64) -> String {
     let min = ms / 60_000;
     match min {
         0 => crate::tr!("moins d'une minute", "under a minute").into(),
@@ -231,11 +242,27 @@ fn narrow_key() -> egui::Id {
     egui::Id::unique("inbox-narrow-detail")
 }
 
-/// Opens message `id` in the inbox, whatever the filter (the ⌘K palette).
+/// The message just dealt with in « À traiter », kept there while it is shown.
+fn held_key() -> egui::Id {
+    egui::Id::unique("inbox-held")
+}
+
+/// Set to open the list that holds the message chosen.
+fn find_key() -> egui::Id {
+    egui::Id::unique("inbox-find")
+}
+
+/// The message of a session shown whole, in place of the session's card.
+fn whole_key() -> egui::Id {
+    egui::Id::unique("inbox-whole")
+}
+
+/// Opens message `id` in the inbox, in the list that holds it (the ⌘K palette).
 pub(in crate::app) fn show_message(ctx: &egui::Context, id: &str) {
     ctx.data_mut(|d| {
         d.insert_temp(selected_key(), id.to_string());
-        d.insert_temp(tab_key(), Filter::All);
+        d.insert_temp(whole_key(), id.to_string());
+        d.insert_temp(find_key(), true);
         d.insert_temp(narrow_key(), true);
     });
 }
@@ -244,6 +271,14 @@ pub(in crate::app) fn show_message(ctx: &egui::Context, id: &str) {
 enum Do {
     /// A row clicked, or an arrow key.
     Select(usize),
+    /// A message of a session, whole.
+    Whole(usize),
+    /// Back to the session's card.
+    Session(usize),
+    /// A message in the other list.
+    Find(usize),
+    /// Every message of a session in the activity, by one of them.
+    RemoveSession(usize),
     /// Narrow window: back to the list.
     Back,
     Answer(usize, String),
@@ -253,7 +288,8 @@ enum Do {
     /// Its page, or its project's.
     Open(usize),
     OpenProject(String),
-    Unread(usize),
+    /// « C'est réglé » (true), or « Remettre à traiter ».
+    Settle(usize, bool),
     Remove(usize),
     Unblock(Unblock),
     Run(String, &'static str),
@@ -265,8 +301,8 @@ enum Do {
     Ask(usize, asks::Asked),
     /// A button of a message about mockups: its project, their step.
     Mockups(String, String, crate::app::mockup_choice::Asked),
-    AllRead,
-    ClearAll,
+    /// « Vider l'activité ».
+    ClearActivity,
 }
 
 impl NotesApp {
@@ -276,12 +312,17 @@ impl NotesApp {
         ui.painter().rect_filled(full, 0.0, palette::BG);
         let t = tone(true);
         let ctx = ui.ctx().clone();
-        // Sent here to answer (« Répondre » elsewhere picks the old inbox's « À répondre »).
+        let waiting = self.inbox_waiting();
+        // Sent here to answer (« Répondre » elsewhere): on the latest question.
         if ctx.data(|d| d.get_temp::<u8>(inbox_filter_id())) == Some(1) {
-            ctx.data_mut(|d| {
-                d.insert_temp(inbox_filter_id(), 0u8);
-                d.insert_temp(tab_key(), Filter::Questions);
-            });
+            ctx.data_mut(|d| d.insert_temp(inbox_filter_id(), 0u8));
+            self.to_question(&ctx, &waiting);
+        }
+        if ctx.data_mut(|d| d.remove_temp::<bool>(find_key())).is_some() {
+            let id: Option<String> = ctx.data(|d| d.get_temp(selected_key()));
+            let todo = waiting.iter().any(|(i, _)| Some(&self.ws.inbox[*i].id) == id.as_ref());
+            let tab = if todo { Shown::Todo } else { Shown::Activity };
+            ctx.data_mut(|d| d.insert_temp(tab_key(), tab));
         }
         let margin = if full.width() < 600.0 { 16.0 } else { PAD };
         let inner = egui::Rect::from_min_max(
@@ -290,9 +331,15 @@ impl NotesApp {
         );
         let mut todo: Option<Do> = None;
         let mut head = pane(ui, inner);
-        let mut tab: Filter = ctx.data(|d| d.get_temp(tab_key())).unwrap_or_default();
-        self.inbox_head(&mut head, &t, actions, &mut tab, &mut todo);
-        ctx.data_mut(|d| d.insert_temp(tab_key(), tab));
+        let mut tab: Shown = ctx.data(|d| d.get_temp(tab_key())).unwrap_or_default();
+        let before = tab;
+        self.inbox_head(&mut head, &t, actions, &mut tab, waiting.len(), &mut todo);
+        ctx.data_mut(|d| {
+            d.insert_temp(tab_key(), tab);
+            if tab != before {
+                d.remove_temp::<String>(held_key());
+            }
+        });
         let body = egui::Rect::from_min_max(
             egui::pos2(inner.left(), head.min_rect().bottom() + 12.0),
             inner.max,
@@ -300,9 +347,25 @@ impl NotesApp {
         if body.height() < 40.0 {
             return;
         }
-        let list = listed(&self.ws.inbox, tab);
         let picked: Option<String> = ctx.data(|d| d.get_temp(selected_key()));
-        let current = chosen(&self.ws.inbox, &list, picked.as_deref());
+        let held: Option<String> = ctx.data(|d| d.get_temp(held_key()));
+        let all = listed(&self.ws.inbox, &waiting, tab, held.as_deref());
+        let lines = match tab {
+            // What waits is dealt with one by one, whatever session it comes from.
+            Shown::Todo => all.iter().map(|&i| vec![i]).collect(),
+            Shown::Activity => crate::activity::lines(&self.ws.inbox, &all),
+        };
+        let list = heads(&lines);
+        // A session is chosen by any of its messages.
+        let current = chosen(&self.ws.inbox, &all, picked.as_deref());
+        let line = current.and_then(|i| lines.iter().find(|l| l.contains(&i)));
+        let current = line.map(|l| l[0]);
+        // On the right: one message, or the session (None).
+        let whole: Option<String> = ctx.data(|d| d.get_temp(whole_key()));
+        let message = line.and_then(|l| match l.as_slice() {
+            [one] => Some(*one),
+            l => l.iter().copied().find(|&i| Some(&self.ws.inbox[i].id) == whole.as_ref()),
+        });
         let wide = body.width() >= TWO_PANES_W;
         let alone =
             !wide && current.is_some() && ctx.data(|d| d.get_temp(narrow_key())).unwrap_or(false);
@@ -326,15 +389,22 @@ impl NotesApp {
         };
         if let Some(r) = list_rect {
             let mut p = pane(ui, r);
-            if let Some(d) = self.inbox_list(&mut p, &list, current) {
+            if let Some(d) = self.inbox_list(&mut p, &lines, current, tab) {
                 todo = Some(d);
             }
         }
-        if let (Some(r), Some(i)) = (detail_rect, current) {
+        if let (Some(r), Some(i)) = (detail_rect, message) {
             self.look_at_security(&ctx, i);
             self.look_at_asks(&ctx, i);
             let mut p = pane(ui, r);
-            if let Some(d) = self.inbox_detail(&mut p, i, !wide, &t) {
+            let why = waiting.iter().find(|(k, _)| *k == i).map(|(_, w)| *w);
+            let of_session = line.is_some_and(|l| l.len() > 1);
+            if let Some(d) = self.inbox_detail(&mut p, i, why, !wide, of_session, &t) {
+                todo = Some(d);
+            }
+        } else if let (Some(r), Some(l)) = (detail_rect, line) {
+            let mut p = pane(ui, r);
+            if let Some(d) = self.session_detail(&mut p, l, &waiting, !wide, &t) {
                 todo = Some(d);
             }
         } else if let Some(r) = detail_rect {
@@ -374,36 +444,38 @@ impl NotesApp {
             }
         }
         if let Some(d) = todo {
-            self.inbox_do(ui, d, &list, actions);
+            self.inbox_do(ui, d, &lines, actions);
         }
     }
 
-    /// The title, what waits in a few words, the buttons for every message, the copies left
-    /// without a message, the reports to condense, and the filters.
+    /// The title, « Vider l'activité » on that list, the copies left without a message, the
+    /// reports to condense, and the two lists; `waiting`: how many messages wait.
     fn inbox_head(
         &mut self,
         ui: &mut egui::Ui,
         t: &Tone,
         actions: &mut Vec<Action>,
-        tab: &mut Filter,
+        tab: &mut Shown,
+        waiting: usize,
         todo: &mut Option<Do>,
     ) {
         ui.spacing_mut().item_spacing.y = 8.0;
         let title = RichText::new(crate::tr!("Boîte de réception", "Inbox"))
             .font(typo::title(typo::SCREEN_TITLE))
             .color(palette::TEXT);
-        let unread = self.ws.unread();
-        let empty = self.ws.inbox.is_empty();
+        let waits = self.inbox_waiting();
+        let activity = listed(&self.ws.inbox, &waits, Shown::Activity, None);
+        let clear = *tab == Shown::Activity && activity.iter().any(|i| clearable(&self.ws.inbox[*i]));
         let buttons = |ui: &mut egui::Ui, todo: &mut Option<Do>| {
-            // « Tout supprimer »: a second click confirms, nothing goes on one slip.
+            // « Vider l'activité »: a second click confirms, nothing goes on one slip.
             let confirm_id = egui::Id::unique("inbox-clear-confirm");
             let confirming = ui.data(|d| d.get_temp::<bool>(confirm_id)).unwrap_or(false);
-            if !empty {
+            if clear {
                 if confirming {
                     if kit::button(ui, crate::tr!("Annuler", "Cancel"), false).clicked() {
                         ui.data_mut(|d| d.insert_temp(confirm_id, false));
                     }
-                    let sure = crate::tr!("Confirmer : tout supprimer", "Confirm: delete all");
+                    let sure = crate::tr!("Confirmer : vider l'activité", "Confirm: clear the activity");
                     let r = ui.add(
                         egui::Button::new(
                             RichText::new(sure)
@@ -419,25 +491,14 @@ impl NotesApp {
                         .min_size(egui::vec2(0.0, kit::BUTTON_H)),
                     );
                     if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                        *todo = Some(Do::ClearAll);
+                        *todo = Some(Do::ClearActivity);
                         ui.data_mut(|d| d.insert_temp(confirm_id, false));
                     }
-                } else if kit::button(ui, crate::tr!("Tout supprimer", "Delete all"), false)
+                } else if kit::button(ui, crate::tr!("Vider l'activité", "Clear the activity"), false)
                     .clicked()
                 {
                     ui.data_mut(|d| d.insert_temp(confirm_id, true));
                 }
-            }
-            if !confirming
-                && unread > 0
-                && kit::button(
-                    ui,
-                    crate::tr!("Tout marquer comme lu", "Mark all as read"),
-                    false,
-                )
-                .clicked()
-            {
-                *todo = Some(Do::AllRead);
             }
         };
         if ui.available_width() >= HEAD_ONE_ROW_W {
@@ -451,51 +512,18 @@ impl NotesApp {
             ui.add(egui::Label::new(title).wrap());
             ui.horizontal(|ui| buttons(ui, todo));
         }
-        let waiting = self
-            .ws
-            .inbox
-            .iter()
-            .filter(|m| m.waits_for_person())
-            .count();
-        let glance = match (unread, waiting) {
-            (0, 0) => crate::tr!(
-                "Tout est lu, aucune question ne t'attend.",
-                "All read, no question waiting for you."
-            )
-            .to_string(),
-            (u, 0) => crate::trf!("{u} non lu(s)", "{u} unread"),
-            (0, w) => crate::trf!(
-                "{w} question(s) t'attendent",
-                "{w} question(s) waiting for you"
-            ),
-            (u, w) => crate::trf!(
-                "{u} non lu(s) · {w} question(s) t'attendent",
-                "{u} unread · {w} question(s) waiting for you"
-            ),
-        };
-        ui.label(
-            RichText::new(glance)
-                .font(typo::text(13.0))
-                .color(palette::TEXT_SECOND),
-        );
         ui.add_space(4.0);
         // Work left in copies whose end message was deleted: nowhere else to deal with it.
         self.orphans_card(ui, t, actions);
         // Too many days of reports: said here, where they arrive.
         self.old_reports_notice(ui, t, actions);
-        let counts: Vec<String> = Filter::ALL
-            .iter()
-            .map(|f| listed(&self.ws.inbox, *f).len().to_string())
-            .collect();
-        let items: Vec<kit::Tab<'_, Filter>> = Filter::ALL
-            .iter()
-            .zip(&counts)
-            .map(|(f, n)| kit::Tab {
-                value: *f,
-                label: f.label(),
-                count: (n != "0").then_some(n.as_str()),
-            })
-            .collect();
+        // Only what waits is counted.
+        let n = waiting.to_string();
+        let items = Shown::ALL.map(|value| kit::Tab {
+            value,
+            label: value.label(),
+            count: (value == Shown::Todo && waiting > 0).then_some(n.as_str()),
+        });
         let r = egui::ScrollArea::horizontal()
             .id_salt("inbox-tabs")
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
@@ -504,11 +532,55 @@ impl NotesApp {
         super::super::tutorial::mark(ui, "inbox:filters", r.rect);
     }
 
-    /// The messages of the filter, newest first under their day; `current` is the one shown.
-    fn inbox_list(&self, ui: &mut egui::Ui, list: &[usize], current: Option<usize>) -> Option<Do> {
+    /// The card of a session, `messages` being those of its line in the activity.
+    fn session_detail(
+        &self,
+        ui: &mut egui::Ui,
+        messages: &[usize],
+        waiting: &[(usize, Why)],
+        back: bool,
+        t: &Tone,
+    ) -> Option<Do> {
         let rect = ui.max_rect();
         card_fill(ui, rect);
-        let tab: Filter = ui.data(|d| d.get_temp(tab_key())).unwrap_or_default();
+        let session = &self.ws.inbox[messages[0]].session;
+        let mut theirs = waiting.iter().filter(|(i, _)| self.ws.inbox[*i].session == *session);
+        let waits = theirs.next().map(|(i, _)| (*i, 1 + theirs.count()));
+        let mut todo = None;
+        egui::ScrollArea::vertical()
+            .id_salt(("inbox-session", session))
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let frame = egui::Frame::new().inner_margin(egui::Margin::symmetric(24, 20));
+                frame.show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = 10.0;
+                    if back && back_link(ui, t) {
+                        todo = Some(Do::Back);
+                    }
+                    let asked = story::card(ui, &self.ws, messages, waits, t);
+                    todo = asked.map(|a| match a {
+                        story::Asked::Message(i) => Do::Whole(i),
+                        story::Asked::Page(p) => Do::OpenProject(p),
+                        story::Asked::Waiting(i) => Do::Find(i),
+                        story::Asked::Remove => Do::RemoveSession(messages[0]),
+                    }).or(todo.take());
+                });
+            });
+        todo
+    }
+
+    /// The lines of the list `tab`, newest first under their day; `current` is the one shown,
+    /// by its latest message.
+    fn inbox_list(
+        &self,
+        ui: &mut egui::Ui,
+        list: &[Vec<usize>],
+        current: Option<usize>,
+        tab: Shown,
+    ) -> Option<Do> {
+        let rect = ui.max_rect();
+        card_fill(ui, rect);
         let (now, offset) = (crate::model::now_ms(), auto::local_offset_ms());
         let mut todo = None;
         egui::ScrollArea::vertical()
@@ -532,7 +604,8 @@ impl NotesApp {
                             return;
                         }
                         let mut group = "";
-                        for (k, &i) in list.iter().enumerate() {
+                        for (k, line) in list.iter().enumerate() {
+                            let i = line[0];
                             let m = &self.ws.inbox[i];
                             let g = day_group(m.at, now, offset);
                             if g != group {
@@ -548,12 +621,17 @@ impl NotesApp {
                                 });
                                 ui.add_space(4.0);
                             }
-                            let project = self.project_name(m);
-                            // The unread dot, unlike the counters elsewhere, stays the whole visit:
-                            // the list is where the person sorts what they read (all is read on
-                            // leaving, as before).
-                            let r =
-                                list_row(ui, m, project.as_deref(), current == Some(i), !m.read);
+                            // No dot in the activity: nothing there waits to be read.
+                            let fresh = tab == Shown::Todo && !m.read;
+                            let on = current == Some(i);
+                            let r = if tab == Shown::Activity && !m.session.is_empty() {
+                                let s = Story::of(&self.ws, &m.session);
+                                let said = story::Said::of(&self.ws, s.as_ref(), m);
+                                list_row(ui, &Row::of_session(m, &said, line.len()), on, fresh)
+                            } else {
+                                let project = self.project_name(m).unwrap_or_default();
+                                list_row(ui, &Row::of_message(m, project), on, fresh)
+                            };
                             if k == 0 {
                                 super::super::tutorial::mark(ui, "inbox:message", r.rect);
                             }
@@ -573,8 +651,17 @@ impl NotesApp {
             .flatten()
     }
 
-    /// Message `i`, whole, in its card. `back`: a narrow window, with a way back to the list.
-    fn inbox_detail(&self, ui: &mut egui::Ui, i: usize, back: bool, t: &Tone) -> Option<Do> {
+    /// Message `i`, whole, in its card. `why`: what it waits for. `back`: a narrow window, with
+    /// a way back to the list; `of_session`: opened from its session's card, with a way back.
+    fn inbox_detail(
+        &self,
+        ui: &mut egui::Ui,
+        i: usize,
+        why: Option<Why>,
+        back: bool,
+        of_session: bool,
+        t: &Tone,
+    ) -> Option<Do> {
         let rect = ui.max_rect();
         card_fill(ui, rect);
         let m = &self.ws.inbox[i];
@@ -604,6 +691,16 @@ impl NotesApp {
                 .find(|(id, _)| *id == r.id)
                 .map(|(_, a)| a)
         });
+        // « C'est réglé », for what nothing else tells; « Remettre à traiter » after it.
+        let settle = match why {
+            Some(w) => m.settled_by_hand(w).then_some(true),
+            None if m.settled_at > 0 => {
+                let open = InboxMsg { settled_at: 0, ..m.clone() };
+                let again = Rule::new(&self.ws, &self.inbox_live()).why(&open);
+                again.is_some_and(|w| m.settled_by_hand(w)).then_some(false)
+            }
+            None => None,
+        };
         let mut todo = None;
         egui::ScrollArea::vertical()
             .id_salt(("inbox-detail", &m.id))
@@ -614,22 +711,24 @@ impl NotesApp {
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.spacing_mut().item_spacing.y = 10.0;
-                        if back
-                            && super::super::projects::quiet_link(
-                                ui,
-                                crate::tr!("← Tous les messages", "← All messages"),
-                                t,
-                            )
-                            .clicked()
-                        {
+                        if back && back_link(ui, t) {
                             todo = Some(Do::Back);
                         }
-                        if let Some(d) = detail_head(ui, m, project.as_deref(), t) {
+                        let session = crate::tr!("← Toute la session", "← The whole session");
+                        if of_session && super::super::projects::quiet_link(ui, session, t).clicked() {
+                            todo = Some(Do::Session(i));
+                        }
+                        // Deleted, it would be told again: deciding is the way out.
+                        let kept = why == Some(Why::Debate);
+                        if let Some(d) = detail_head(ui, m, project.as_deref(), kept, t) {
                             todo = Some(d.into_do(i));
                         }
                         let fixable = fix.is_some();
                         if title_and_text(ui, m, fix.as_ref().map(Unblock::label), t) {
                             todo = fix.map(Do::Unblock);
+                        }
+                        if let Some(said) = story::settled_alone(m) {
+                            pill(ui, &said, palette::DONE);
                         }
                         if let Some(n) = &m.skills {
                             ui.add_space(4.0);
@@ -667,21 +766,24 @@ impl NotesApp {
                         } else {
                             facts_card(ui, &key_facts(m, project.as_deref(), run.or(failed)));
                             if let Some(r) = run.or(failed) {
-                                run_lists(ui, r, t);
+                                let steps: Vec<&str> = r.steps_done.iter().map(String::as_str).collect();
+                                let checks: Vec<&str> = r.checks.iter().map(String::as_str).collect();
+                                run_lists(ui, &steps, &checks, t);
                             }
                             ui.add_space(4.0);
                             ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
                                 let has_page = m.page.as_ref().is_some_and(|p| !p.is_empty());
                                 let open = match (has_page, m.kind.as_str()) {
-                                    (true, "fin" | "rapport") => {
-                                        Some(crate::tr!("Ouvrir le rapport", "Open the report"))
-                                    }
+                                    (true, "fin" | "rapport") => Some(see_report()),
                                     (true, _) => {
                                         Some(crate::tr!("Ouvrir la page", "Open the page"))
                                     }
                                     (false, crate::skills::monthly::KIND) => {
                                         Some(crate::tr!("Ouvrir les skills", "Open the skills"))
+                                    }
+                                    (false, crate::debate::DECIDE_KIND) => {
+                                        Some(crate::tr!("Voir le débat", "See the debate"))
                                     }
                                     (false, _) if !m.project.is_empty() => {
                                         Some(crate::tr!("Ouvrir le projet", "Open the project"))
@@ -703,14 +805,15 @@ impl NotesApp {
                                 {
                                     todo = Some(Do::Open(i));
                                 }
-                                if kit::button(
-                                    ui,
-                                    crate::tr!("Marquer comme non lu", "Mark as unread"),
-                                    false,
-                                )
-                                .clicked()
-                                {
-                                    todo = Some(Do::Unread(i));
+                                if let Some(done) = settle {
+                                    let said = if done {
+                                        crate::tr!("C'est réglé", "It's settled")
+                                    } else {
+                                        crate::tr!("Remettre à traiter", "Put back to deal with")
+                                    };
+                                    if kit::button(ui, said, false).clicked() {
+                                        todo = Some(Do::Settle(i, done));
+                                    }
                                 }
                             });
                             // Before « Fusionner »: the screen made, beside its mockup.
@@ -733,21 +836,86 @@ impl NotesApp {
         todo
     }
 
+    /// Shows the latest question that waits, in « À traiter ».
+    fn to_question(&self, ctx: &egui::Context, waiting: &[(usize, Why)]) {
+        let last = waiting.iter().rev().find(|(_, w)| *w == Why::Question);
+        ctx.data_mut(|d| {
+            d.insert_temp(tab_key(), Shown::Todo);
+            if let Some((i, _)) = last {
+                d.insert_temp(selected_key(), self.ws.inbox[*i].id.clone());
+            }
+        });
+    }
+
     /// Does what the screen asked for.
-    fn inbox_do(&mut self, ui: &mut egui::Ui, d: Do, list: &[usize], actions: &mut Vec<Action>) {
+    fn inbox_do(
+        &mut self,
+        ui: &mut egui::Ui,
+        d: Do,
+        lines: &[Vec<usize>],
+        actions: &mut Vec<Action>,
+    ) {
+        let list = &heads(lines);
         let ctx = ui.ctx().clone();
         let select = |ctx: &egui::Context, id: &str| {
             ctx.data_mut(|d| d.insert_temp(selected_key(), id.to_string()))
         };
+        // Dealt with, the message stays in the list while it is shown.
+        let held = match &d {
+            Do::Security(i, _) | Do::Ask(i, _) => Some(*i),
+            Do::Mockups(..) | Do::Run(..) => {
+                let id: Option<String> = ctx.data(|d| d.get_temp(selected_key()));
+                chosen(&self.ws.inbox, list, id.as_deref())
+            }
+            _ => None,
+        };
+        let in_todo = ctx.data(|d| d.get_temp::<Shown>(tab_key())).unwrap_or_default() == Shown::Todo;
+        if let Some(i) = held.filter(|_| in_todo) {
+            let id = self.ws.inbox[i].id.clone();
+            select(&ctx, &id);
+            ctx.data_mut(|d| d.insert_temp(held_key(), id));
+        }
         match d {
             Do::Select(i) => {
-                let m = &mut self.ws.inbox[i];
-                select(&ctx, &m.id);
-                ctx.data_mut(|d| d.insert_temp(narrow_key(), true));
-                if !m.read {
-                    m.read = true;
-                    self.dirty_since.get_or_insert_with(Instant::now);
+                select(&ctx, &self.ws.inbox[i].id);
+                ctx.data_mut(|d| {
+                    d.insert_temp(narrow_key(), true);
+                    d.remove_temp::<String>(held_key());
+                    d.remove_temp::<String>(whole_key());
+                });
+                for &k in lines.iter().find(|l| l.contains(&i)).into_iter().flatten() {
+                    let m = &mut self.ws.inbox[k];
+                    if !m.read {
+                        m.read = true;
+                        self.dirty_since.get_or_insert_with(Instant::now);
+                    }
                 }
+            }
+            Do::Whole(i) => {
+                let id = self.ws.inbox[i].id.clone();
+                select(&ctx, &id);
+                ctx.data_mut(|d| d.insert_temp(whole_key(), id));
+            }
+            Do::Session(i) => {
+                select(&ctx, &self.ws.inbox[i].id);
+                ctx.data_mut(|d| d.remove_temp::<String>(whole_key()));
+            }
+            Do::Find(i) => {
+                show_message(&ctx, &self.ws.inbox[i].id);
+                ctx.request_repaint();
+            }
+            Do::RemoveSession(i) => {
+                if let Some(k) = beside(list, i) {
+                    select(&ctx, &self.ws.inbox[k].id);
+                }
+                let line = lines.iter().find(|l| l.contains(&i));
+                // Newest first: those left to remove keep their place.
+                for &k in line.into_iter().flatten() {
+                    if clearable(&self.ws.inbox[k]) {
+                        self.inbox_removed.insert(self.ws.inbox.remove(k).id);
+                    }
+                }
+                self.dirty_since.get_or_insert_with(Instant::now);
             }
             Do::Back => {
                 ctx.data_mut(|d| d.insert_temp(narrow_key(), false));
@@ -778,7 +946,9 @@ impl NotesApp {
                     super::super::projects::show_new_task(&ctx, &m.project);
                 }
                 let project = m.project.clone();
-                if let Some(p) = m.page.clone().filter(|p| !p.is_empty()) {
+                if let Some(debate) = crate::debate::to_decide_told(m).map(str::to_string) {
+                    self.show_debate(debate);
+                } else if let Some(p) = m.page.clone().filter(|p| !p.is_empty()) {
                     actions.push(Action::Open(p));
                 } else if m.kind == crate::skills::monthly::KIND && !project.is_empty() {
                     self.show_skills_of(&project);
@@ -790,16 +960,22 @@ impl NotesApp {
                 self.dirty_since.get_or_insert_with(Instant::now);
             }
             Do::OpenProject(p) => actions.push(Action::Open(p)),
-            Do::Unread(i) => {
-                self.ws.inbox[i].read = false;
+            Do::Settle(i, done) => {
+                // It goes to the other list: the one below takes its place.
+                if let Some(k) = next_to(lines, i) {
+                    select(&ctx, &self.ws.inbox[k].id);
+                }
+                let m = &mut self.ws.inbox[i];
+                if done {
+                    m.settle(crate::model::now_ms());
+                } else {
+                    m.unsettle();
+                }
                 self.dirty_since.get_or_insert_with(Instant::now);
             }
             Do::Remove(i) => {
-                // The one below takes its place.
-                if let Some(k) = moved(list, i, 1)
-                    .filter(|&k| k != i)
-                    .or_else(|| moved(list, i, -1))
-                {
+                // The rest of its session, else the one below, takes its place.
+                if let Some(k) = next_to(lines, i) {
                     select(&ctx, &self.ws.inbox[k].id);
                 }
                 let m = self.ws.inbox.remove(i);
@@ -807,10 +983,8 @@ impl NotesApp {
                 self.dirty_since.get_or_insert_with(Instant::now);
             }
             Do::Unblock(Unblock::Answer) => {
-                ctx.data_mut(|d| d.insert_temp(tab_key(), Filter::Questions));
-                if let Some(m) = self.ws.inbox.iter().rev().find(|m| m.waits_for_person()) {
-                    select(&ctx, &m.id);
-                }
+                let waiting = self.inbox_waiting();
+                self.to_question(&ctx, &waiting);
             }
             Do::Unblock(Unblock::Terminal(id)) => {
                 self.orch.watching = Some(id);
@@ -831,16 +1005,14 @@ impl NotesApp {
             Do::Mockups(project, step, asked) => {
                 self.mockup_asked(&ctx, &project, &step, asked, actions);
             }
-            Do::AllRead => {
-                for m in self.ws.inbox.iter_mut() {
-                    m.read = true;
-                }
-                self.dirty_since.get_or_insert_with(Instant::now);
-            }
-            Do::ClearAll => {
-                let n = self.ws.inbox.len();
-                for m in self.ws.inbox.drain(..) {
-                    self.inbox_removed.insert(m.id);
+            Do::ClearActivity => {
+                let waiting = self.inbox_waiting();
+                let mut gone = listed(&self.ws.inbox, &waiting, Shown::Activity, None);
+                gone.retain(|i| clearable(&self.ws.inbox[*i]));
+                let n = gone.len();
+                // Newest first: those left to remove keep their place.
+                for i in gone {
+                    self.inbox_removed.insert(self.ws.inbox.remove(i).id);
                 }
                 self.dirty_since.get_or_insert_with(Instant::now);
                 self.ack(crate::trf!(
@@ -898,7 +1070,7 @@ fn card_fill(ui: &egui::Ui, rect: egui::Rect) {
 }
 
 /// A word in a tinted pill: a kind, a state.
-fn pill(ui: &mut egui::Ui, text: &str, color: Color32) -> egui::Response {
+pub(super) fn pill(ui: &mut egui::Ui, text: &str, color: Color32) -> egui::Response {
     let g = ui
         .painter()
         .layout_no_wrap(text.to_string(), typo::semibold(11.0), color);
@@ -912,23 +1084,67 @@ fn pill(ui: &mut egui::Ui, text: &str, color: Color32) -> egui::Response {
 }
 
 /// A label that leaves the clicks to the row under it.
-fn still(ui: &mut egui::Ui, text: RichText) -> egui::Response {
+pub(super) fn still(ui: &mut egui::Ui, text: RichText) -> egui::Response {
     ui.add(egui::Label::new(text).selectable(false).truncate())
 }
 
-/// One message in the list: its kind in colour (and a question's state), its age, a dot while
-/// unread, its title on one line and its project. The whole row is one button.
-fn list_row(
-    ui: &mut egui::Ui,
-    m: &InboxMsg,
-    project: Option<&str>,
-    on: bool,
-    unread: bool,
-) -> egui::Response {
-    let (color, kind) = kind_look(&m.kind);
+/// The button that opens a session's report.
+pub(super) fn see_report() -> &'static str {
+    crate::tr!("Voir le rapport", "See the report")
+}
+
+/// The narrow window's way back to the list; true when it is clicked.
+fn back_link(ui: &mut egui::Ui, t: &Tone) -> bool {
+    let all = crate::tr!("← Tous les messages", "← All messages");
+    super::super::projects::quiet_link(ui, all, t).clicked()
+}
+
+/// What a line of the list says.
+struct Row<'a> {
+    id: &'a str,
+    at: u64,
+    kind: (Color32, &'static str),
+    /// A question's, or « Réglé tout seul ».
+    state: Option<(Color32, &'static str)>,
+    title: &'a str,
+    /// Under the title: the project, with the AI and the number of messages for a session.
+    under: String,
+}
+
+impl<'a> Row<'a> {
+    fn of_message(m: &'a InboxMsg, project: String) -> Row<'a> {
+        let alone = crate::tr!("Réglé tout seul", "Settled by itself");
+        let alone = m.settled_alone.then_some((palette::DONE, alone));
+        Row {
+            id: &m.id,
+            at: m.at,
+            kind: kind_look(&m.kind),
+            state: question_state(m).or(alone),
+            title: &m.title,
+            under: project,
+        }
+    }
+
+    /// `latest`: the session's latest message in the list, of `messages`.
+    fn of_session(latest: &'a InboxMsg, said: &'a story::Said, messages: usize) -> Row<'a> {
+        Row {
+            id: &latest.session,
+            at: latest.at,
+            kind: (palette::DONE, crate::tr!("Session", "Session")),
+            state: None,
+            title: &said.title,
+            under: said.line(messages),
+        }
+    }
+}
+
+/// One line of the list: its kind in colour (and its state), its age, a dot while unread, its
+/// title on one line and what is under it. The whole row is one button.
+fn list_row(ui: &mut egui::Ui, m: &Row, on: bool, unread: bool) -> egui::Response {
+    let (color, kind) = m.kind;
     let r = ui.scope_builder(
         egui::UiBuilder::new()
-            .id_salt(("inbox-row", &m.id))
+            .id_salt(("inbox-row", m.id))
             .sense(egui::Sense::click()),
         |ui| {
             let hovered = ui.response().contains_pointer();
@@ -956,7 +1172,7 @@ fn list_row(
                             ui,
                             RichText::new(kind).font(typo::semibold(11.5)).color(color),
                         );
-                        if let Some((c, s)) = question_state(m) {
+                        if let Some((c, s)) = m.state {
                             still(
                                 ui,
                                 RichText::new("·")
@@ -988,16 +1204,16 @@ fn list_row(
                     };
                     still(
                         ui,
-                        RichText::new(&m.title).font(font).color(if on || unread {
+                        RichText::new(m.title).font(font).color(if on || unread {
                             palette::TEXT
                         } else {
                             palette::TEXT_SECOND
                         }),
                     );
-                    if let Some(p) = project {
+                    if !m.under.is_empty() {
                         still(
                             ui,
-                            RichText::new(p)
+                            RichText::new(&m.under)
                                 .font(typo::text(typo::CAPTION))
                                 .color(palette::TEXT_FAINT),
                         );
@@ -1016,7 +1232,7 @@ fn list_row(
         },
     );
     r.response
-        .widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &m.title));
+        .widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, m.title));
     r.response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -1036,8 +1252,14 @@ impl Head {
 }
 
 /// Above a message: its kind, a question's state, its project (a link), when it came, and
-/// the ✕ to delete it (a question twice: an AI may be waiting for its answer).
-fn detail_head(ui: &mut egui::Ui, m: &InboxMsg, project: Option<&str>, t: &Tone) -> Option<Head> {
+/// the ✕ to delete it (a question twice: an AI may be waiting for its answer), unless `kept`.
+fn detail_head(
+    ui: &mut egui::Ui,
+    m: &InboxMsg,
+    project: Option<&str>,
+    kept: bool,
+    t: &Tone,
+) -> Option<Head> {
     let mut out = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
@@ -1058,7 +1280,7 @@ fn detail_head(ui: &mut egui::Ui, m: &InboxMsg, project: Option<&str>, t: &Tone)
                 if delete_question_button(ui, &m.id, t) {
                     out = Some(Head::Remove);
                 }
-            } else if super::super::icons::delete_cross(
+            } else if !kept && super::super::icons::delete_cross(
                 ui,
                 22.0,
                 t.tertiary,
@@ -1360,7 +1582,7 @@ fn given_answer(ui: &mut egui::Ui, m: &InboxMsg, t: &Tone) -> bool {
 }
 
 /// The key facts in two columns, name on the left in faint text.
-fn facts_card(ui: &mut egui::Ui, facts: &[(&str, String)]) {
+pub(super) fn facts_card(ui: &mut egui::Ui, facts: &[(&str, String)]) {
     egui::Frame::new()
         .fill(palette::BG)
         .stroke(egui::Stroke::new(1.0, palette::BORDER))
@@ -1413,7 +1635,7 @@ fn facts_card(ui: &mut egui::Ui, facts: &[(&str, String)]) {
 const FACT_GAP: f32 = 18.0;
 
 /// A session's finished steps and its checks, when it has some.
-fn run_lists(ui: &mut egui::Ui, r: &RunRecord, t: &Tone) {
+pub(super) fn run_lists(ui: &mut egui::Ui, steps_done: &[&str], checks: &[&str], t: &Tone) {
     let section = |ui: &mut egui::Ui, name: &str| {
         ui.label(
             RichText::new(name)
@@ -1421,23 +1643,23 @@ fn run_lists(ui: &mut egui::Ui, r: &RunRecord, t: &Tone) {
                 .color(palette::TEXT_FAINT),
         );
     };
-    if !r.steps_done.is_empty() {
+    if !steps_done.is_empty() {
         section(ui, crate::tr!("Étapes finies", "Steps done"));
-        for s in &r.steps_done {
+        for s in steps_done {
             ui.horizontal(|ui| {
                 kit::status_dot(ui, palette::DONE, crate::tr!("Finie", "Done"));
                 ui.add(
-                    egui::Label::new(RichText::new(s).font(typo::text(13.0)).color(palette::TEXT))
+                    egui::Label::new(RichText::new(*s).font(typo::text(13.0)).color(palette::TEXT))
                         .wrap(),
                 );
             });
         }
     }
-    if !r.checks.is_empty() {
+    if !checks.is_empty() {
         section(ui, crate::tr!("Vérifications", "Checks"));
-        for c in &r.checks {
+        for c in checks {
             ui.add(
-                egui::Label::new(RichText::new(c).font(typo::code(12.0)).color(t.secondary))
+                egui::Label::new(RichText::new(*c).font(typo::code(12.0)).color(t.secondary))
                     .wrap()
                     .selectable(true),
             );
@@ -1482,28 +1704,39 @@ mod tests {
     }
 
     #[test]
-    fn each_filter_lists_its_kind_newest_first_without_the_questions_being_sorted() {
+    fn what_waits_is_apart_from_the_activity_newest_first() {
         let ib = inbox();
-        assert_eq!(
-            ids(&ib, &listed(&ib, Filter::All)),
-            ["m1", "e1", "r1", "q2", "f1", "q1"]
-        );
-        assert_eq!(ids(&ib, &listed(&ib, Filter::Questions)), ["q2", "q1"]);
-        assert_eq!(ids(&ib, &listed(&ib, Filter::Ends)), ["f1"]);
-        assert_eq!(ids(&ib, &listed(&ib, Filter::Reports)), ["r1"]);
-        assert_eq!(ids(&ib, &listed(&ib, Filter::Errors)), ["e1"]);
+        let w = [(0, Why::Question), (5, Why::Failure)];
+        assert_eq!(ids(&ib, &listed(&ib, &w, Shown::Todo, None)), ["e1", "q1"]);
+        // A question still with the responder is in neither.
+        let activity = listed(&ib, &w, Shown::Activity, None);
+        assert_eq!(ids(&ib, &activity), ["m1", "r1", "q2", "f1"]);
+        // Just dealt with, and still shown.
+        assert_eq!(ids(&ib, &listed(&ib, &w[..1], Shown::Todo, Some("e1"))), ["e1", "q1"]);
+        let activity = listed(&ib, &w[..1], Shown::Activity, Some("e1"));
+        assert_eq!(ids(&ib, &activity), ["m1", "r1", "q2", "f1"]);
+    }
+
+    #[test]
+    fn clearing_the_activity_keeps_an_answer_no_ai_has_received() {
+        let mut m = msg("q", "question", 1);
+        (m.project, m.answer, m.answered_at) = ("p".into(), "Oui".into(), 5);
+        assert!(!clearable(&m));
+        m.seen_at = 6;
+        assert!(clearable(&m));
+        assert!(clearable(&msg("f", "fin", 1)));
     }
 
     #[test]
     fn the_message_shown_is_the_one_chosen_while_listed_else_the_first() {
         let ib = inbox();
-        let all = listed(&ib, Filter::All);
+        let all: Vec<usize> = (0..ib.len()).rev().filter(|i| !ib[*i].being_sorted()).collect();
         assert_eq!(
             chosen(&ib, &all, Some("f1")).map(|i| ib[i].id.as_str()),
             Some("f1")
         );
-        // Not under this filter any more: the list's first.
-        let errors = listed(&ib, Filter::Errors);
+        // Not in this list any more: its first.
+        let errors = [5];
         assert_eq!(
             chosen(&ib, &errors, Some("f1")).map(|i| ib[i].id.as_str()),
             Some("e1")
@@ -1519,15 +1752,15 @@ mod tests {
     fn later_goes_to_the_next_question_waiting_else_to_the_next_message() {
         let mut ib = inbox();
         ib.push(msg("q3", "question", 8));
-        let all = listed(&ib, Filter::All);
+        let all: Vec<usize> = (0..ib.len()).rev().filter(|i| !ib[*i].being_sorted()).collect();
         let pos = |id: &str| ib.iter().position(|m| m.id == id).unwrap();
         // From the newest question, down to the other one waiting (q2 is answered).
         assert_eq!(after_later(&ib, &all, pos("q3")), Some(pos("q1")));
         // From the last one, back up to the one waiting above.
         assert_eq!(after_later(&ib, &all, pos("q1")), Some(pos("q3")));
         // Nothing else waits: the message below, else above.
-        let qs = listed(&ib[..7], Filter::All);
-        assert_eq!(after_later(&ib[..7], &qs, pos("q1")), Some(pos("f1")));
+        let qs = &all[1..];
+        assert_eq!(after_later(&ib[..7], qs, pos("q1")), Some(pos("f1")));
         assert_eq!(after_later(&ib, &[pos("q1")], pos("q1")), None);
     }
 
@@ -1545,6 +1778,22 @@ mod tests {
         assert_eq!(moved(&[4, 2, 0], 4, 1), Some(2));
         assert_eq!(moved(&[4, 2, 0], 0, 1), Some(0));
         assert_eq!(moved(&[4, 2, 0], 7, 1), None);
+        // One that leaves the list gives its place to the one below, else above.
+        assert_eq!(beside(&[4, 2, 0], 2), Some(0));
+        assert_eq!(beside(&[4, 2, 0], 0), Some(2));
+        assert_eq!(beside(&[4], 4), None);
+    }
+
+    #[test]
+    fn a_message_that_leaves_its_session_gives_its_place_to_the_rest_of_it() {
+        let lines = [vec![9], vec![7, 5, 2], vec![4]];
+        assert_eq!(heads(&lines), [9, 7, 4]);
+        assert_eq!(next_to(&lines, 5), Some(7));
+        assert_eq!(next_to(&lines, 7), Some(5));
+        // Alone on its line: the one below, else above.
+        assert_eq!(next_to(&lines, 9), Some(7));
+        assert_eq!(next_to(&lines, 4), Some(7));
+        assert_eq!(next_to(&lines, 3), None);
     }
 
     #[test]

@@ -25,10 +25,8 @@ enum View {
     Inbox,
     /// « Demander à l'IA »: the conversations of every project (ask_ui.rs).
     Ask,
-    /// The debates, or the one open (debate_ui.rs).
+    /// The debate open (debate_ui.rs); none: « Demander à l'IA » on its filter « Débats ».
     Debates,
-    /// The skills, one project at a time (skills_ui/screen.rs).
-    Skills,
     /// « Aperçu »: a project's app in a web view (browser_ui.rs).
     Browser,
     /// The Design team made ready: its tools, its AI, its skills (design_team.rs).
@@ -37,15 +35,9 @@ enum View {
     Mockups,
 }
 
-const INBOX_BADGE_DELAY: Duration = Duration::from_secs(3);
-
-fn inbox_badges_visible(view: View, elapsed: Duration) -> bool {
-    view != View::Inbox || !inbox_seen(elapsed)
-}
-
 /// Long enough in the inbox for its messages to count as seen.
 fn inbox_seen(elapsed: Duration) -> bool {
-    elapsed >= INBOX_BADGE_DELAY
+    elapsed >= Duration::from_secs(3)
 }
 
 enum Action {
@@ -128,8 +120,8 @@ enum Action {
     WatchRun(String),
     /// « Aperçu » of a project (its page id), from the live session given, if any.
     Preview(String, Option<String>),
-    /// « Gérer les skills… »: the screen Skills.
-    ShowSkills,
+    /// « Gérer les skills… » of a project (its page id): the screen Skills, on it.
+    ShowSkills(String),
     /// « Voir ce skill » in a task's details (project id, its name).
     ShowSkill(String, String),
     /// « Brancher une IA » on a project's page, while none can work alone: Settings › AI.
@@ -166,7 +158,7 @@ pub struct NotesApp {
     ask: ask_ui::AskUi,
     /// The same, in the tab of each project whose tab was opened.
     ask_tabs: HashMap<String, ask_ui::AskUi>,
-    /// The debates' screen (see debate_ui.rs).
+    /// The screen of a debate (see debate_ui.rs).
     debates: debate_ui::Debates,
     /// « Aperçu », the app of a project (see browser_ui.rs).
     browser: browser_ui::Browser,
@@ -191,8 +183,10 @@ pub struct NotesApp {
     undo: crate::undo::Histories,
     /// Inbox messages deleted here: a merge with the file on disk must not bring them back.
     inbox_removed: HashSet<String>,
-    /// When the person entered the inbox, so its unread badges can fade after a short while.
+    /// When the person entered the inbox: its messages are read after a short while.
     inbox_entered_at: Option<Instant>,
+    /// The look at what gets done elsewhere than in the inbox.
+    settling: orch_ui::Settling,
     last_poll: Instant,
     export_dir: String,
     import_path: String,
@@ -331,20 +325,6 @@ pub struct NotesApp {
 }
 
 impl NotesApp {
-    fn inbox_badges_visible(&self) -> bool {
-        let elapsed = self
-            .inbox_entered_at
-            .map_or(Duration::ZERO, |entered| entered.elapsed());
-        // Left the inbox during this frame: its messages are read at the next one, so the
-        // badge doesn't come back meanwhile.
-        let view = if self.inbox_entered_at.is_some() {
-            View::Inbox
-        } else {
-            self.view
-        };
-        inbox_badges_visible(view, elapsed)
-    }
-
     pub fn new(
         cc: &eframe::CreationContext<'_>,
         open: Option<String>,
@@ -411,6 +391,7 @@ impl NotesApp {
             undo: Default::default(),
             inbox_removed: HashSet::new(),
             inbox_entered_at: None,
+            settling: Default::default(),
             last_poll: Instant::now(),
             export_dir,
             import_path: String::new(),
@@ -520,6 +501,7 @@ impl NotesApp {
         if let Some(p) = places::at_start(&app.ws) {
             app.show_place(p);
         }
+        app.settings_tab = places::settings_at_start(&app.ws);
         if let Some(id) = open.filter(|id| app.ws.page(id).is_some_and(|p| !p.trashed)) {
             // « Retour » leads from the page asked for to that screen.
             let last = app.place();
@@ -658,6 +640,8 @@ impl NotesApp {
                                 earlier: vec![],
                                 chat: String::new(),
                                 model: None,
+                                no_web: false,
+                                reads: vec![],
                             },
                         );
                         // Its tab shows kept conversations: this one is kept, in memory.
@@ -856,8 +840,9 @@ impl NotesApp {
                 self.known_mtime = store::modified(&store::workspace_path());
                 self.dirty_since = None;
                 self.keep_settings();
+                self.saved_again("");
             }
-            Err(e) => self.fail(crate::trf!(
+            Err(e) => self.fail_saving("", crate::trf!(
                 "Enregistrement impossible : {e}",
                 "Couldn't save: {e}"
             )),
@@ -1252,7 +1237,7 @@ impl NotesApp {
                     self.leave_settings();
                     self.open_browser(id, session);
                 }
-                Action::ShowSkills => self.show_skills(),
+                Action::ShowSkills(id) => self.show_skills_of(&id),
                 Action::ShowSkill(project, name) => self.show_skill(&project, &name),
                 Action::ShowAiSettings => self.open_settings(SettingsTab::Ai),
                 Action::PageVersions(id) => self.page_versions = Some(page_versions::Open::of(&self.ws, &id)),
@@ -1940,15 +1925,9 @@ impl eframe::App for NotesApp {
         let ctx = ui.ctx().clone();
         let _prof = Profile::frame(&ctx, _frame.info().cpu_usage);
         if self.view == View::Inbox {
-            let entered = self.inbox_entered_at.get_or_insert_with(Instant::now);
-            let remaining = INBOX_BADGE_DELAY.saturating_sub(entered.elapsed());
-            if !remaining.is_zero() {
-                ctx.request_repaint_after(remaining);
-            }
+            self.inbox_entered_at.get_or_insert_with(Instant::now);
         } else if let Some(entered) = self.inbox_entered_at.take() {
-            // Its badges were hidden as seen: on leaving, those messages are read for good,
-            // or the badge would come back elsewhere. Not while still in the inbox, where
-            // the « Non lus » filter would empty under the person's eyes.
+            // Read on leaving: the bot no longer sends them. What waits still does.
             if inbox_seen(entered.elapsed()) && self.ws.mark_inbox_seen() > 0 {
                 self.dirty_since.get_or_insert_with(Instant::now);
             }
@@ -1960,6 +1939,7 @@ impl eframe::App for NotesApp {
         }
         self.main_tick();
         self.poll_file();
+        self.inbox_tick(&ctx);
         self.messaging_tick();
         if let Some(w) = &self.watcher {
             self.agents.refresh(&self.ws, w.sessions());
@@ -2129,7 +2109,6 @@ impl eframe::App for NotesApp {
                 }
                 View::Ask => self.ask_screen(ui, &mut actions),
                 View::Debates => self.debates_screen(ui, &mut actions),
-                View::Skills => self.skills_screen(ui),
                 View::DesignTeam => self.design_team_screen(ui),
                 View::Mockups => self.mockups_screen(ui, &mut actions),
                 View::Browser => self.browser_screen(ui, &mut actions),
@@ -2144,7 +2123,7 @@ impl eframe::App for NotesApp {
         self.first_run_ui(&ctx);
         self.tutorial_ui(&ctx);
         self.search_window(&ctx, &mut actions);
-        self.settings_upkeep(&ctx);
+        self.settings_upkeep();
         self.launch_settings_window(&ctx);
         self.page_versions_window(&ctx);
         self.team_admin_window(&ctx);
@@ -2325,6 +2304,7 @@ impl NotesApp {
         self.main_tick();
         self.poll_file();
         self.orch_tick(ctx, false);
+        self.inbox_tick(ctx);
         self.messaging_tick();
         self.history_tick();
         if let Some(t) = self.dirty_since
@@ -2348,6 +2328,7 @@ impl NotesApp {
 
     fn save_on_exit(&mut self) {
         self.keep_unsorted();
+        self.flush_chats();
         self.detect_changes();
         self.history.flush(&crate::history::dir(), &self.ws);
         if self.dirty_since.is_some() {
@@ -2904,6 +2885,7 @@ mod craft_ui;
 mod debate_tasks;
 mod debate_ui;
 mod design_team;
+mod dock;
 mod faces;
 mod first_run;
 mod host_ui;
@@ -3587,20 +3569,7 @@ mod tests {
     }
 
     #[test]
-    fn inbox_unread_badges_hide_after_three_seconds() {
-        assert!(inbox_badges_visible(
-            View::Inbox,
-            Duration::from_millis(2999)
-        ));
-        assert!(!inbox_badges_visible(
-            View::Inbox,
-            Duration::from_secs(3)
-        ));
-        assert!(inbox_badges_visible(
-            View::Home,
-            Duration::from_secs(10)
-        ));
-        // Left before: nothing is read; after: the hidden badges stay hidden.
+    fn the_inbox_is_read_after_three_seconds() {
         assert!(!inbox_seen(Duration::from_millis(2999)));
         assert!(inbox_seen(Duration::from_secs(3)));
     }

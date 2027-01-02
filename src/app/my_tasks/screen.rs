@@ -131,6 +131,7 @@ impl NotesApp {
         let ctx = ui.ctx().clone();
         let me = crate::app::members_ui::my_id(&ctx);
         let mut chosen: Chosen = ctx.data(|d| d.get_temp(chosen_key())).unwrap_or_default();
+        let mut measure = None;
         let asked = {
             let now = self.my_tasks_now();
             let ready = ready(&self.ws, &me, &now);
@@ -145,7 +146,7 @@ impl NotesApp {
                 plans,
                 first: !self.ws.settings.orch.group_started,
             };
-            let asked = screen(ui, &seen, &chosen);
+            let asked = screen(ui, &seen, &chosen, |ui| measure = self.measure_cards(ui));
             match asked {
                 Some(Asked::LaunchChosen) => {
                     let tasks = seen.going.tasks;
@@ -175,6 +176,9 @@ impl NotesApp {
                 other => other,
             }
         };
+        if let Some(act) = measure {
+            self.measure_act(act);
+        }
         let escape = !egui::Popup::is_any_open(&ctx)
             && !chosen.is_empty()
             && ctx.input(|i| i.key_pressed(egui::Key::Escape));
@@ -221,8 +225,14 @@ impl NotesApp {
     }
 }
 
-/// The whole screen, centred, and the bar over its bottom.
-fn screen(ui: &mut egui::Ui, seen: &Seen, chosen: &Chosen) -> Option<Asked> {
+/// The whole screen, centred, and the bar over its bottom; `alerts` draws what keeps the AIs
+/// from being measured.
+fn screen(
+    ui: &mut egui::Ui,
+    seen: &Seen,
+    chosen: &Chosen,
+    alerts: impl FnOnce(&mut egui::Ui),
+) -> Option<Asked> {
     let avail = ui.available_width();
     let margin = if avail < 600.0 { 16.0 } else { PAD };
     let width = (avail - 2.0 * margin).clamp(240.0, MAX_W);
@@ -240,6 +250,7 @@ fn screen(ui: &mut egui::Ui, seen: &Seen, chosen: &Chosen) -> Option<Asked> {
                     .font(typo::title(typo::SCREEN_TITLE));
                 ui.label(title.color(palette::TEXT));
                 ui.add_space(12.0);
+                alerts(ui);
                 asked = asked.take().or(body(ui, seen, chosen, avail));
                 // The last card can be scrolled over the bar and the AI bubble.
                 ui.add_space(crate::app::parts::BALL_ROOM.max(bar_h + 40.0));
@@ -738,7 +749,7 @@ mod tests {
                 let stop = StopAt { at: 60.0, full: None };
                 let using = Using {
                     name: "Codex".into(),
-                    used: Some(12.0),
+                    used: crate::app::orch_ui::Measure::Read(12.0),
                     queued: stop.clone(),
                     alone: stop,
                 };
@@ -756,7 +767,7 @@ mod tests {
                     plans: Arc::new(plans),
                     first: !state.done_before,
                 };
-                match screen(ui, &seen, &state.chosen) {
+                match screen(ui, &seen, &state.chosen, |_| {}) {
                     Some(Asked::Choose(p, s)) => {
                         state.chosen.insert((p, s));
                     }

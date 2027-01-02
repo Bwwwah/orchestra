@@ -194,7 +194,11 @@ fn mtime_ms(p: &std::path::Path) -> u64 {
 /// The latest figures, from whichever source is freshest. Windows that already started
 /// again are dropped (their figure is stale).
 pub fn read(account: Option<&Account>) -> Option<Usage> {
-    let now = crate::model::now_ms();
+    reported(account)?.current(crate::model::now_ms())
+}
+
+/// The same with the windows that started again since: what Claude Code last said, and when.
+pub fn reported(account: Option<&Account>) -> Option<Usage> {
     let mut best: Option<Usage> = None;
     if let Some(v) = std::fs::read_to_string(captured_file(account))
         .ok()
@@ -233,9 +237,7 @@ pub fn read(account: Option<&Account>) -> Option<Usage> {
             }
         }
     }
-    let mut u = best?;
-    u.windows.retain(|w| w.resets_at.is_none_or(|r| r > now));
-    (!u.windows.is_empty()).then_some(u)
+    best
 }
 
 // ------------------------------------------------------------------ the other agents
@@ -892,6 +894,19 @@ fn codex_usage(text: &str, file_ms: u64) -> Option<Usage> {
 }
 
 impl Usage {
+    /// Without the windows that started again before `now`; None when none is left.
+    pub fn current(mut self, now: u64) -> Option<Usage> {
+        self.windows.retain(|w| w.resets_at.is_none_or(|r| r > now));
+        (!self.windows.is_empty()).then_some(self)
+    }
+
+    /// When the 5-hour window was read, if it was running at that time (it may be over since).
+    pub fn five_read_at(&self) -> Option<u64> {
+        self.five()
+            .filter(|w| w.resets_at.is_none_or(|r| r > self.at))
+            .map(|_| self.at)
+    }
+
     /// The 5-hour window.
     pub fn five(&self) -> Option<&Window> {
         self.windows.iter().find(|w| w.label.starts_with("Session"))
@@ -1858,6 +1873,22 @@ mod tests {
         assert_eq!(c[1].label, "Semaine (Fable)");
         let p = from_cache(&json!({"five_hour": {"utilization": 23.0}}));
         assert_eq!(p[0].pct, 23.0);
+    }
+
+    /// A window that is over gives no figure, but still says when Claude Code last told it.
+    #[test]
+    fn a_window_that_is_over_was_still_read() {
+        let hour = 3_600_000;
+        let five = Window { label: "Session (5 h)".into(), pct: 42.0, resets_at: Some(5 * hour) };
+        let week = Window { label: "Semaine".into(), pct: 10.0, resets_at: Some(90 * hour) };
+        let u = Usage { windows: vec![five.clone(), week], at: 4 * hour };
+        assert_eq!(u.five_read_at(), Some(4 * hour));
+        let later = u.clone().current(6 * hour).unwrap();
+        assert!(later.five().is_none() && later.week().is_some());
+        assert_eq!(later.five_read_at(), None);
+        assert_eq!(u.current(100 * hour), None);
+        // Told when it was already over: that is no reading of the running window.
+        assert_eq!(Usage { windows: vec![five], at: 6 * hour }.five_read_at(), None);
     }
 
     /// The sessions' figures (their share, the global limit, the 5-hour tile) all come from

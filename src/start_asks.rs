@@ -448,8 +448,8 @@ impl Ask {
                     "Skills: your projects are now on Automatic"
                 ),
                 crate::tr!(
-                    "Un nouveau réglage, propre à chaque projet, remplace « Je choisis », « Me proposer » et « Activer seul ».\n\n- **Automatique**, là où sont tes projets : quand tu en ouvres un, Orchestra peut y ajouter lui-même jusqu'à trois skills, seulement d'auteurs connus et si le contrôle de sécurité n'a rien relevé. Un message te le dit, avec « Annuler ».\n- **Manuel** : rien n'est ajouté sans ton clic.\n\nLe réglage se change projet par projet, en haut de l'écran Skills.",
-                    "A new setting, for each project, takes the place of « I choose », « Suggest » and « Switch on by itself ».\n\n- **Automatic**, where your projects are: when you open one, Orchestra may add up to three skills to it by itself, only from known authors and if the security check found nothing. A message says so, with « Undo ».\n- **Manual**: nothing is added without your click.\n\nThe setting is changed project by project, at the top of the Skills screen."
+                    "Un nouveau réglage, propre à chaque projet, remplace « Je choisis », « Me proposer » et « Activer seul ».\n\n- **Automatique**, là où sont tes projets : quand tu en ouvres un, Orchestra peut y ajouter lui-même jusqu'à trois skills, seulement d'auteurs connus et si le contrôle de sécurité n'a rien relevé. Un message te le dit, avec « Annuler ».\n- **Manuel** : rien n'est ajouté sans ton clic.\n\nLe réglage se change projet par projet, en haut de Réglages › Skills.",
+                    "A new setting, for each project, takes the place of « I choose », « Suggest » and « Switch on by itself ».\n\n- **Automatic**, where your projects are: when you open one, Orchestra may add up to three skills to it by itself, only from known authors and if the security check found nothing. A message says so, with « Undo ».\n- **Manual**: nothing is added without your click.\n\nThe setting is changed project by project, at the top of Settings › Skills."
                 )
                 .to_string(),
             ),
@@ -511,7 +511,9 @@ impl Ask {
 /// Writes the message of `ask` about the project `id`, in the place of the unread one that
 /// asked the same. The ids of the messages removed.
 pub fn send(ws: &mut Workspace, id: &str, ask: Ask) -> Vec<String> {
-    let former = |m: &InboxMsg| !m.read && ask.same(m, id);
+    // Skills read but neither allowed nor kept still wait: this message says them again.
+    let waits = |m: &InboxMsg| m.settled_at == 0 && matches!(ask, Ask::Skills(_));
+    let former = |m: &InboxMsg| (!m.read || waits(m)) && ask.same(m, id);
     let gone = ws.inbox.iter().filter(|m| former(m));
     let gone = gone.map(|m| m.id.clone()).collect();
     ws.inbox.retain(|m| !former(m));

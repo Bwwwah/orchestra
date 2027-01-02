@@ -225,22 +225,18 @@ fn accepting_notes_the_decision_in_the_project() {
 }
 
 #[test]
-fn the_list_puts_what_waits_for_a_decision_first_and_opens_it() {
-    let (mut ws, id) = concluded();
-    let mut later = Debate::new("Un mode hors ligne", "");
-    later.updated += 60_000;
-    ws.debates.push(later);
-    assert_eq!(open_count(&ws), 2);
-    let mut h = harness_of(ws, Debates::default(), &AIS, 1100.0);
-    let top = |h: &Harness<'static, S>, name: &str| h.get_by_label(name).rect().top();
-    assert!(
-        top(&h, "Ouvrir le débat « Un thème clair »")
-            < top(&h, "Ouvrir le débat « Un mode hors ligne »")
-    );
-    let act = click(&mut h, "Ouvrir le débat « Un thème clair »");
-    assert_eq!(act, Some(Act::Open(id)));
-    let h = harness_of(Workspace::default(), Debates::default(), &AIS, 1100.0);
-    h.get_by_label("Aucun débat pour l'instant.");
+fn the_path_says_the_project_and_leads_back_to_the_debates() {
+    let (mut ws, id) = space(0);
+    let mut h = harness(ws.clone(), &id);
+    h.get_by_label("Débat · Site");
+    h.get_by_role_and_label(egui::Role::Link, "Demander à l'IA")
+        .click();
+    h.run_steps(3);
+    assert_eq!(h.state().act, Some(Act::Back));
+    // About the whole space, or about a project that is gone.
+    ws.debates[0].project = "disparu".into();
+    let h = harness(ws, &id);
+    h.get_by_label("Débat");
 }
 
 #[test]
@@ -260,7 +256,6 @@ fn the_two_roles_are_side_by_side_round_by_round() {
     assert!(h.query_by_label("Synthèse").is_none());
     assert!(h.query_by_label("En faire une décision").is_none());
     assert_eq!(click(&mut h, "Tour suivant"), Some(Act::Next));
-    assert_eq!(click(&mut h, "Tous les débats"), Some(Act::Back));
     // On a narrow screen, one under the other, inside the screen.
     let h = harness_of(ws, opened(&id), &AIS, 420.0);
     let (a, b) = (rect(&h, "Dit 1 First"), rect(&h, "Dit 1 Second"));
@@ -460,9 +455,7 @@ fn the_task_debated_closes_only_when_its_proposal_is_given_up() {
 }
 
 #[test]
-fn the_list_leads_to_the_ideas_and_a_debate_shows_its_details() {
-    let mut h = harness_of(Workspace::default(), Debates::default(), &AIS, 1100.0);
-    assert_eq!(click(&mut h, "Idées de fonctionnalités"), Some(Act::Ideas));
+fn a_debate_shows_its_details() {
     let (mut ws, id) = space(0);
     ws.debates[0].details = "Auteur : Ana".into();
     let mut h = harness(ws, &id);

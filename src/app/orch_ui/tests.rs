@@ -788,27 +788,6 @@ fn a_failed_measure_neither_stops_the_session_nor_lets_it_pass_the_ceiling() {
 }
 
 #[test]
-fn an_unavailable_measure_is_told_clearly() {
-    use super::{MEASURE_GRACE_MS, measure_alert};
-    let since = 1_000_000;
-    let later = since + MEASURE_GRACE_MS;
-    // Read fine, or only just missed: nothing said.
-    assert!(measure_alert(None, Some(40.0), true, later).is_none());
-    assert!(measure_alert(Some(since), Some(40.0), true, later - 1).is_none());
-    // Nothing rests on it (no session, no figure kept): the tile says « unknown » already.
-    assert!(measure_alert(Some(since), None, false, later).is_none());
-    // A figure kept: said, with that figure, never as 0 %.
-    let (title, text) = measure_alert(Some(since), Some(42.4), false, later).unwrap();
-    assert!(title.contains("indisponible") || title.contains("unavailable"), "{title}");
-    // It names the AI whose figures are missing: another AI's are on their own.
-    assert!(title.contains("Claude Code"), "{title}");
-    assert!(text.contains("(42 %)"), "{text}");
-    // Sessions running with no figure at all: they stop rather than run without a limit.
-    let (_, text) = measure_alert(Some(since), None, true, later + 120_000).unwrap();
-    assert!(text.contains("deuxième tour") || text.contains("second turn"), "{text}");
-}
-
-#[test]
 fn each_session_is_stopped_on_its_own_agents_subscription() {
     use super::{Agent, Figures, Meter, Stop, meter_of, meter_shares, stop_reason};
     // A rise of Codex's window goes to the Codex sessions only, by their tokens.

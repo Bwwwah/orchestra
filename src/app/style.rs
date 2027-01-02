@@ -171,6 +171,8 @@ pub mod palette {
     pub const AI_CARD: Color32 = Color32::from_rgb(0x1A, 0x17, 0x29);
     /// The border of such a card, and the rows of what it proposes.
     pub const AI_BORDER: Color32 = Color32::from_rgb(0x3A, 0x32, 0x60);
+    /// The field of the dashboard's card.
+    pub const AI_FIELD: Color32 = Color32::from_rgb(0x12, 0x11, 0x18);
     pub const AI_ROW: Color32 = Color32::from_rgb(0x22, 0x1E, 0x36);
     /// Behind a question of the person, in a conversation.
     pub const QUESTION: Color32 = Color32::from_rgb(0x24, 0x25, 0x2B);
@@ -197,6 +199,9 @@ pub mod palette {
     pub const BLOCKED_FILL: Color32 = Color32::from_rgb(0x33, 0x27, 0x0F);
     pub const DONE_FILL: Color32 = Color32::from_rgb(0x14, 0x20, 0x1A);
     pub const DONE_BORDER: Color32 = Color32::from_rgb(0x1F, 0x3A, 0x2A);
+    /// An alert's card, and its border.
+    pub const ALERT_CARD: Color32 = Color32::from_rgb(0x21, 0x1B, 0x0E);
+    pub const ALERT_BORDER: Color32 = Color32::from_rgb(0x4A, 0x3A, 0x14);
     /// Gone to an AI, which hasn't dealt with it yet.
     pub const SENT: Color32 = Color32::from_rgb(0x60, 0xA5, 0xFA);
 

@@ -417,6 +417,7 @@ impl Provider for OpenAi {
             text,
             report,
             session: None,
+            reads: vec![],
         })
     }
 }

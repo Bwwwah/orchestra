@@ -1,5 +1,5 @@
 //! « Par équipe », the second view of the « Tâches » tab: a column per team of the space, then
-//! « Sans équipe », each with its open tasks as cards. A card dragged to another column changes
+//! « Sans équipe », each with its open tasks as cards, then those finished today. A card dragged to another column changes
 //! team; its « … » does the same without dragging. One an AI is at work on stays where it is,
 //! and says why. What waits for the merge is in a « Fusion » card of its own, above.
 
@@ -70,10 +70,12 @@ pub(super) fn team_board(ui: &mut egui::Ui, b: &Board, menu: &mut StepMenu<'_>) 
     } else {
         b.teams.iter().map(NavTeam::of).collect()
     };
-    let merge = merge_card(ui, b, &teams, menu);
+    let away = b.pr.put_away_now();
+    let here: Vec<&Step> = b.pr.steps.iter().filter(|s| !away.contains(&s.id)).collect();
+    let merge = merge_card(ui, b, &here, &teams, menu);
     let n = (teams.len() + 1) as f32;
     let w = ((ui.available_width() - (n - 1.0) * COL_GAP) / n).max(COL_MIN);
-    let mut draw = |ui: &mut egui::Ui| columns(ui, w, b, &teams, menu);
+    let mut draw = |ui: &mut egui::Ui| columns(ui, w, b, &here, &teams, menu);
     let moved = if w > COL_MIN {
         draw(ui)
     } else {
@@ -90,15 +92,16 @@ pub(super) fn team_board(ui: &mut egui::Ui, b: &Board, menu: &mut StepMenu<'_>) 
 fn merge_card(
     ui: &mut egui::Ui,
     b: &Board,
+    steps: &[&Step],
     teams: &[NavTeam],
     menu: &mut StepMenu<'_>,
 ) -> Option<Asked> {
     let here = |s: &&Step| place(s, teams) == Place::Merge;
-    let (done, open): (Vec<&Step>, Vec<&Step>) =
-        b.pr.steps
-            .iter()
-            .filter(here)
-            .partition(|s| s.status == StepStatus::Done);
+    let (done, open): (Vec<&Step>, Vec<&Step>) = steps
+        .iter()
+        .copied()
+        .filter(here)
+        .partition(|s| s.status == StepStatus::Done);
     if open.is_empty() && done.is_empty() {
         return None;
     }
@@ -138,6 +141,7 @@ fn columns(
     ui: &mut egui::Ui,
     w: f32,
     b: &Board,
+    steps: &[&Step],
     teams: &[NavTeam],
     menu: &mut StepMenu<'_>,
 ) -> Option<Asked> {
@@ -157,8 +161,9 @@ fn columns(
             let team = t.map(|t| t.id.clone());
             let here = Place::Column(team.clone());
             let (done, open): (Vec<&Step>, Vec<&Step>) =
-                b.pr.steps
+                steps
                     .iter()
+                    .copied()
                     .filter(|s| place(s, teams) == here)
                     .partition(|s| s.status == StepStatus::Done);
             let ground = ui.painter().add(egui::Shape::Noop);
@@ -183,6 +188,13 @@ fn columns(
                         let said = crate::tr!("Aucune tâche ouverte.", "No open task.");
                         let said = words(said, typo::text(13.0), palette::TEXT_FAINT);
                         ui.add(egui::Label::new(said).wrap());
+                    }
+                    // Ticked until the next day; the sub-tasks finished before, of a request that
+                    // goes on, are behind the link.
+                    let (today, done): (Vec<&Step>, Vec<&Step>) =
+                        done.into_iter().partition(|s| s.finished_today());
+                    for s in &today {
+                        asked = asked.take().or(card(ui, b, s, &[], false, menu).1);
                     }
                     if done_link(ui, b.page_id, team.as_deref().unwrap_or(""), done.len()) {
                         for s in &done {
@@ -585,15 +597,16 @@ mod tests {
         // A sub-task says which task it comes from, and what it waits for.
         assert_eq!(h.query_all_by_label("Partie de « Export »").count(), 2);
         h.get_by_label("attend Développement");
-        // Nothing waits for the merge; the finished one is folded.
+        // Nothing waits for the merge; the one finished today stays ticked, under the open ones.
         assert!(h.query_by_label_contains("Fusion").is_none());
-        assert!(
-            h.query_by_role_and_label(egui::Role::Button, "Livrer")
-                .is_none()
-        );
-        h.get_by_label("Voir la tâche finie").click();
-        h.run_steps(24);
         h.get_by_role_and_label(egui::Role::Button, "Livrer");
+        // The day after, it is only in « Terminées ».
+        for s in h.state_mut().pr.steps.iter_mut().filter(|s| s.done_at > 0) {
+            s.done_at -= 2 * 86_400_000;
+        }
+        h.run_steps(4);
+        assert!(h.query_by_role_and_label(egui::Role::Button, "Livrer").is_none());
+        assert!(h.query_by_label_contains("finie").is_none());
     }
 
     #[test]
@@ -722,7 +735,9 @@ mod tests {
         crate::teams::finish(&mut h.state_mut().pr, &essayer);
         h.run_steps(4);
         assert!(h.query_by_label_contains("Fusion").is_none());
-        assert_eq!(h.query_all_by_label("Voir la tâche finie").count(), 2);
+        for title in ["Coder", "Essayer"] {
+            h.get_by_role_and_label(egui::Role::Button, title);
+        }
     }
 
     #[test]

@@ -1,7 +1,7 @@
-//! « Débats » (`View::Debates`): the space's debates, then the one opened,
-//! with the navigation column folded. Two columns, one per role with its AI, and the arguments
-//! round by round; under them « Tour suivant », then the arbiter's synthesis in three blocks
-//! with its recommendation, and what the person makes of it.
+//! A debate opened (`View::Debates`); the list is a filter of « Demander à l'IA »
+//! (ask_ui/debates.rs), which shows in its place when none is open. Two columns, one per role
+//! with its AI, and the arguments round by round; under them « Tour suivant », then the
+//! arbiter's synthesis in three blocks with its recommendation, and what the person makes of it.
 //!
 //! « Tour suivant » asks the first role's AI, then the second's, which answers it; once every
 //! round is over, « Écrire la synthèse » asks an AI that holds neither role when there is one.
@@ -12,7 +12,7 @@ use super::debate_tasks::{Linked, task_of};
 use super::parts::kit;
 use super::style::{palette, typo};
 use super::team_talk::{
-    Answer, ai_color, ask_reading, askable, readable_folder, small_button, why_not,
+    Answer, ai_color, ask_reading, askable, readable_folder, why_not,
 };
 use super::*;
 use crate::debate::start;
@@ -46,7 +46,7 @@ struct Job {
 /// The screen's state.
 #[derive(Default)]
 pub struct Debates {
-    /// The debate shown; None: the list.
+    /// The debate shown, if one was opened.
     open: Option<String>,
     /// The AIs answering, one per debate at most.
     jobs: Vec<Job>,
@@ -70,10 +70,8 @@ struct Data<'a> {
 /// What a click asks, done once the screen is drawn.
 #[derive(Clone, Debug, PartialEq)]
 enum Act {
-    Open(String),
+    /// The debates, in « Demander à l'IA ».
     Back,
-    /// « Idées de fonctionnalités »: the base of ideas.
-    Ideas,
     SetAi(Side, Ai),
     /// « Tour suivant », « Écrire la synthèse ».
     Next,
@@ -91,11 +89,6 @@ pub(super) fn status_color(s: Status) -> Color32 {
         Status::Accepted => palette::DONE,
         Status::Dropped => palette::TEXT_FAINT,
     }
-}
-
-/// How many debates aren't decided yet.
-pub(super) fn open_count(ws: &Workspace) -> usize {
-    ws.debates.iter().filter(|d| !d.status.settled()).count()
 }
 
 fn ai_of(key: &str) -> Option<Ai> {
@@ -317,9 +310,17 @@ fn caption(ui: &mut egui::Ui, s: &str) -> egui::Response {
 }
 
 /// The project a debate is about, unless it is gone.
-fn project_of<'a>(d: &Debate, ws: &'a Workspace) -> Option<&'a Page> {
+pub(super) fn project_of<'a>(d: &Debate, ws: &'a Workspace) -> Option<&'a Page> {
     ws.page(&d.project)
         .filter(|p| !p.trashed && p.project.is_some())
+}
+
+/// « Tour 2 sur 3 », while the debate goes on.
+pub(super) fn turn_line(d: &Debate) -> Option<String> {
+    (d.status == Status::Debating).then(|| match d.turn() {
+        Some((n, _)) => crate::trf!("Tour {n} sur {}", "Round {n} of {}", d.rounds),
+        None => crate::tr!("Synthèse à écrire", "Synthesis to write").into(),
+    })
 }
 
 /// « En débat · Site · Tour 2 sur 3 », after a dot of its state.
@@ -332,12 +333,7 @@ fn facts(ui: &mut egui::Ui, d: &Debate, ws: &Workspace) {
             .circle_filled(r.center(), kit::DOT / 2.0, status_color(d.status));
         let mut said = vec![d.status.label().to_string()];
         said.extend(project_of(d, ws).map(|p| p.display_title()));
-        if d.status == Status::Debating {
-            said.push(match d.turn() {
-                Some((n, _)) => crate::trf!("Tour {n} sur {}", "Round {n} of {}", d.rounds),
-                None => crate::tr!("Synthèse à écrire", "Synthesis to write").into(),
-            });
-        }
+        said.extend(turn_line(d));
         said.push(chrome::relative_time(d.updated));
         ui.add(
             egui::Label::new(
@@ -350,78 +346,29 @@ fn facts(ui: &mut egui::Ui, d: &Debate, ws: &Workspace) {
     });
 }
 
-/// The list: what waits for a decision first, then the debates going on, then the others; the
-/// most recent first.
-fn list(ui: &mut egui::Ui, ws: &Workspace) -> Option<Act> {
-    let mut act = None;
-    label(
-        ui,
-        crate::tr!("Débats", "Debates"),
-        typo::title(typo::SCREEN_TITLE),
-        palette::TEXT,
-    );
-    label(
-        ui,
-        crate::tr!(
-            "Deux IA aux rôles opposés discutent d'une proposition, une synthèse suit, et tu tranches.",
-            "Two AIs in opposite roles discuss a proposal, a synthesis follows, and you decide."
-        ),
-        typo::text(typo::TEXT),
-        palette::TEXT_SECOND,
-    );
-    caption(
-        ui,
-        crate::tr!(
-            "Un débat se lance depuis une idée, une question de la boîte de réception, une nouvelle tâche, ou avec « /débat » dans la discussion.",
-            "A debate starts from an idea, a question of the inbox, a new task, or with “/debate” in the discussion."
-        ),
-    );
-    if small_button(ui, crate::tr!("Idées de fonctionnalités", "Feature ideas")) {
-        act = Some(Act::Ideas);
-    }
-    ui.add_space(12.0);
-    if ws.debates.is_empty() {
-        kit::card(ui, |ui| {
-            label(
-                ui,
-                crate::tr!("Aucun débat pour l'instant.", "No debate yet."),
-                typo::text(typo::TEXT),
-                palette::TEXT_FAINT,
-            )
-        });
-    }
-    let mut debates: Vec<&Debate> = ws.debates.iter().collect();
-    debates.sort_by_key(|d| {
-        let order = match d.status {
-            Status::ToDecide => 0,
-            Status::Debating => 1,
-            Status::Accepted | Status::Dropped => 2,
-        };
-        (order, std::cmp::Reverse(d.updated))
-    });
-    for d in debates {
-        ui.push_id(&d.id, |ui| {
-            let name = crate::trf!("Ouvrir le débat « {} »", "Open the debate “{}”", d.subject);
-            let card = kit::card_button(ui, &name, |ui| {
-                ui.spacing_mut().item_spacing.y = 6.0;
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(&d.subject)
-                            .font(typo::semibold(typo::CARD_TITLE))
-                            .color(palette::TEXT),
-                    )
-                    .wrap()
-                    .selectable(false),
-                );
-                facts(ui, d, ws);
-            });
-            if card.response.clicked() {
-                act = Some(Act::Open(d.id.clone()));
-            }
-        });
-        ui.add_space(4.0);
-    }
-    act
+/// « Demander à l'IA › Débat · Site » over the debate: true when « Demander à l'IA » is clicked,
+/// to go back to the debates.
+fn path(ui: &mut egui::Ui, d: &Debate, ws: &Workspace) -> bool {
+    let here = match project_of(d, ws) {
+        Some(p) => crate::trf!("Débat · {}", "Debate · {}", p.display_title()),
+        None => crate::tr!("Débat", "Debate").into(),
+    };
+    let font = typo::text(typo::CAPTION);
+    let ask = super::nav_column::Entry::Ask.label();
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let words = |s: &str, ink| RichText::new(s).font(font.clone()).color(ink);
+        let back = egui::Label::new(words(ask, palette::TEXT_SECOND)).sense(egui::Sense::click());
+        let back = ui
+            .add(back)
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(crate::tr!("Revenir aux débats", "Back to the debates"));
+        back.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, ask));
+        ui.label(words("›", palette::TEXT_FAINT));
+        ui.add(egui::Label::new(words(&here, palette::TEXT_FAINT)).truncate());
+        back.clicked()
+    })
+    .inner
 }
 
 /// One or two cells side by side, or one under the other on a narrow screen.
@@ -851,7 +798,7 @@ fn debate(ui: &mut egui::Ui, d: &Debate, state: &mut Debates, data: &Data) -> Op
         .iter()
         .find(|j| j.debate == d.id)
         .map(|j| (j.what, j.ai));
-    if small_button(ui, crate::tr!("Tous les débats", "All the debates")) {
+    if path(ui, d, data.ws) {
         act = Some(Act::Back);
     }
     ui.add_space(4.0);
@@ -919,10 +866,7 @@ fn screen(ui: &mut egui::Ui, state: &mut Debates, data: &Data) -> Option<Act> {
                 .debates
                 .iter()
                 .find(|d| Some(&d.id) == open.as_ref());
-            act = match shown {
-                Some(d) => debate(ui, d, state, data),
-                None => list(ui, data.ws),
-            };
+            act = shown.and_then(|d| debate(ui, d, state, data));
             // The AI bubble never hides the last buttons.
             ui.add_space(parts::BALL_ROOM);
         });
@@ -942,7 +886,7 @@ impl NotesApp {
     /// Shows debate `id` (the discussion's cards).
     pub(super) fn show_debate(&mut self, id: String) {
         self.view = View::Debates;
-        self.debates.show(Some(id));
+        self.debates.show(id);
     }
 
     /// Shows the debate just started (`debate::start`), or says why there is none.
@@ -954,12 +898,6 @@ impl NotesApp {
             }
             Err(why) => self.fail(why),
         }
-    }
-
-    /// « Débats » in the navigation column: the list.
-    pub(super) fn show_debates(&mut self) {
-        self.view = View::Debates;
-        self.debates.show(None);
     }
 
     /// Takes in what the AIs answered, whatever the screen shown; the second role answers the
@@ -979,7 +917,7 @@ impl NotesApp {
     }
 
     /// The AIs that can be asked here.
-    fn debate_ais(&self) -> Vec<Ai> {
+    pub(super) fn debate_ais(&self) -> Vec<Ai> {
         let space = crate::space::current();
         askable(&self.ais.plugged(), |k| space.may_run(k))
     }
@@ -1076,20 +1014,24 @@ impl NotesApp {
     }
 
     pub(super) fn debates_screen(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        // None is open (the place the app reopens on, another space shown): the list.
+        let Some(shown) = self.debate_shown().cloned() else {
+            self.show_debates();
+            return self.ask_screen(ui, actions);
+        };
         // Dark only, whatever the theme.
         let full = ui.available_rect_before_wrap();
         ui.painter().rect_filled(full, 0.0, palette::BG);
         let ctx = ui.ctx().clone();
-        let shown = self.debate_shown().cloned();
         let mut state = std::mem::take(&mut self.debates);
         let data = Data {
             ws: &self.ws,
             ais: self.debate_ais(),
-            tasking: shown.as_ref().is_some_and(|d| match task_of(&self.ws, &d.id) {
+            tasking: match task_of(&self.ws, &shown.id) {
                 Some(Linked::Waiting(page, group)) => self.ai.sorting_group(&page, &group),
                 Some(Linked::Started(_)) => false,
-                None => self.ai.tasking(&d.project),
-            }),
+                None => self.ai.tasking(&shown.project),
+            },
         };
         let act = egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -1097,26 +1039,15 @@ impl NotesApp {
             .show(ui, |ui| screen(ui, &mut state, &data))
             .inner;
         self.debates = state;
-        match (act, shown) {
-            (Some(Act::Open(id)), _) => self.debates.show(Some(id)),
-            (Some(Act::Back), _) => self.debates.show(None),
-            (Some(Act::Ideas), _) => {
-                let there = start::ideas_page(&self.ws).map(|p| p.id.clone());
-                let id = there.unwrap_or_else(|| {
-                    self.dirty_since.get_or_insert_with(Instant::now);
-                    start::create_ideas(&mut self.ws)
-                });
-                actions.push(Action::Open(id));
-            }
-            (Some(act), Some(d)) => self.debate_act(&ctx, act, &d, actions),
-            _ => {}
+        if let Some(act) = act {
+            self.debate_act(&ctx, act, &shown, actions);
         }
     }
 
     /// What a click on debate `d` does.
     fn debate_act(&mut self, ctx: &egui::Context, act: Act, d: &Debate, actions: &mut Vec<Action>) {
         let done = match act {
-            Act::Open(_) | Act::Back | Act::Ideas => return,
+            Act::Back => return self.back_to_debates(&d.project),
             Act::Next => return self.debate_next(ctx, &d.id),
             Act::Tasks => return self.debate_tasks(ctx, d, actions),
             Act::Accept => {
@@ -1144,7 +1075,7 @@ impl NotesApp {
             }
             Act::Again(first, second) => {
                 let again = d.again(&first, &second);
-                self.debates.show(Some(again.id.clone()));
+                self.debates.show(again.id.clone());
                 if let Some(Linked::Waiting(page, group)) = task_of(&self.ws, &d.id) {
                     self.forget_debated(&page, &group);
                 }
@@ -1196,9 +1127,14 @@ impl NotesApp {
 }
 
 impl Debates {
-    /// Shows debate `id`, or the list: what was being typed for another one is forgotten.
-    fn show(&mut self, id: Option<String>) {
-        self.open = id;
+    /// An AI is speaking in debate `id`.
+    pub(super) fn answering(&self, id: &str) -> bool {
+        self.jobs.iter().any(|j| j.debate == id)
+    }
+
+    /// Shows debate `id`: what was being typed for another one is forgotten.
+    fn show(&mut self, id: String) {
+        self.open = Some(id);
         self.again = None;
         self.dropping = false;
     }

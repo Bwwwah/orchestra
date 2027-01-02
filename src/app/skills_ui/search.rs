@@ -727,10 +727,10 @@ impl NotesApp {
         s.for_project = None;
         if let Some(asking) = s.confirm.take() {
             s.reveal_confirm = false;
-            if !matches!(self.view, View::Skills) {
+            if !self.skills_shown() {
                 self.ack(crate::trf!(
-                    "« {name} » attend ton accord dans l'écran Skills : il y a quelque chose à vérifier.",
-                    "« {name} » waits for your consent on the Skills screen: there is something to check."
+                    "« {name} » attend ton accord dans Réglages › Skills : il y a quelque chose à vérifier.",
+                    "« {name} » waits for your consent in Settings › Skills: there is something to check."
                 ));
             }
             self.skill_add.search.waiting = Some(Waiting { asking, name, fresh });

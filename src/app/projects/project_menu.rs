@@ -201,14 +201,14 @@ fn skill_rows(m: &mut Menu, skills: Option<&ProjectSkills>, ask: &mut Option<Ask
                 // closes.
                 let picked = if s.danger && !s.on {
                     item = item.icon(Icon::Lock).value(crate::tr!("à confirmer", "to confirm")).help(crate::tr!(
-                        "La vérification de sécurité y a trouvé un danger : vous confirmerez dans l'écran Skills.",
-                        "The security check found a danger in it: you confirm on the Skills screen."
+                        "La vérification de sécurité y a trouvé un danger : vous confirmerez dans Réglages › Skills.",
+                        "The security check found a danger in it: you confirm in Settings › Skills."
                     ));
                     m.item(item)
                 } else if s.to_check && !s.on {
                     item = item.value(crate::tr!("à vérifier", "to check")).help(crate::tr!(
-                        "La vérification de sécurité y a relevé un point : il est expliqué dans l'écran Skills avant de l'activer.",
-                        "The security check found something in it: it is explained on the Skills screen before switching it on."
+                        "La vérification de sécurité y a relevé un point : il est expliqué dans Réglages › Skills avant de l'activer.",
+                        "The security check found something in it: it is explained in Settings › Skills before switching it on."
                     ));
                     m.item(item)
                 } else {
@@ -390,7 +390,7 @@ impl NotesApp {
                 // Read again now: the open menu keeps its rows.
                 self.project_skills(id);
             }
-            Some(Ask::ShowSkills) => actions.push(Action::ShowSkills),
+            Some(Ask::ShowSkills) => actions.push(Action::ShowSkills(own())),
             Some(Ask::Share(on)) => self.set_project_shared(id, on),
             Some(Ask::LocalCopy) => actions.push(Action::LocalCopy(own())),
             Some(Ask::History) => {

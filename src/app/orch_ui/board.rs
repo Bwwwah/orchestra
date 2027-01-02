@@ -396,8 +396,8 @@ struct Subscription {
     agent: Agent,
     /// « Claude Code », « Claude Code · travail ».
     name: String,
-    /// The week's use (the month's for an AI measured on its month), when known.
-    used: Option<f32>,
+    /// The week's use (the month's for an AI measured on its month).
+    used: Measure,
     /// What is kept for the person, at the end of the bar (%).
     keep: f32,
     monthly: bool,
@@ -446,7 +446,7 @@ fn share_subscriptions(
             subs.push(Subscription {
                 agent: Agent::OpenCode,
                 name: String::new(),
-                used: None,
+                used: Measure::Off,
                 keep: keep_of(owner.map_or(Agent::OpenCode, |(a, _)| a)),
                 monthly,
                 reset: None,
@@ -809,15 +809,12 @@ fn subscription_row(ui: &mut egui::Ui, s: &Subscription, now: u64) {
                 .color(palette::TEXT),
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let figure = match s.used {
-                Some(u) => format!("{u:.0} %"),
-                None => "—".into(),
+            // Words instead of a figure: grey, nothing is wrong.
+            let (font, color) = match s.used {
+                Measure::NotYet | Measure::Waiting => (typo::text(13.0), palette::TEXT_SECOND),
+                _ => (typo::semibold(13.0), palette::TEXT),
             };
-            ui.label(
-                RichText::new(figure)
-                    .font(typo::semibold(13.0))
-                    .color(palette::TEXT),
-            );
+            ui.label(RichText::new(s.used.said()).font(font).color(color));
         });
     });
     let w = ui.available_width();
@@ -830,7 +827,7 @@ fn subscription_row(ui: &mut egui::Ui, s: &Subscription, now: u64) {
         rect.max,
     );
     hatch(p, kept, palette::TEXT_FAINT.gamma_multiply(0.7));
-    if let Some(u) = s.used {
+    if let Some(u) = s.used.value() {
         let frac = (u / 100.0).clamp(0.0, 1.0);
         if frac > 0.0 {
             let color = if frac >= from { palette::BLOCKED } else { palette::ACCENT };
@@ -852,8 +849,12 @@ fn subscription_row(ui: &mut egui::Ui, s: &Subscription, now: u64) {
         s.keep
     ));
     let mut under = crate::trf!("{:.0} % gardés pour toi", "{:.0} % kept for you", s.keep);
-    if s.used.is_none() {
-        under.push_str(crate::tr!(" · non mesuré", " · not measured"));
+    match (s.used, s.used.age()) {
+        (_, Some(age)) => under.push_str(&format!(" · {age}")),
+        (Measure::Off | Measure::Lost { .. }, None) => {
+            under.push_str(crate::tr!(" · non mesuré", " · not measured"));
+        }
+        _ => {}
     }
     if let Some(r) = s.reset.filter(|r| *r > now) {
         under.push_str(&crate::trf!(
@@ -1123,6 +1124,13 @@ impl NotesApp {
                     ),
                 };
                 let five = figs.get(&r.meter()).and_then(|f| f.five);
+                let usual = budget(r.window_pct, r.limit, r.ceiling, five, o.five_limit(r.agent));
+                // With an API key, no subscription measures it.
+                let usage = if r.budget_micro.is_some() {
+                    usual
+                } else {
+                    session_use(self.measure(&r.meter(), five), r.measured, r.ceiling, usual)
+                };
                 SessionCard {
                     run: r.id.clone(),
                     project: r.project.clone(),
@@ -1135,7 +1143,7 @@ impl NotesApp {
                     detail: detail.join(" · "),
                     team: step.and_then(team_color),
                     state,
-                    budget: Some(budget(r.window_pct, r.limit, r.ceiling, five, o.five_limit(r.agent))),
+                    budget: Some(usage),
                     doing,
                     more,
                     since: r.started_wall,
@@ -1199,12 +1207,13 @@ impl NotesApp {
     fn subscriptions(&self) -> Vec<Subscription> {
         let o = &self.ws.settings.orch;
         let by_meter = self.figures_by_meter();
-        let sub = |agent: Agent, name: String, fig: Figures| {
+        let sub = |meter: Meter, name: String, fig: Figures| {
+            let agent = meter.0;
             let monthly = matches!(agent, Agent::Vibe | Agent::Copilot);
             Subscription {
                 agent,
                 name,
-                used: if monthly { fig.five } else { fig.week },
+                used: self.measure(&meter, if monthly { fig.five } else { fig.week }),
                 keep: if monthly {
                     100.0 - o.five_limit(agent)
                 } else {
@@ -1221,7 +1230,7 @@ impl NotesApp {
         } else {
             self.ais.usage.as_ref().map(Figures::of).unwrap_or_default()
         };
-        let mut out = vec![sub(Agent::ClaudeCode, Agent::ClaudeCode.label().into(), claude)];
+        let mut out = vec![sub(usual_claude(), Agent::ClaudeCode.label().into(), claude)];
         for (a, u) in &self.ais.others {
             if *a == Agent::ClaudeCode {
                 continue;
@@ -1231,7 +1240,7 @@ impl NotesApp {
                 .copied()
                 .or_else(|| u.as_ref().map(Figures::of))
                 .unwrap_or_default();
-            out.push(sub(*a, a.label().into(), fig));
+            out.push(sub(meter_of(*a, None), a.label().into(), fig));
         }
         for (acc, u) in &self.ais.on_accounts {
             let fig = by_meter
@@ -1239,7 +1248,8 @@ impl NotesApp {
                 .copied()
                 .or_else(|| u.as_ref().map(Figures::of))
                 .unwrap_or_default();
-            out.push(sub(acc.agent, format!("{} · {}", acc.agent.label(), acc.name), fig));
+            let name = format!("{} · {}", acc.agent.label(), acc.name);
+            out.push(sub(meter_of(acc.agent, Some(acc)), name, fig));
         }
         let providers = &self.ais.through_opencode;
         if !providers.is_empty() {
@@ -1276,6 +1286,7 @@ impl NotesApp {
         let mut click: Option<Click> = None;
         let mut launch: Option<String> = None;
         let mut settings = false;
+        let mut measure = None;
         ui.add_space(28.0);
         ui.horizontal(|ui| {
             ui.add_space(((avail - width) / 2.0).max(margin));
@@ -1324,7 +1335,7 @@ impl NotesApp {
                 ui.add_space(14.0);
                 // What keeps the sessions from working.
                 self.screen_card(ui, &t);
-                self.measure_card(ui, &t);
+                measure = self.measure_cards(ui);
                 let top = ui.cursor().min;
                 if cards.is_empty() {
                     kit::card(ui, |ui| {
@@ -1501,6 +1512,9 @@ impl NotesApp {
                 ui.add_space(40.0);
             });
         });
+        if let Some(act) = measure {
+            self.measure_act(act);
+        }
         if settings {
             self.open_settings(SettingsTab::Sessions);
         }
@@ -1763,10 +1777,10 @@ mod tests {
     /// ChatGPT through Codex and OpenCode: one row, both tools, one share kept.
     #[test]
     fn a_subscription_used_by_two_tools_has_one_row() {
-        let row = |agent: Agent, used| Subscription {
+        let row = |agent: Agent, used: Option<f32>| Subscription {
             agent,
             name: agent.label().into(),
-            used,
+            used: used.map_or(Measure::Off, Measure::Read),
             keep: 20.0,
             monthly: agent == Agent::Copilot,
             reset: None,
@@ -1790,7 +1804,7 @@ mod tests {
         share_subscriptions(&mut subs, &on, |a| if a == Agent::Copilot { 30.0 } else { 5.0 }, tokens);
         let names: Vec<&str> = subs.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["Claude Code", "ChatGPT", "GitHub Copilot", "GitLab Duo"]);
-        assert_eq!((subs[1].used, subs[1].keep), (Some(40.0), 20.0));
+        assert_eq!((subs[1].used.value(), subs[1].keep), (Some(40.0), 20.0));
         let line = tools_line(&subs[1]);
         assert!(line.starts_with("Codex 1,2 M + OpenCode 300 k = 1,5 M"), "{line}");
         // Copilot CLI isn't on this computer: the share kept is still its subscription's.

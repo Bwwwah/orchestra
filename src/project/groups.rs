@@ -242,7 +242,7 @@ impl Project {
         }
         let s = &mut self.steps[i];
         if s.group_id != next.group_id || s.after != next.after {
-            next.updated = now_ms();
+            next.mark_edited();
             self.last_activity = next.updated;
             *s = next;
         }
@@ -478,6 +478,7 @@ impl Project {
 
     /// Step `id` waits for the merge, which no AI takes; its team is remembered.
     fn await_merge(&mut self, id: &str) {
+        let who = self.steps.iter().find(|s| s.id == id).map(Step::finisher);
         self.set_step_status(id, StepStatus::Todo);
         self.set_step_agent(id, None);
         self.set_step_model(id, "");
@@ -485,6 +486,7 @@ impl Project {
         self.set_step_team(id, Some(crate::teams::MERGE));
         if let Some(s) = self.steps.iter_mut().find(|s| s.id == id) {
             s.finished_by = team;
+            s.done_by = who.unwrap_or_default();
         }
     }
 

@@ -1320,6 +1320,64 @@ fn mcp_server(holder: &str) -> Value {
     server
 }
 
+/// What Orchestra's server gives a question: nothing that writes.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Given<'a> {
+    /// The history of this project and nothing else (`mcp::HISTORY_OF`).
+    History(&'a str),
+    /// The whole space, to read (`mcp::LOOK`).
+    Space,
+}
+
+impl Given<'_> {
+    pub fn tools(&self) -> &'static [&'static str] {
+        match self {
+            Given::History(_) => &[crate::mcp::SEARCH_HISTORY],
+            Given::Space => &crate::mcp::LOOKS,
+        }
+    }
+}
+
+/// Orchestra's server for a question. Its space is always named: the question may run in a
+/// folder of no project.
+fn given_server(given: Given) -> Value {
+    let mut server = mcp_server("");
+    server["args"] = match given {
+        Given::History(id) => serde_json::json!(["mcp", crate::mcp::HISTORY_OF, id]),
+        Given::Space => serde_json::json!(["mcp", crate::mcp::LOOK]),
+    };
+    server["env"]["ORCHESTRA_SPACE"] = crate::store::space_id().into();
+    server
+}
+
+/// `given_server` as Claude Code's `--mcp-config`.
+pub(crate) fn claude_given(given: Given) -> String {
+    let mut servers = serde_json::Map::new();
+    servers.insert(crate::setup::NAME.into(), given_server(given));
+    serde_json::json!({ "mcpServers": servers }).to_string()
+}
+
+/// `given_server` as an option of Codex (`-c`). Codex merges it with the person's own entry
+/// for Orchestra, so all that matters is said. The session's token goes by its name only.
+pub(crate) fn codex_given(given: Given) -> String {
+    let s = given_server(given);
+    let tools: Vec<String> = given.tools().iter().map(|t| toml_word(t)).collect();
+    let word = |v: &Value| toml_word(v.as_str().unwrap_or(""));
+    let args: Vec<String> = s["args"].as_array().into_iter().flatten().map(word).collect();
+    let env = s["env"].as_object().into_iter().flatten();
+    let env: Vec<String> = env.map(|(k, v)| format!("{k}={}", word(v))).collect();
+    format!(
+        "mcp_servers.{}={{command={},args=[{}],env={{{}}},env_vars=[\"{}\"],enabled=true,enabled_tools=[{}],\
+         default_tools_approval_mode=\"approve\"}}",
+        crate::setup::NAME,
+        word(&s["command"]),
+        args.join(","),
+        env.join(","),
+        crate::space::SESSION_VAR,
+        tools.join(","),
+    )
+}
+
 /// The entries of Codex's `mcp_servers` table switching off every server it would start for a
 /// session in `cwd`, less those named in `keep`: Codex merges the table of its command line
 /// with the ones of its files, so a server left out of it still starts. Its files: the
@@ -4209,6 +4267,33 @@ mod tests {
         std::fs::write(&f, shorter).unwrap();
         r.poll(Agent::ClaudeCode, &dir, std::time::SystemTime::UNIX_EPOCH);
         assert!(r.previews.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// When Claude last answered, as the file dates it: not its own errors (a limit reached),
+    /// nor its sub-agents' answers, nor what the person typed.
+    #[test]
+    fn reader_dates_claudes_last_answer() {
+        let dir = std::env::temp_dir().join(format!("orch-answer-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("s.jsonl");
+        let lines = [
+            r#"{"type":"user","timestamp":"2026-11-18T07:00:00.000Z","message":{"content":"go"}}"#,
+            r#"{"type":"assistant","timestamp":"2026-11-18T07:15:02.123Z","message":{"id":"a","model":"claude-opus-4","content":[]}}"#,
+            r#"{"type":"assistant","isSidechain":true,"timestamp":"2026-11-18T07:20:00.000Z","message":{"id":"b","model":"claude-opus-4","content":[]}}"#,
+            r#"{"type":"assistant","isApiErrorMessage":true,"timestamp":"2026-11-18T07:30:00.000Z","message":{"id":"c","model":"<synthetic>","content":[]}}"#,
+        ];
+        let mut r = Reader { path: Some(f.clone()), ..Default::default() };
+        let mut read = |n: usize| {
+            std::fs::write(&f, lines[..n].join("\n") + "\n").unwrap();
+            r.poll(Agent::ClaudeCode, &dir, std::time::SystemTime::UNIX_EPOCH);
+            r.answered_at
+        };
+        assert_eq!(read(1), None);
+        let answered = crate::sessions::parse_iso_ms("2026-11-18T07:15:02.123Z");
+        assert!(answered.is_some());
+        assert_eq!(read(2), answered);
+        assert_eq!(read(4), answered);
         let _ = std::fs::remove_dir_all(dir);
     }
 

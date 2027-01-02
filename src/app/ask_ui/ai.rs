@@ -20,6 +20,48 @@ pub(super) fn of(c: &SavedChat) -> ChatAi {
     }
 }
 
+/// Whether the AI of a question about `project` can search the web: `tool`, or the one
+/// « Automatique » takes. Never for a page outside any project, whose text stays with the AI.
+/// `begun`: the conversation has begun.
+pub(super) fn has_web(data: &Data, project: &str, tool: Option<Tool>, begun: bool) -> bool {
+    let in_project = data.page(project).is_some_and(|p| p.project.is_some());
+    if project != NO_PROJECT && !in_project {
+        return false;
+    }
+    // A conversation no AI kept a session of goes to the model of the settings, if there is one.
+    let route = || data.ws.settings.task_route(crate::model::AiTask::Chat, None).1;
+    if begun && in_project && tool.is_none() && route() {
+        return false;
+    }
+    let usual = (data.prefer)(project).filter(|t| data.tools.contains(t));
+    tool.or(usual)
+        .or(data.tools.first().copied())
+        .is_some_and(crate::sync::web::searches)
+}
+
+/// « Recherche web », lit when it is `on`; whether it was clicked.
+pub(super) fn web(ui: &mut egui::Ui, on: bool) -> bool {
+    let label = crate::tr!("Recherche web", "Web search");
+    let button = if on {
+        kit::choice_button(ui, label, Some(palette::DONE))
+    } else {
+        kit::button(ui, label, false)
+    };
+    button.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, label));
+    let hint = if on {
+        crate::tr!(
+            "Allumée : l'IA peut chercher sur le web pour répondre. Aucun code ni secret ne doit y partir. Clique pour l'éteindre.",
+            "On: the AI may search the web to answer. No code nor secret is to go there. Click to switch it off."
+        )
+    } else {
+        crate::tr!(
+            "Éteinte : l'IA répond sans chercher sur le web. Clique pour l'allumer.",
+            "Off: the AI answers without searching the web. Click to switch it on."
+        )
+    };
+    button.on_hover_text(hint).clicked()
+}
+
 fn default_model(tool: Tool) -> ChatAi {
     ChatAi {
         tool: Some(tool),

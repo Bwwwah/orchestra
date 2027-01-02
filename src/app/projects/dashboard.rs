@@ -92,8 +92,8 @@ pub(super) fn template_picker(ui: &mut egui::Ui, chosen: &mut Option<Template>, 
         );
         open = quiet_link(ui, crate::tr!("Voir le pack", "See the pack"), t)
             .on_hover_text(crate::tr!(
-                "Dans l'écran Skills : ce que fait chaque skill, à ajouter un par un. Chacun est contrôlé, et ce que le contrôle relève t'est expliqué avant de l'activer.",
-                "On the Skills screen: what each skill does, to add one by one. Each is checked, and what the check finds is explained before it is switched on."
+                "Dans Réglages › Skills : ce que fait chaque skill, à ajouter un par un. Chacun est contrôlé, et ce que le contrôle relève t'est expliqué avant de l'activer.",
+                "In Settings › Skills: what each skill does, to add one by one. Each is checked, and what the check finds is explained before it is switched on."
             ))
             .clicked();
     });

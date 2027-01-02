@@ -10,7 +10,7 @@ pub(super) use launch::Launch;
 
 // Unix: their terminal runs `cat`.
 #[cfg(all(test, unix))]
-mod tick_tests;
+pub(super) mod tick_tests;
 
 impl NotesApp {
     /// The Orchestration page, with the terminal of the running session `run` open.
@@ -162,7 +162,10 @@ impl NotesApp {
                 "« CVE watch » tasks added, but the session couldn't start: {e}"
             )),
         };
-        self.notice(n);
+        match n {
+            super::notices::Notice::Error(e) => self.fail_on(&req.project, e),
+            n => self.notice(n),
+        }
     }
 
     /// Closing the window while autonomous sessions run only puts it in the Dock: Orchestra
@@ -374,13 +377,13 @@ impl NotesApp {
                 .find(|r| why == Wait::Silent && r.project == project && r.title == title)
                 .map(|r| format!("\n\n{}", r.silent))
                 .unwrap_or_default();
-            self.ws.notify(
-                "info",
-                &project,
-                &waiting_title(&title),
-                &format!("{}{silent}", why.label()),
-                None,
-            );
+            let waits = |r: &&LiveRun| r.project == project && r.title == title && r.waiting == Some(why);
+            let run = self.orch.runs.iter().find(waits);
+            let session = run.map(|r| self.ws.session_of(&r.id)).unwrap_or_default();
+            let text = format!("{}{silent}", why.label());
+            self.ws.in_session(&session, |ws| {
+                ws.notify("info", &project, &waiting_title(&title), &text, None)
+            });
             self.dirty_since.get_or_insert_with(Instant::now);
         }
     }
@@ -1009,17 +1012,13 @@ impl Tick<'_> {
                     let ids: Vec<&str> = failed.steps.iter().map(String::as_str).collect();
                     r.redo = Some(auto::check_failed_prompt(&ids, &failed.failure));
                 }
-                self.ws.notify(
-                    "erreur",
-                    &r.project,
-                    &crate::trf!(
-                        "Vérification en échec sur {}",
-                        "Check failed on {}",
-                        r.title
-                    ),
-                    &line,
-                    None,
-                );
+                let title = crate::trf!("Vérification en échec sur {}", "Check failed on {}", r.title);
+                self.ws.push_inbox(crate::model::InboxMsg {
+                    session: self.ws.session_of(&r.id),
+                    // Settled once these steps pass, in this session or another.
+                    about: crate::attention::about_checks(&failed.checked),
+                    ..crate::model::InboxMsg::new("erreur", &r.project, &title, &line)
+                });
             }
             r.last_line = line;
         }
@@ -1090,26 +1089,28 @@ impl NotesApp {
                         model: &rec.model,
                         step,
                         person_ships: rec.person_ships,
+                        goes_on: rec.session(),
                     },
                 )
             });
+            let session = rec.session().to_string();
             match started {
-                Ok(()) => self.ws.notify(
+                Ok(()) => self.ws.in_session(&session, |ws| ws.notify(
                     "info",
                     &rec.project,
                     &crate::trf!("Reprise automatique sur {}", "Automatic restart on {}", rec.title),
                     crate::tr!("Le quota est revenu : la session autonome repart avec la même mission.", "The quota is back: the autonomous session starts again with the same mission."),
                     None,
-                ),
+                )),
                 Err(e) => {
                     self.end_run_step(&rec, &StepIssue::Interrupted);
-                    self.ws.notify(
-                        "erreur",
-                        &rec.project,
-                        &crate::trf!("Reprise automatique impossible sur {}", "Couldn't restart {} automatically", rec.title),
-                        &e,
-                        None,
-                    );
+                    let title = crate::trf!("Reprise automatique impossible sur {}", "Couldn't restart {} automatically", rec.title);
+                    let gone = self.folder_gone(&rec.project);
+                    self.ws.push_inbox(crate::model::InboxMsg {
+                        session,
+                        about: if gone { crate::attention::ABOUT_FOLDER.into() } else { String::new() },
+                        ..crate::model::InboxMsg::new("erreur", &rec.project, &title, &e)
+                    });
                 }
             }
         }
@@ -1130,8 +1131,10 @@ impl NotesApp {
         // A window that has reset is dropped by read(): its old figure is forgotten too, so a
         // limit reached before the reset doesn't block what follows. A reading that fails
         // keeps the last figures until their reset (never taken for 0 %); tried again in 3 s.
-        let u = crate::usage::read(None);
+        let said = crate::usage::reported(None);
+        self.watches_tick(said.as_ref().and_then(|u| u.five_read_at()));
         let now = crate::model::now_ms();
+        let u = said.and_then(|u| u.current(now));
         let last = Figures {
             five: self.orch.five,
             week: self.orch.week,
@@ -1145,11 +1148,6 @@ impl NotesApp {
             self.orch.five_reset,
             self.orch.week_reset,
         ) = (f.five, f.week, f.five_reset, f.week_reset);
-        if u.as_ref().is_some_and(|u| u.five().is_some()) {
-            self.orch.unmeasured_since = None;
-        } else {
-            self.orch.unmeasured_since.get_or_insert(now);
-        }
         let Some(u) = u else { return };
         if self.orch.history_at != u.at {
             self.orch.history_at = u.at;
@@ -1686,8 +1684,9 @@ impl NotesApp {
                 self.orch.unchanged.insert(id.clone());
             }
         }
-        self.ws
-            .notify("fin", &project, &end_title, &text, Some(page));
+        self.ws.in_session(rec.session(), |ws| {
+            ws.notify("fin", &project, &end_title, &text, Some(page))
+        });
         self.detect_changes();
         self.ack(crate::trf!(
             "Session autonome terminée sur {} : {why}.",
@@ -1702,7 +1701,9 @@ impl NotesApp {
             return;
         }
         let brought = crate::mockups::brought(&crate::mockups::dir(&rec.project, &rec.step), &rec.id);
-        let (issue, gone) = design_issue(&mut self.ws, rec, issue, brought);
+        let (issue, gone) = self
+            .ws
+            .in_session(rec.session(), |ws| design_issue(ws, rec, issue, brought));
         if brought.is_some() {
             self.inbox_removed.extend(gone);
             self.dirty_since.get_or_insert_with(Instant::now);
@@ -1726,8 +1727,10 @@ impl NotesApp {
             && pr.end_step(&rec.step, &holder, issue)
         {
             self.dirty_since.get_or_insert_with(Instant::now);
-            self.ws
-                .notify_relays(&rec.project, &relays.unwrap_or_default(), &self.inbox_removed);
+            let removed = &self.inbox_removed;
+            self.ws.in_session(rec.session(), |ws| {
+                ws.notify_relays(&rec.project, &relays.unwrap_or_default(), removed)
+            });
         }
     }
 
@@ -1884,16 +1887,11 @@ impl NotesApp {
         });
         let told: Vec<String> = held.iter().map(|(id, _, _)| id.clone()).collect();
         for (id, title, why) in held {
-            let Some(rec) = self.ws.runs.iter().find(|x| x.id == id) else {
+            let Some(rec) = self.ws.runs.iter().find(|x| x.id == id).cloned() else {
                 continue;
             };
-            let (project, report) = (rec.project.clone(), rec.report.clone());
-            self.fail_merge(
-                &project,
-                &crate::trf!("Fusion arrêtée sur {}", "Merge stopped on {}", title),
-                &why,
-                report,
-            );
+            let title = crate::trf!("Fusion arrêtée sur {}", "Merge stopped on {}", title);
+            self.fail_merge(&rec, &title, &why);
         }
         for (id, verdict, own_work) in reviews {
             if crate::calib::note_review(&mut self.ws.step_results, &id, verdict, own_work) {
@@ -1932,10 +1930,18 @@ impl NotesApp {
                             _ => crate::tr!("abandonné", "discarded").into(),
                         };
                     }
+                    // In the project, or already there (3): not when it was discarded.
+                    if matches!(merge, 1..=3) && !unchanged {
+                        self.ws.merge_passed(&id, crate::model::now_ms());
+                    }
                     self.dirty_since.get_or_insert_with(Instant::now);
                     self.detect_changes();
                     if !(merge == 2 && unchanged || merge == 3) {
-                        self.info(format!("{title} : {m}"));
+                        let rec = self.ws.runs.iter().find(|x| x.id == id);
+                        let project = rec.map(|r| r.project.clone()).unwrap_or_default();
+                        let session = self.ws.session_of(&id);
+                        let said = super::notices::Notice::Info(format!("{title} : {m}"));
+                        self.writing_as(&session, |app| app.notice_about(said, &project, ""));
                     }
                 }
                 // Something to merge after all, or not sure: the copy stays, as before.
@@ -1951,15 +1957,10 @@ impl NotesApp {
             }
         }
         for (id, title, e) in failed {
-            match self.ws.runs.iter().find(|x| x.id == id) {
+            match self.ws.runs.iter().find(|x| x.id == id).cloned() {
                 Some(rec) => {
-                    let (project, report) = (rec.project.clone(), rec.report.clone());
-                    self.fail_merge(
-                        &project,
-                        &crate::trf!("Fusion impossible : {}", "Merge failed: {}", title),
-                        &e,
-                        report,
-                    );
+                    let title = crate::trf!("Fusion impossible : {}", "Merge failed: {}", title);
+                    self.fail_merge(&rec, &title, &e);
                 }
                 None => self.fail(format!("{title} : {e}")),
             }
@@ -2621,7 +2622,9 @@ struct CheckEnd {
 
 struct FailedCheck {
     failure: crate::verify::Failure,
-    /// The steps still held « doing » because of it.
+    /// The steps it was about.
+    checked: Vec<String>,
+    /// Those still held « doing » because of it.
     steps: Vec<String>,
     /// The most times one of them has now failed in this session.
     tries: u32,
@@ -2724,7 +2727,10 @@ fn end_check(
         );
         page.touch();
     }
-    ws.notify_relays(&r.project, &relays.unwrap_or_default(), &Default::default());
+    let session = ws.session_of(&r.id);
+    ws.in_session(&session, |ws| {
+        ws.notify_relays(&r.project, &relays.unwrap_or_default(), &Default::default())
+    });
     let result = match &outcome {
         Some(o) => o.line(),
         None => crate::tr!(
@@ -2733,6 +2739,7 @@ fn end_check(
         )
         .to_string(),
     };
+    let checked: Vec<String> = check.steps.iter().map(|(id, _)| id.clone()).collect();
     // Passed: the next checks only look at what changes from here. After a failure, or
     // when nothing ran, what changed is still to be tested.
     if outcome
@@ -2740,6 +2747,7 @@ fn end_check(
         .is_some_and(|o| o.failed.is_none() && !o.passed.is_empty())
     {
         r.verified_at = check.head;
+        ws.checks_passed(&r.project, &checked, crate::model::now_ms());
     }
     let line = check_line(&check.steps, &result);
     let failed = outcome.and_then(|o| o.failed);
@@ -2750,6 +2758,7 @@ fn end_check(
     note_check(&mut ws.runs, &r.id, record);
     let failed = failed.map(|failure| FailedCheck {
         failure,
+        checked,
         steps: kept,
         tries,
     });
@@ -2964,44 +2973,6 @@ pub(super) fn new_steps_note(fresh: &[String]) -> String {
 fn comments_note(ws: &mut crate::model::Workspace, run: &str) -> String {
     let text = ws.take_queued_comments(run);
     text.map(|t| format!("{t}\n\n")).unwrap_or_default()
-}
-
-/// How long a failed reading of the subscription goes unsaid (readings are taken every 3 s,
-/// and one can miss while Claude Code rewrites its files).
-pub(super) const MEASURE_GRACE_MS: u64 = 20_000;
-
-/// The alert (title, text) shown while Claude Code's 5-hour window can't be read: since when
-/// (`since`), the figure kept from the last reading (`kept`), whether sessions are running.
-/// None while it is read, during a short grace, or when nothing rests on it (no session
-/// running and no figure kept: the tile already says « unknown for now »).
-pub(super) fn measure_alert(
-    since: Option<u64>,
-    kept: Option<f32>,
-    running: bool,
-    now: u64,
-) -> Option<(String, String)> {
-    let since = since?;
-    let gone = now.saturating_sub(since);
-    if gone < MEASURE_GRACE_MS || (!running && kept.is_none()) {
-        return None;
-    }
-    let title = crate::trf!(
-        "Mesure de l'abonnement Claude Code indisponible depuis {}",
-        "Claude Code subscription use unavailable for {}",
-        crate::usage::left_text(gone)
-    );
-    let text = match kept {
-        Some(k) => crate::trf!(
-            "La dernière valeur connue ({k:.0} %) est gardée jusqu'à la réinitialisation de la fenêtre : elle n'est jamais prise pour 0 % et les plafonds continuent d'arrêter les IA, mais elle ne voit pas ce qui a été utilisé depuis. Une session jamais mesurée s'arrêtera à son deuxième tour. Orchestra réessaie toutes les 3 s ; vérifiez que la ligne d'état de Claude Code mène bien à Orchestra.",
-            "The last known figure ({k:.0} %) is kept until the window resets: it is never taken for 0 % and the limits still stop the AIs, but it doesn't see what has been used since. A session never measured stops at its second turn. Orchestra tries again every 3 s; check that Claude Code's status line leads to Orchestra."
-        ),
-        None => crate::tr!(
-            "Aucune valeur connue : aucun plafond ne peut être vérifié, donc les sessions qui n'ont pas été mesurées s'arrêteront à leur deuxième tour plutôt que de tourner sans limite. Orchestra réessaie toutes les 3 s ; vérifiez que Claude Code est à jour et que sa ligne d'état mène bien à Orchestra.",
-            "No known figure: no limit can be checked, so sessions that weren't measured stop at their second turn rather than run without a limit. Orchestra tries again every 3 s; check that Claude Code is up to date and that its status line leads to Orchestra."
-        )
-        .into(),
-    };
-    Some((title, text))
 }
 
 /// What a session's turn ended on, to choose whether it stops.

@@ -552,6 +552,45 @@ fn the_message_chooses_or_opens_the_comparison() {
 }
 
 #[test]
+fn where_they_were_asked_for_the_mockups_show_in_small_and_lead_to_the_choice() {
+    let strip_of = |w: &World, sizes: &[usize], width: f32| {
+        let pr = w.ws.page(&w.project).unwrap().project.as_ref().unwrap();
+        let step = pr.steps.iter().find(|s| s.id == w.design).unwrap().clone();
+        let kept = proposals(sizes);
+        let mut h = Harness::builder()
+            .with_size([width, 900.0])
+            .build_ui_state(
+                move |ui, open: &mut bool| {
+                    if crate::app::fonts_ready(ui) {
+                        *open |= strip(ui, &step, &kept);
+                    }
+                },
+                false,
+            );
+        h.run_steps(6);
+        h
+    };
+    let mut w = World::new();
+    for width in [320.0, 900.0] {
+        for name in ["Comparer les maquettes en grand", "Voir « Piste 2.3 » en grand"] {
+            let mut h = strip_of(&w, &[1, 3], width);
+            h.get_by_label("Des maquettes attendent ton choix.");
+            let button = h.get_by_role_and_label(egui::Role::Button, name);
+            assert!(button.rect().right() <= width);
+            button.click();
+            h.run_steps(24);
+            assert!(*h.state(), "{name}");
+        }
+    }
+    strip_of(&w, &[1], 900.0).get_by_label("Une maquette attend ton accord.");
+    // Chosen: its proposal is shown, even after another one.
+    w.ask("", &choose(2, "")).unwrap();
+    let h = strip_of(&w, &[3, 2], 900.0);
+    h.get_by_label("Maquette choisie : « Piste 1.3 ».");
+    h.get_by_label("Voir « Piste 1.1 » en grand");
+}
+
+#[test]
 fn the_one_chosen_is_the_one_shown_until_another_is_looked_at() {
     let p = Page {
         picked: Some((1, 2)),

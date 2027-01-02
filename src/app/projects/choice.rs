@@ -44,7 +44,7 @@ fn overview<'a>(projects: impl IntoIterator<Item = &'a Project>, now: u64) -> Ov
     for s in projects.into_iter().flat_map(|p| &p.steps) {
         match s.status {
             StepStatus::Done => {
-                if s.updated > 0 && crate::dates::local_day(s.updated) == yesterday {
+                if s.finished_at().is_some_and(|at| at > 0 && crate::dates::local_day(at) == yesterday) {
                     o.done_yesterday += 1;
                 }
             }

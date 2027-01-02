@@ -5,6 +5,7 @@
 //! goes on the AI's same session when it gave one.
 
 use super::ai_fill::{Exchange, QuickAnswer};
+use super::ask_ui::proposal::Proposal;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -28,6 +29,15 @@ pub struct SavedExchange {
     /// The pictures joined to the question, by their names (`task_images`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pictures: Vec<String>,
+    /// What the AI opened to answer.
+    #[serde(deserialize_with = "crate::lenient::vec", skip_serializing_if = "Vec::is_empty")]
+    pub reads: Vec<crate::sync::reads::Read>,
+    /// The tasks the answer proposes, as the person left them.
+    #[serde(
+        deserialize_with = "crate::lenient::or_default",
+        skip_serializing_if = "Proposal::is_empty"
+    )]
+    pub proposal: Proposal,
 }
 
 /// A project's conversation: its exchanges in order, and how to carry it on.
@@ -47,6 +57,8 @@ pub struct SavedChat {
     pub tool: String,
     /// The model chosen for it in its « IA » menu; empty: the AI's default.
     pub model: String,
+    /// « Recherche web » is off for its next replies.
+    pub no_web: bool,
     /// What came out of it: the steps added to the project (their ids), how many decisions
     /// and pages, and the debate opened (its id).
     pub tasks: Vec<String>,
@@ -114,18 +126,20 @@ impl SavedChat {
                 .iter()
                 .map(|e| {
                     let (question, by) = (e.question.clone(), e.by.clone());
-                    (question, result(e), by, e.steps, e.pictures.clone())
+                    (question, result(e), by, e.steps, e.pictures.clone(), e.reads.clone())
                 })
                 .collect(),
             chat: self.id.clone(),
             model: Some(self.model.clone()).filter(|m| !m.is_empty()),
+            no_web: self.no_web,
+            reads: last.reads.clone(),
         })
     }
 }
 
 /// Every exchange of a thread, the earlier ones first.
 fn exchanges_of(a: &QuickAnswer) -> Vec<SavedExchange> {
-    let saved = |(q, r, by, steps, pictures): &Exchange| SavedExchange {
+    let saved = |(q, r, by, steps, pictures, reads): &Exchange| SavedExchange {
         question: q.clone(),
         answer: match r {
             Ok(s) | Err(s) => s.clone(),
@@ -134,6 +148,8 @@ fn exchanges_of(a: &QuickAnswer) -> Vec<SavedExchange> {
         by: by.clone(),
         steps: *steps,
         pictures: pictures.clone(),
+        reads: reads.clone(),
+        proposal: Proposal::default(),
     };
     a.earlier
         .iter()
@@ -143,6 +159,7 @@ fn exchanges_of(a: &QuickAnswer) -> Vec<SavedExchange> {
             a.by.clone(),
             a.steps,
             a.pictures.clone(),
+            a.reads.clone(),
         )))
         .map(saved)
         .collect()
@@ -238,13 +255,18 @@ impl Chats {
             .find(|c| !a.chat.is_empty() && c.id == a.chat)
         {
             Some(c) => {
-                c.exchanges = exchanges;
+                // The thread doesn't know what the person made of the tasks proposed.
+                let kept = std::mem::replace(&mut c.exchanges, exchanges);
+                for (new, old) in c.exchanges.iter_mut().zip(kept) {
+                    new.proposal = old.proposal;
+                }
                 c.at = now;
                 c.resume = a.resume.clone().or(c.resume.take());
                 if !tool.is_empty() {
                     c.tool = tool;
                 }
                 c.model = model;
+                c.no_web = a.no_web;
                 c.id.clone()
             }
             None => {
@@ -262,6 +284,7 @@ impl Chats {
                     resume: a.resume.clone(),
                     tool,
                     model,
+                    no_web: a.no_web,
                     ..Default::default()
                 });
                 id
@@ -303,6 +326,13 @@ pub fn path() -> Option<PathBuf> {
 mod tests {
     use super::*;
 
+    fn read(what: &str) -> crate::sync::reads::Read {
+        crate::sync::reads::Read {
+            kind: crate::sync::reads::Kind::File,
+            what: what.into(),
+        }
+    }
+
     fn answer(q: &str, a: &str, earlier: Vec<Exchange>, chat: &str) -> QuickAnswer {
         QuickAnswer {
             question: q.into(),
@@ -319,6 +349,8 @@ mod tests {
             earlier,
             chat: chat.into(),
             model: None,
+            no_web: false,
+            reads: vec![read(a)],
         }
     }
 
@@ -338,11 +370,13 @@ mod tests {
                 "Claude Code".into(),
                 0,
                 vec!["un.png".into()],
+                vec![read("src/un.rs")],
             )],
             &id,
         );
         next.answer = Err("Délai dépassé".into());
         next.model = Some("opus".into());
+        next.no_web = true;
         assert_eq!(c.record("p1", &next, 20), id);
         assert_eq!(c.chats.len(), 1);
         let saved = c.get(&id).unwrap();
@@ -353,6 +387,7 @@ mod tests {
         assert_eq!(back.answer, Err("Délai dépassé".into()));
         assert_eq!(back.earlier, next.earlier);
         assert_eq!(back.pictures, ["Et la synchro ?.png"]);
+        assert_eq!((back.reads, back.no_web), (vec![read("Plus tard.")], true));
         let mut pictures: Vec<String> = c.pictures().into_iter().collect();
         pictures.sort();
         assert_eq!(pictures, ["Et la synchro ?.png", "un.png"]);
@@ -423,6 +458,43 @@ mod tests {
     }
 
     #[test]
+    fn the_tasks_proposed_stay_as_the_person_left_them() {
+        use crate::app::ask_ui::proposal::Task;
+        let mut c = Chats::default();
+        let first = answer("q", "r", vec![], "");
+        let id = c.record("p1", &first, 1);
+        let mine = Proposal {
+            tasks: vec![Task {
+                title: "Tests : relire".into(),
+                details: "Corrigé à la main.".into(),
+                keep: Some(false),
+                ..Default::default()
+            }],
+            project: "p1".into(),
+            closed: true,
+            design: "s1".into(),
+            drawn: 5,
+            debate: "d1".into(),
+        };
+        c.get_mut(&id).unwrap().exchanges[0].proposal = mine.clone();
+        // A reply carries the thread on, which knows nothing of them.
+        let before = (
+            first.question,
+            first.answer,
+            first.by,
+            1,
+            first.pictures,
+            first.reads,
+        );
+        c.record("p1", &answer("encore", "r", vec![before], &id), 2);
+        let back: Chats = serde_json::from_slice(&serde_json::to_vec(&c).unwrap()).unwrap();
+        let exchanges = &back.get(&id).unwrap().exchanges;
+        assert_eq!(exchanges.len(), 2);
+        assert_eq!(exchanges[0].proposal, mine);
+        assert!(exchanges[1].proposal.is_empty());
+    }
+
+    #[test]
     fn what_came_out_of_it_stays_through_the_next_exchanges() {
         let mut c = Chats::default();
         let id = c.record("p1", &answer("q", "r", vec![], ""), 1);
@@ -444,5 +516,6 @@ mod tests {
         let old: Chats = serde_json::from_str(old).unwrap();
         assert_eq!(old.all()[0].gave(), "");
         assert!(old.joined.is_empty());
+        assert!(!old.all()[0].no_web && old.all()[0].exchanges[0].reads.is_empty());
     }
 }

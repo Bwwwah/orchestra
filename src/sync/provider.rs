@@ -27,6 +27,10 @@ pub struct Request<'a> {
     /// What it may not use even so, written the same way ("": nothing more). Only Claude Code
     /// takes the list as it is; `Read` in it holds for every AI (`no_files`).
     pub denied_tools: &'a str,
+    /// It only looks, whatever the person's settings allow their AI: Claude Code then has no
+    /// tool but `looks::TOOLS`, its commands checked, and no MCP server of the person's. The
+    /// other AIs always run read-only.
+    pub looks: bool,
     /// The most exchanges the AI may take to answer.
     pub max_turns: u32,
     /// Image files to look at.
@@ -38,6 +42,16 @@ pub struct Request<'a> {
     pub model: Option<&'a str>,
     /// Longest the AI may take before it is stopped.
     pub limit: Duration,
+    /// Whether the AI may search the web, for those that can (`web::searches`); None: as
+    /// `tools` and its own settings say.
+    pub web: Option<bool>,
+    /// The project (its page's id) whose history Claude Code and Codex may search, with the only
+    /// MCP server they get then (`mcp::HISTORY_OF`).
+    pub history: Option<&'a str>,
+    /// It may read the person's whole space the same way (`mcp::LOOK`); not with `history`.
+    pub space: bool,
+    /// What the AI opens is wanted with its answer (`Reply::reads`).
+    pub follow: bool,
 }
 
 impl<'a> Request<'a> {
@@ -50,18 +64,30 @@ impl<'a> Request<'a> {
             resume: None,
             tools: "",
             denied_tools: "",
+            looks: false,
             max_turns: 1,
             images: &[],
             weight: Weight::Full,
             model: None,
             limit: PER_PROJECT,
+            web: None,
+            history: None,
+            space: false,
+            follow: false,
         }
     }
 
     /// Whether reading files is refused (`Read` in `denied_tools`): the AI then gets no tool
-    /// at all, whoever answers, but what it takes to look at `images`.
+    /// at all, whoever answers, but what it takes to look at `images`, and those of `web`,
+    /// `history` and `space`.
     pub fn no_files(&self) -> bool {
         self.denied_tools.split(',').any(|t| t == "Read")
+    }
+
+    /// What Orchestra's own server gives the AI, the only one it gets then.
+    pub(crate) fn given(&self) -> Option<crate::auto::Given<'a>> {
+        use crate::auto::Given;
+        self.history.map(Given::History).or(self.space.then_some(Given::Space))
     }
 }
 
@@ -72,6 +98,8 @@ pub struct Reply {
     pub report: String,
     /// The conversation's id, when it can be carried on.
     pub session: Option<String>,
+    /// What the AI opened to answer, when asked for (`Request::follow`) and told by its program.
+    pub reads: Vec<super::reads::Read>,
 }
 
 pub trait Provider {
