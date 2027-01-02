@@ -6,7 +6,6 @@
 //! AI really read from what its calls gave back (`read_in`), not from what it says.
 
 use crate::model::{Page, Workspace, is_report_day};
-use crate::project::StepStatus;
 use crate::richtext::one_line;
 
 /// The characters of an extract. A text barely longer is given whole.
@@ -143,8 +142,8 @@ fn entries(ws: &Workspace, page: &Page) -> Vec<Entry> {
         let text = md.split_once('\n').map_or("", |(_, t)| t);
         out.push(entry(Kind::Report, &p.id, at, &p.display_title(), text));
     }
-    let done = pr.steps.iter().filter(|s| s.status == StepStatus::Done);
-    out.extend(done.map(|s| entry(Kind::Task, &s.id, s.updated, &s.title, &s.description)));
+    let done = pr.steps.iter().filter_map(|s| Some((s, s.finished_at()?)));
+    out.extend(done.map(|(s, at)| entry(Kind::Task, &s.id, at, &s.title, &s.description)));
     out
 }
 
@@ -308,7 +307,7 @@ pub fn read_in(result: &str) -> Vec<(Kind, String, String)> {
 mod tests {
     use super::*;
     use crate::model::{Block, BlockKind, RunRecord};
-    use crate::project::Decision;
+    use crate::project::{Decision, StepStatus};
 
     const DAY: u64 = 86_400_000;
     /// 2026-06-15, at noon.

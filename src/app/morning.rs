@@ -276,9 +276,9 @@ fn yesterday<'a>(
     let mut done: Vec<(u64, String, String)> = Vec::new();
     for (name, pr) in projects {
         for s in &pr.steps {
-            if s.status == StepStatus::Done && on_day(s.updated) {
+            if let Some(at) = s.finished_at().filter(|at| on_day(*at)) {
                 y.done += 1;
-                done.push((s.updated, name.to_string(), s.title.clone()));
+                done.push((at, name.to_string(), s.title.clone()));
             }
             if s.sent_back.as_ref().is_some_and(|b| on_day(b.at)) {
                 y.sent_back += 1;
@@ -368,7 +368,7 @@ fn team_days(
     };
     for p in projects {
         for s in &p.pr.steps {
-            if on_day(s.updated)
+            if on_day(s.finished_at().unwrap_or(s.updated))
                 && let Some(id) = mover(s)
             {
                 let line = format!("{} · {}", s.title, p.name);

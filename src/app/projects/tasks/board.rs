@@ -44,7 +44,7 @@ fn column(steps: &[Step], st: StepStatus, shown: impl Fn(&Step) -> bool) -> Vec<
         .filter(|s| s.status == st && shown(s))
         .collect();
     if st == StepStatus::Done {
-        list.sort_by_key(|s| std::cmp::Reverse(s.updated));
+        list.sort_by_key(|s| std::cmp::Reverse(s.finished_at()));
     }
     list.into_iter().map(|s| s.id.clone()).collect()
 }
@@ -185,7 +185,7 @@ fn columns(
         ui.spacing_mut().item_spacing.x = COL_GAP;
         for st in StepStatus::ALL {
             let ids = column(&pr.steps, st, |s| {
-                keeps(filter, s, c.me) && (query.is_empty() || matches_search(s, &query))
+                !c.away.contains(&s.id) && keeps(filter, s, c.me) && (query.is_empty() || matches_search(s, &query))
             });
             let ground = ui.painter().add(egui::Shape::Noop);
             let mut cards = vec![];
@@ -235,11 +235,7 @@ fn columns(
                             });
                             ui.add_space(4.0);
                         }
-                        if st == StepStatus::Done {
-                            if seen == ids.len() && all {
-                                clear_done(ui, c.page_id, pr, c.ro, t);
-                            }
-                        } else if !c.ro {
+                        if st != StepStatus::Done && !c.ro {
                             new_card(ui, c.page_id, pr, new_step, st, t);
                         }
                     });
@@ -397,8 +393,8 @@ fn empty_column(ui: &mut egui::Ui, st: StepStatus, filtered: bool, no_task: bool
             "Nothing in progress. Drag a card here."
         ),
         StepStatus::Done => crate::tr!(
-            "Les tâches terminées arrivent ici.",
-            "Finished tasks land here."
+            "Les tâches terminées restent ici jusqu'au lendemain, puis vont dans « Terminées ».",
+            "Finished tasks stay here until the next day, then go to « Finished »."
         ),
     };
     egui::Frame::new()
@@ -810,7 +806,7 @@ mod tests {
     /// The columns already say the state: only « Bloquées » and « À moi » filter them.
     #[test]
     fn the_board_leaves_the_state_filters_to_its_columns() {
-        assert_eq!(board_filter(Filter::Done), Filter::default());
+        assert_eq!(board_filter(Filter::Doing), Filter::default());
         assert_eq!(board_filter(Filter::Blocked), Filter::Blocked);
         assert_eq!(board_filter(Filter::Mine), Filter::Mine);
     }

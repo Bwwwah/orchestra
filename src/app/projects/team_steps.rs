@@ -3,6 +3,7 @@
 //! (task_cards.rs). « Par équipe », a column per team, whose cards are dragged from
 //! one to another (team_board.rs). Over both, the tasks being debated, and
 //! under both, those given up (task_debate.rs).
+//! « Terminées » has every finished task, by week, with a search (finished_tasks.rs).
 //! « Liste détaillée » shows the full Tasks card (filters, details, several ticked at once,
 //! kanban), and so does a click on a step's title, with its details.
 
@@ -26,6 +27,8 @@ pub(super) enum Mode {
     Tasks,
     /// A column per team.
     Teams,
+    /// The finished tasks, by week.
+    Finished,
     /// The full Tasks card, with all its tools.
     List,
 }
@@ -40,10 +43,10 @@ pub(super) fn set_mode(ctx: &egui::Context, page_id: &str, mode: Mode) {
 }
 
 /// Brings the top of project `page_id`'s cards into view, where the AI's proposals are: out
-/// of the detailed list, which doesn't show them.
+/// of the detailed list and of the finished tasks, which don't show them.
 pub(in crate::app) fn show_new_task(ctx: &egui::Context, page_id: &str) {
     ctx.data_mut(|d| {
-        if d.get_temp(mode_id(page_id)) == Some(Mode::List) {
+        if matches!(d.get_temp(mode_id(page_id)), Some(Mode::List | Mode::Finished)) {
             d.insert_temp(mode_id(page_id), Mode::Tasks);
         }
         d.insert_temp(steps_scroll_key(page_id), true);
@@ -109,6 +112,8 @@ pub(super) fn count(steps: &[Step]) -> String {
 pub(super) enum Asked {
     /// The step's box: finished, or open again.
     Tick(String),
+    /// A finished step to do again, said with « Annuler ».
+    ReopenStep(String),
     /// The step's title: its details, in the list.
     Open(String),
     /// Another team for the step, or none.
@@ -149,7 +154,7 @@ pub(super) fn steps_tab(ui: &mut egui::Ui, cx: &mut Cx) {
     {
         ui.scroll_to_cursor(Some(egui::Align::TOP));
     }
-    if mode != Mode::List && !ro {
+    if matches!(mode, Mode::Tasks | Mode::Teams) && !ro {
         new_task::new_task(ui, cx);
         ui.add_space(GAP);
     }
@@ -180,14 +185,18 @@ pub(super) fn steps_tab(ui: &mut egui::Ui, cx: &mut Cx) {
             busy: if ro { vec![] } else { cx.ai.preparing(page_id) },
             selectable: vec![],
         };
-        let debated = task_debate::debated_cards(ui, &board);
-        let asked = if mode == Mode::Tasks {
-            task_cards::selecting(ui, &mut board, &mut menu)
+        if mode == Mode::Finished {
+            finished_tasks::finished_tasks(ui, &board, &mut menu)
         } else {
-            team_board::team_board(ui, &board, &mut menu)
-        };
-        let dropped = task_debate::dropped_card(ui, &board);
-        debated.or(asked).or(dropped)
+            let debated = task_debate::debated_cards(ui, &board);
+            let asked = if mode == Mode::Tasks {
+                task_cards::selecting(ui, &mut board, &mut menu)
+            } else {
+                team_board::team_board(ui, &board, &mut menu)
+            };
+            let dropped = task_debate::dropped_card(ui, &board);
+            debated.or(asked).or(dropped)
+        }
     };
     let asked = asked.or(picked.open.take().map(Asked::Open));
     // A team changed from the « … » is said, and undone, like a card dropped.
@@ -209,6 +218,12 @@ pub(super) fn steps_tab(ui: &mut egui::Ui, cx: &mut Cx) {
                 StepStatus::Done
             };
             tasks::set_status(cx.pr, &id, to, &cx.team.me);
+        }
+        Some(Asked::ReopenStep(id)) => {
+            if let Some(was) = cx.pr.reopen_step(&id) {
+                let said = crate::trf!("« {} » est de nouveau à faire.", "« {} » is to do again.", was.title);
+                say(ui.ctx(), page_id, Act::Reopened(Box::new(was)), said);
+            }
         }
         Some(Asked::Open(id)) => {
             select_task(ui.ctx(), page_id, &id);
@@ -263,7 +278,7 @@ fn kept_proposal(pr: &Project, group: &str) -> Option<Proposal> {
     Proposal::of_group(pr.debated().find(|g| g.id == group)?)
 }
 
-/// The two views, « Sélectionner » beside « Par tâche » when there is something to select
+/// The three views, « Sélectionner » beside « Par tâche » when there is something to select
 /// (`selectable`), and at the right the full list.
 fn views(ui: &mut egui::Ui, page_id: &str, mode: Mode, selectable: bool) {
     // As high as its buttons from the start: the views, lower, are centred on them.
@@ -274,6 +289,7 @@ fn views(ui: &mut egui::Ui, page_id: &str, mode: Mode, selectable: bool) {
         let choices = [
             (Mode::Tasks, crate::tr!("Par tâche", "By task")),
             (Mode::Teams, crate::tr!("Par équipe", "By team")),
+            (Mode::Finished, crate::tr!("Terminées", "Finished")),
         ];
         // From the list, neither is chosen: a click on one goes back to it.
         if kit::segmented(ui, &mut shown, &choices).changed() {
@@ -326,6 +342,8 @@ enum Act {
         from: Option<String>,
         to: Option<String>,
     },
+    /// A finished step open again: as it was.
+    Reopened(Box<Step>),
     /// A request added, whole or as sub-tasks.
     Added(Added),
     /// The tasks selected, changed together.
@@ -442,6 +460,7 @@ fn said_message(
     };
     let same = match &m.act {
         Act::Team { step, to, .. } => still(step, &|s| s.team_id == *to),
+        Act::Reopened(was) => pr.can_undo_reopen(was),
         Act::Added(a) => a
             .steps
             .iter()
@@ -487,6 +506,9 @@ fn said_message(
         match &m.act {
             Act::Team { step, from, .. } => {
                 pr.set_step_team(step, from.as_deref());
+            }
+            Act::Reopened(was) => {
+                pr.undo_reopen(was);
             }
             Act::Added(a) => a.undo(pr),
             Act::Batch(b) => b.undo(pr, sessions),

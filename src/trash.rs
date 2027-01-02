@@ -363,7 +363,7 @@ impl Workspace {
             };
             if w.left.as_ref().is_none_or(|left| *left == s.after) {
                 s.after = w.was.iter().map(now_named).filter(|id| there.contains(id)).collect();
-                s.updated = now_ms();
+                s.mark_edited();
             }
         }
         back.len()
@@ -457,7 +457,7 @@ impl Workspace {
                 for s in pr.steps.iter_mut().filter(|s| waited_by.contains(&s.id)) {
                     if !s.after.contains(&back) {
                         s.after.push(back.clone());
-                        s.updated = now_ms();
+                        s.mark_edited();
                     }
                 }
             }

@@ -8,7 +8,7 @@ use crate::project::StepStatus;
 /// The longest context sent (characters): enough for a large project, and a prompt that
 /// stays well within what an agent's command line takes.
 pub const CONTEXT_MAX: usize = 12_000;
-/// The finished steps listed, most recently changed first (the open ones are all listed).
+/// The finished steps listed, the latest first (the open ones are all listed).
 const DONE_SHOWN: usize = 15;
 const DECISIONS_SHOWN: usize = 10;
 const PAGES_SHOWN: usize = 30;
@@ -148,7 +148,7 @@ pub fn context(ws: &Workspace, page_id: &str) -> String {
         .filter(|s| s.status == StepStatus::Done)
         .collect();
     if !finished.is_empty() {
-        finished.sort_by(|a, b| b.updated.cmp(&a.updated));
+        finished.sort_by_key(|s| std::cmp::Reverse(s.finished_at()));
         out.push_str(crate::tr!(
             "\n## Étapes terminées (les dernières)\n\n",
             "\n## Finished steps (the latest)\n\n"

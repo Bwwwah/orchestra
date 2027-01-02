@@ -143,6 +143,7 @@ impl Project {
         m.on = on.to_string();
         m.picked = None;
         s.status = StepStatus::Todo;
+        s.done_by = s.finisher();
         s.held_by.clear();
         s.held_at = 0;
         s.blocked.clear();
@@ -206,6 +207,7 @@ impl Project {
             s.team_id = s.finished_by.take();
         }
         s.status = StepStatus::Todo;
+        s.done_at = 0;
         if let Some(m) = &mut s.mockups {
             m.waiting = true;
             m.picked = None;

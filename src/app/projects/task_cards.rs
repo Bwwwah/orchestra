@@ -1,7 +1,8 @@
 //! « Par tâche », the first view of the « Tâches » tab: a card per task. One split into
 //! sub-tasks unfolds: each with its state, its team and its box, and at the right of its title
 //! « 1 sur 4 » and a bar per sub-task in its team's colour. An ordinary task is one line. The
-//! finished ones are folded in a last card.
+//! finished ones stay ticked until the next day, then are only in « Terminées »
+//! (finished_tasks.rs).
 
 use super::task_select::Selection;
 use super::team_steps::{Asked, StepMenu, check_box, more_button, sent_back_line};
@@ -11,6 +12,7 @@ use crate::app::nav_column::NavTeam;
 use crate::app::parts::kit::{self, menu};
 use crate::app::style::{palette, typo};
 use crate::project::{Step, TaskGroup};
+use std::collections::HashSet;
 
 /// Between two cards.
 const GAP: f32 = 12.0;
@@ -89,9 +91,10 @@ enum Entry<'a> {
 
 impl Entry<'_> {
     /// The first of its open steps in the project's order: what « Monter » moves others before.
+    /// None once it is finished.
     fn anchor(&self, pr: &Project) -> Option<String> {
         match self {
-            Entry::Alone(s) => Some(s.id.clone()),
+            Entry::Alone(s) => (s.status != StepStatus::Done).then(|| s.id.clone()),
             Entry::Group(_, subs) => pr
                 .steps
                 .iter()
@@ -101,27 +104,28 @@ impl Entry<'_> {
     }
 }
 
-/// The open cards, then the finished ones, each in the order of the project's steps: a group
-/// is at its first open sub-task, and is finished when all of them are.
-fn entries(pr: &Project) -> (Vec<Entry<'_>>, Vec<Entry<'_>>) {
-    let mut seen: Vec<&str> = Vec::new();
-    let mut of = |finished: bool| -> Vec<Entry<'_>> {
-        let mut out = Vec::new();
-        for s in pr.steps.iter().filter(|s| (s.status == StepStatus::Done) == finished) {
-            match pr.group_of(s) {
-                None => out.push(Entry::Alone(s)),
-                Some(g) if !seen.contains(&g.id.as_str()) => {
-                    seen.push(&g.id);
-                    out.push(Entry::Group(g, pr.subtasks(&g.id)));
-                }
-                Some(_) => {}
-            }
+/// The cards, in the order of the project's steps: a group is at its first open sub-task, or at
+/// its first one when all of them are finished. Without what only « Terminées » shows.
+fn entries(pr: &Project) -> Vec<Entry<'_>> {
+    let away = pr.put_away_now();
+    let here = || pr.steps.iter().filter(|s| !away.contains(&s.id));
+    let live: HashSet<&str> = here()
+        .filter(|s| s.status != StepStatus::Done)
+        .filter_map(|s| s.group_id.as_deref())
+        .collect();
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut out = Vec::new();
+    for s in here() {
+        let Some(g) = pr.group_of(s) else {
+            out.push(Entry::Alone(s));
+            continue;
+        };
+        let later = s.status == StepStatus::Done && live.contains(g.id.as_str());
+        if !later && seen.insert(&g.id) {
+            out.push(Entry::Group(g, pr.subtasks(&g.id)));
         }
-        out
-    };
-    let open = of(false);
-    let done = of(true);
-    (open, done)
+    }
+    out
 }
 
 /// Its team has finished it: done, or waiting for the merge.
@@ -182,7 +186,7 @@ pub(super) fn selecting(
     let mut selection = on.filter(|_| !task_select::escaped(ui.ctx()));
     if let Some(selection) = &mut selection {
         selection.keep(b.pr);
-        let shown = entries(b.pr).0.into_iter().flat_map(|e| match e {
+        let shown = entries(b.pr).into_iter().flat_map(|e| match e {
             Entry::Alone(s) => vec![s],
             Entry::Group(_, subs) => subs,
         });
@@ -204,12 +208,13 @@ fn task_cards(
     menu: &mut StepMenu<'_>,
     selection: &mut Option<Selection>,
 ) -> Option<Asked> {
-    let (open, done) = entries(b.pr);
+    let all = entries(b.pr);
     let mut asked = None;
     ui.spacing_mut().item_spacing.y = GAP;
     // A task being debated is over the cards (task_debate.rs): there is something to do.
-    if open.is_empty() && b.pr.debated().next().is_none() {
-        let said = if done.is_empty() {
+    let ids: Vec<String> = all.iter().filter_map(|e| e.anchor(b.pr)).collect();
+    if ids.is_empty() && b.pr.debated().next().is_none() {
+        let said = if b.pr.steps.is_empty() {
             crate::tr!("Aucune tâche pour l'instant.", "No tasks yet.")
         } else {
             crate::tr!("Toutes les tâches sont finies.", "Every task is finished.")
@@ -218,8 +223,7 @@ fn task_cards(
             ui.label(words(said, typo::text(typo::TEXT), palette::TEXT_FAINT));
         });
     }
-    let ids: Vec<String> = open.iter().filter_map(|e| e.anchor(b.pr)).collect();
-    for e in &open {
+    for e in &all {
         let got = match e {
             Entry::Alone(s) => {
                 kit::card(ui, |ui| task_row(ui, b, s, &ids, true, menu, selection.as_mut())).inner
@@ -227,9 +231,6 @@ fn task_cards(
             Entry::Group(g, subs) => group_card(ui, b, g, subs, menu, selection.as_mut()),
         };
         asked = asked.or(got);
-    }
-    if !done.is_empty() {
-        asked = asked.or(done_card(ui, b, &done, menu, selection.as_mut()));
     }
     asked
 }
@@ -513,49 +514,6 @@ pub(in crate::app) fn team_menu(
     .and_then(|r| r.inner)
 }
 
-/// The finished tasks, folded under how many they are.
-fn done_card(
-    ui: &mut egui::Ui,
-    b: &Board,
-    done: &[Entry],
-    menu: &mut StepMenu<'_>,
-    mut selection: Option<&mut Selection>,
-) -> Option<Asked> {
-    let key = egui::Id::unique(("tasks-done-open", b.page_id));
-    let mut open: bool = ui.data(|d| d.get_temp(key)).unwrap_or(false);
-    let mut asked = None;
-    kit::card(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 8.0;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            let title = match done.len() {
-                1 => crate::tr!("1 tâche finie", "1 finished task").to_string(),
-                n => crate::trf!("{n} tâches finies", "{n} finished tasks"),
-            };
-            let head = words(&title, typo::medium(typo::TEXT), palette::TEXT_SECOND);
-            fold(ui, &mut open, &title, egui::Label::new(head));
-        });
-        if open {
-            for e in done {
-                if let Entry::Alone(s) = e {
-                    let got = task_row(ui, b, s, &[], true, menu, selection.as_deref_mut());
-                    asked = asked.take().or(got);
-                }
-            }
-        }
-    });
-    ui.data_mut(|d| d.insert_temp(key, open));
-    if open {
-        for e in done {
-            if let Entry::Group(g, subs) = e {
-                let got = group_card(ui, b, g, subs, menu, selection.as_deref_mut());
-                asked = asked.take().or(got);
-            }
-        }
-    }
-    asked
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -639,26 +597,30 @@ mod tests {
         let (mut pr, ids) = project();
         let last = pr.add_step("Publier", "moi");
         let names = |pr: &Project| {
-            let (open, done) = entries(pr);
             let name = |e: &Entry| match e {
                 Entry::Alone(s) => s.title.clone(),
                 Entry::Group(g, subs) => format!("{} {}", g.title, subs.len()),
             };
             let list = |l: &[Entry]| l.iter().map(name).collect::<Vec<_>>().join(", ");
-            (list(&open), list(&done))
+            list(&entries(pr))
         };
-        assert_eq!(names(&pr), ("Relire, Export 4, Publier".into(), String::new()));
+        assert_eq!(names(&pr), "Relire, Export 4, Publier");
         // « Publier » before what is left of the group.
         finish(&mut pr, &ids[0]);
         pr.move_step(&last, Some(&ids[1]));
-        assert_eq!(names(&pr).0, "Relire, Publier, Export 4");
-        // Finished once all of its sub-tasks are, the merge included.
+        assert_eq!(names(&pr), "Relire, Publier, Export 4");
+        // Waiting for its merge, it is still open.
         for id in &ids[1..] {
             finish(&mut pr, id);
         }
-        assert_eq!(names(&pr), ("Relire, Publier, Export 4".into(), String::new()));
+        assert_eq!(names(&pr), "Relire, Publier, Export 4");
+        // Merged, it stays at its first sub-task until the next day, then is elsewhere.
         finish(&mut pr, &ids[3]);
-        assert_eq!(names(&pr), ("Relire, Publier".into(), "Export 4".into()));
+        assert_eq!(names(&pr), "Relire, Export 4, Publier");
+        for s in &mut pr.steps {
+            s.done_at = s.done_at.min(1);
+        }
+        assert_eq!(names(&pr), "Relire, Publier");
     }
 
     #[test]
@@ -768,7 +730,7 @@ mod tests {
     }
 
     #[test]
-    fn the_finished_tasks_are_folded() {
+    fn a_finished_task_stays_ticked_until_the_next_day() {
         let (mut pr, ids) = project();
         let relire = pr.steps[0].id.clone();
         finish(&mut pr, &relire);
@@ -777,12 +739,18 @@ mod tests {
         }
         let mut h = harness(pr);
         h.get_by_label("Toutes les tâches sont finies.");
-        assert!(!seen(&h, "Relire") && !seen(&h, "Export"));
-        click(&mut h, "Déplier : 2 tâches finies");
         assert!(seen(&h, "Relire") && seen(&h, "Export"));
         // A finished group starts folded.
         assert!(!seen(&h, "Maquette"));
         click(&mut h, "Déplier : Export");
         assert!(seen(&h, "Maquette"));
+        // The day after.
+        for s in &mut h.state_mut().pr.steps {
+            s.done_at -= 2 * 86_400_000;
+        }
+        h.run_steps(4);
+        h.get_by_label("Toutes les tâches sont finies.");
+        assert!(!seen(&h, "Relire") && !seen(&h, "Export"));
+        assert_eq!(h.state().pr.steps.len(), 5, "nothing is deleted");
     }
 }

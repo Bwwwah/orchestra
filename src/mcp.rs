@@ -2144,6 +2144,9 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
                 None => {}
             }
             handoff = crate::teams::finish(pr, &sid);
+            if let Some((_, ai)) = crate::store::holder_id().split_once('#') {
+                pr.note_done_by(&sid, ai);
+            }
         } else {
             pr.set_step_status(&sid, st);
         }
@@ -2175,7 +2178,7 @@ fn update_step(args: &Value, ws: &mut Workspace) -> Result<String, ToolError> {
     if let Some(t) = title {
         if let Some(x) = pr.steps.iter_mut().find(|x| x.id == sid) {
             x.title = t;
-            x.updated = crate::model::now_ms();
+            x.mark_edited();
         }
         pr.touch();
     }

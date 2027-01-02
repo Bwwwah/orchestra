@@ -14,6 +14,7 @@ mod assign;
 mod choice;
 mod code_review;
 mod dashboard;
+mod finished_tasks;
 mod folded;
 pub(super) mod folder;
 mod goal;
@@ -2408,28 +2409,35 @@ mod new_step_field_tests {
         let c = pr.add_step("Publier", "moi");
         pr.set_step_status(&c, StepStatus::Done);
         h.run();
-        // Open ones by default.
+        // Open ones by default, with the one finished today, ticked.
         h.get_by_label("Écrire");
-        assert!(h.query_by_label("Publier").is_none());
+        h.get_by_label("Publier");
         // One « Filtrer » button: the filters are in its menu, not on the card.
-        assert!(h.query_by_label("Terminées 1").is_none());
+        assert!(h.query_by_label("Toutes 3").is_none());
         assert!(h.query_by_label("Effacer").is_none());
         h.get_by_label("Filtrer").click();
         h.run();
-        h.get_by_label("Terminées 1").click();
+        // Those left to do; the finished ones have a view of their own.
+        h.get_by_label("Ouvertes 2");
+        assert!(h.query_by_label_contains("Terminées").is_none());
+        h.get_by_label("Toutes 3").click();
         h.run();
         // Chosen, the menu closes and the button names the filter.
         assert!(h.query_by_label("Toutes 3").is_none());
         use egui_kittest::kittest::NodeT;
         assert_eq!(
             h.get_by_label("Filtrer").accesskit_node().value().as_deref(),
-            Some("Terminées")
+            Some("Toutes")
         );
-        h.get_by_label("Publier");
-        assert!(h.query_by_label("Écrire").is_none());
+        // The day after, « Publier » is only in « Terminées ».
+        let old = |s: &mut crate::project::Step| s.done_at -= 2 * 86_400_000;
+        h.state_mut().pr.steps.iter_mut().filter(|s| s.done_at > 0).for_each(old);
+        h.run();
+        h.get_by_label("Écrire");
+        assert!(h.query_by_label("Publier").is_none());
         h.get_by_label("Filtrer").click();
         h.run();
-        h.get_by_label("Toutes 3").click();
+        h.get_by_label("Toutes 2").click();
         h.run();
         // The search, at the top of the same menu, takes the keys as it opens.
         h.get_by_label("Filtrer").click();
@@ -4424,6 +4432,143 @@ mod new_step_field_tests {
         h.state_mut().pr.remove_step(&id);
         h.run_steps(2);
         assert!(h.state().ai.splits.is_empty());
+    }
+
+    /// « Terminées »: by week, searched, opened again and back with « Annuler ».
+    #[test]
+    fn the_finished_tasks_have_their_own_view() {
+        const DAY: u64 = 86_400_000;
+        let mut h = tasks_tab();
+        let pr = &mut h.state_mut().pr;
+        let now = crate::model::now_ms();
+        let g = pr.add_group("Export : livrer", None);
+        let mut ids = vec![];
+        for (title, team, ai, ago) in [
+            ("Écran : élargir le menu", "dev", "codex", 30),
+            ("Relire la page", "security", "moi", 30),
+            ("Coder l'export", "dev", "claude-code", 60),
+            ("Essayer l'export", "tests", "codex", 60),
+        ] {
+            let id = pr.add_step(title, "moi");
+            pr.set_step_team(&id, Some(team));
+            pr.set_step_status(&id, StepStatus::Done);
+            pr.note_done_by(&id, ai);
+            pr.steps.last_mut().unwrap().done_at = now - ago * DAY;
+            ids.push(id);
+        }
+        for id in &ids[2..] {
+            assert!(pr.set_step_group(id, Some(&g), &[]));
+        }
+        pr.add_step("Encore ouverte", "moi");
+        h.run_steps(4);
+        // Finished long ago: in none of the lists, but still counted.
+        assert!(h.query_by_label("Écran : élargir le menu").is_none());
+        assert_eq!(h.state().pr.progress(), (4, 5));
+        click(&mut h, "Terminées");
+        assert!(h.query_by_label("Encore ouverte").is_none());
+        assert!(h.query_by_label("Ajouter").is_none(), "nothing is added here");
+        for said in ["Écran : élargir le menu", "Relire la page", "Export : livrer"] {
+            assert!(h.query_all_by_label(said).next().is_some(), "{said}");
+        }
+        h.get_by_label("Équipe de « Écran : élargir le menu » : Développement");
+        h.get_by_label("Codex");
+        h.get_by_label("Toi");
+        h.get_by_label("2 sous-tâches");
+        assert_eq!(h.query_all_by_label_contains("Semaine du ").count(), 2);
+
+        // Without the accents; by team; by who did it; by a sub-task, then shown.
+        let find = |h: &mut Harness<S>, words: &str| {
+            h.ctx.data_mut(|d| {
+                d.insert_temp(finished_tasks::search_id("p1").with("typed"), words.to_string());
+            });
+            h.run_steps(4);
+            ["Écran : élargir le menu", "Relire la page", "Export : livrer", "Coder l'export"]
+                .map(|l| h.query_all_by_label(l).next().is_some())
+        };
+        assert_eq!(find(&mut h, "ELARGIR ecran"), [true, false, false, false]);
+        assert_eq!(find(&mut h, "sécurité"), [false, true, false, false]);
+        assert_eq!(find(&mut h, "claude"), [false, false, true, true]);
+        assert_eq!(find(&mut h, "livrer"), [false, false, true, false]);
+        assert_eq!(find(&mut h, "introuvable"), [false; 4]);
+        h.get_by_label("Aucune tâche terminée ne correspond à « introuvable ».");
+        // Typed in the field.
+        find(&mut h, "");
+        h.ctx.memory_mut(|m| m.request_focus(finished_tasks::search_id("p1")));
+        h.run_steps(2);
+        h.event(egui::Event::Text("relire".into()));
+        h.run_steps(4);
+        assert!(h.query_by_label("Export : livrer").is_none());
+        find(&mut h, "");
+
+        // Opened again, then back where it was.
+        let end = h.state().pr.steps[0].done_at;
+        click(&mut h, "Rouvrir : Écran : élargir le menu");
+        let s = &h.state().pr.steps[0];
+        assert_eq!((s.status, s.done_at), (StepStatus::Todo, 0));
+        assert!(h.query_by_label("Équipe de « Écran : élargir le menu » : Développement").is_none());
+        h.get_by_label("« Écran : élargir le menu » est de nouveau à faire.");
+        click(&mut h, "Annuler");
+        let s = &h.state().pr.steps[0];
+        assert_eq!((s.status, s.done_at, s.done_by.as_str()), (StepStatus::Done, end, "codex"));
+        // A request asks which of its sub-tasks; the others stay finished.
+        click(&mut h, "Rouvrir : Export : livrer");
+        click(&mut h, "Coder l'export");
+        let done = |s: &crate::project::Step| s.status == StepStatus::Done;
+        assert_eq!(h.state().pr.steps.iter().map(done).collect::<Vec<_>>(), [true, true, false, true, false]);
+        assert!(h.query_by_label("Export : livrer").is_none());
+
+        // Its details, though no list has its row; then only read.
+        h.get_by_role_and_label(egui::Role::Label, "Relire la page").click();
+        h.run_steps(24);
+        h.get_by_label("Fermer le détail");
+        h.state_mut().pr.read_only = true;
+        team_steps::set_mode(&h.ctx, "p1", team_steps::Mode::Finished);
+        h.run_steps(4);
+        h.get_by_label("Codex");
+        assert!(h.query_by_label_contains("Rouvrir").is_none());
+    }
+
+    /// Two thousand finished tasks: only the rows in sight are drawn, and no view takes long.
+    #[test]
+    fn two_thousand_finished_tasks_stay_fluid() {
+        let mut h = tasks_tab();
+        let pr = &mut h.state_mut().pr;
+        let now = crate::model::now_ms();
+        let groups: Vec<String> = (0..200).map(|g| pr.add_group(&format!("Lot {g}"), None)).collect();
+        for i in 0..2000_usize {
+            let id = pr.add_step(&format!("Thème {} : tâche {i}", i % 30), "moi");
+            pr.set_step_description(&id, &"Dans src/app/projects.rs, à relire. ".repeat(12));
+            pr.set_step_status(&id, StepStatus::Done);
+            let s = pr.steps.last_mut().unwrap();
+            s.done_at = now - (i as u64 + 48) * 3_600_000;
+            s.group_id = (i % 2 == 0).then(|| groups[i / 10].clone());
+        }
+        let time = |h: &mut Harness<S>| {
+            h.run_steps(2);
+            let t = std::time::Instant::now();
+            h.run_steps(10);
+            t.elapsed().as_millis() / 10
+        };
+        let mut took = vec![];
+        for mode in [
+            team_steps::Mode::Tasks,
+            team_steps::Mode::Teams,
+            team_steps::Mode::List,
+            team_steps::Mode::Finished,
+        ] {
+            team_steps::set_mode(&h.ctx, "p1", mode);
+            took.push((format!("{mode:?}"), time(&mut h)));
+        }
+        let rows = h.query_all_by_label_contains("Rouvrir : ").count();
+        assert!((5..40).contains(&rows), "{rows} rows drawn");
+        h.ctx.data_mut(|d| {
+            d.insert_temp(finished_tasks::search_id("p1").with("typed"), "tache 1999".to_string());
+        });
+        took.push(("search".into(), time(&mut h)));
+        h.get_by_label("Rouvrir : Thème 19 : tâche 1999");
+        println!("ms per frame: {took:?}");
+        // Not optimised here: far above what the app takes.
+        assert!(took.iter().all(|(_, ms)| *ms < 400), "{took:?}");
     }
 
     /// From the detailed list, the cards are shown, where the proposal comes.
