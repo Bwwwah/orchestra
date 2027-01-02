@@ -94,15 +94,15 @@ fn became(now: Now) -> Option<(&'static str, Color32)> {
         ),
         Now::Refused => (
             crate::tr!(
-                "Refusé pour ce projet, et ce ne sera plus demandé. Ça se change dans l'écran Skills.",
-                "Refused for this project, and it won't be asked again. This is changed on the Skills screen."
+                "Refusé pour ce projet, et ce ne sera plus demandé. Ça se change dans Réglages › Skills.",
+                "Refused for this project, and it won't be asked again. This is changed in Settings › Skills."
             ),
             palette::TEXT_SECOND,
         ),
         Now::RefusedEverywhere => (
             crate::tr!(
-                "Refusé pour tous tes projets. Ça se change dans l'écran Skills, menu du skill.",
-                "Refused for all your projects. This is changed on the Skills screen, in the skill's menu."
+                "Refusé pour tous tes projets. Ça se change dans Réglages › Skills, menu du skill.",
+                "Refused for all your projects. This is changed in Settings › Skills, in the skill's menu."
             ),
             palette::TEXT_SECOND,
         ),

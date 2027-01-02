@@ -1287,14 +1287,34 @@ fn small_tasks_choices() -> Vec<(&'static str, &'static str)> {
 /// The left column of the settings' screen, where there is room.
 const NAV_W: f32 = 250.0;
 
+/// The cross of the settings filling `full`.
+pub(super) fn close_rect(full: egui::Rect) -> egui::Rect {
+    let center = egui::pos2(full.right() - 26.0, full.top() + 26.0);
+    egui::Rect::from_center_size(center, egui::vec2(26.0, 26.0))
+}
+
+/// Whether Escape is pressed, and not to leave a field: asked once a frame, before the fields.
+fn escape_asked(ctx: &egui::Context) -> bool {
+    // egui takes the focus away before the frame that sees the key: what had it is known from
+    // the frame before.
+    let key = egui::Id::unique("settings-had-focus");
+    let now = ctx.memory(|m| m.focused().is_some());
+    let before = ctx.data_mut(|d| {
+        let before = d.get_temp::<bool>(key).unwrap_or(false);
+        d.insert_temp(key, now);
+        before
+    });
+    ctx.input(|i| i.key_pressed(Key::Escape)) && !now && !before
+}
+
 impl NotesApp {
     pub(super) fn open_settings(&mut self, tab: SettingsTab) {
         self.settings_tab = Some(tab);
     }
 
     /// Each frame, whether the settings show or not: forgets what only holds on their open
-    /// page, and sends the skills' tab to its screen.
-    pub(super) fn settings_upkeep(&mut self, ctx: &egui::Context) {
+    /// page.
+    pub(super) fn settings_upkeep(&mut self) {
         // Leaving a danger zone's page disarms what waited for a confirmation.
         if !matches!(
             self.settings_tab,
@@ -1305,19 +1325,19 @@ impl NotesApp {
         if self.settings_tab != Some(SettingsTab::General) {
             self.saved_copies = None;
         }
-        // The skills have their own screen: every way to this tab leads there.
-        if self.settings_tab == Some(SettingsTab::Skills) {
-            self.settings_tab = None;
-            self.skills_screen_asked();
-            ctx.request_repaint();
+        if !self.skills_shown() {
+            self.skills_left();
         }
     }
 
-    /// Whether the settings are the screen shown, in place of the one behind them. Not the
-    /// skills' tab, which has its own screen (`settings_upkeep`).
+    /// Whether the settings are the screen shown, in place of the one behind them.
     pub(super) fn settings_shown(&self) -> bool {
-        self.settings_tab
-            .is_some_and(|tab| tab != SettingsTab::Skills)
+        self.settings_tab.is_some()
+    }
+
+    /// Whether the skills are shown: a section of the settings.
+    pub(super) fn skills_shown(&self) -> bool {
+        self.settings_tab == Some(SettingsTab::Skills)
     }
 
     /// Leaves the settings' screen for the one asked, which may be the very one behind it.
@@ -1344,9 +1364,11 @@ impl NotesApp {
         let ctx = ui.ctx().clone();
         // Read before the fields: the Escape that leaves one of them, a menu or a window
         // isn't for the screen.
+        let escape = escape_asked(&ctx);
         let busy = self.search_open
+            || (self.bubble_here().is_some() && self.bubble.is_open())
             || egui::Popup::is_any_open(&ctx)
-            || ctx.memory(|m| m.focused().is_some() || m.top_modal_layer().is_some());
+            || ctx.memory(|m| m.top_modal_layer().is_some());
         let (t, l) = screen_look();
         let full = ui.available_rect_before_wrap();
         super::style::skin(ui);
@@ -1357,7 +1379,7 @@ impl NotesApp {
             .fill(l.window)
             .show(ui, |ui| self.settings_inside(ui, full, tab, &t, &l, actions))
             .inner;
-        if close || (!busy && ctx.input(|i| i.key_pressed(Key::Escape))) {
+        if close || (escape && !busy) {
             self.settings_tab = None;
             ctx.request_repaint();
         }
@@ -1650,10 +1672,7 @@ impl NotesApp {
                     ui.ctx().data_mut(|d| d.remove::<String>(focus_id()));
                 }
                 // Close button, top right.
-                let cr = egui::Rect::from_center_size(
-                    egui::pos2(full.right() - 26.0, full.top() + 26.0),
-                    egui::vec2(26.0, 26.0),
-                );
+                let cr = close_rect(full);
                 let c = ui.interact(cr, egui::Id::unique("settings-close"), egui::Sense::click());
                 if c.hovered() {
                     ui.painter().rect_filled(cr, 6.0, t.hover);
@@ -1670,7 +1689,7 @@ impl NotesApp {
     }
 
     /// The right side of the settings, beside the `nav` column: the open tab's page,
-    /// in a column that never exceeds 800 px and always fits.
+    /// in a column that never exceeds 800 px and always fits; the skills take all the room.
     #[allow(clippy::too_many_arguments)]
     fn settings_content(
         &mut self,
@@ -1690,6 +1709,11 @@ impl NotesApp {
                 .max_rect(content_rect)
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
+        // All the room, its own title and its own scroll.
+        if tab == SettingsTab::Skills {
+            self.skills_screen(&mut content);
+            return;
+        }
         // 68 px of padding as on the reference, less on narrow windows.
         let cw = content_rect.width();
         let pad: i8 = if cw > 940.0 {
@@ -1725,7 +1749,7 @@ impl NotesApp {
                             SettingsTab::Craft => self.tab_craft(ui, t),
                             SettingsTab::Sessions => self.tab_sessions(ui, t, l),
                             SettingsTab::Assistants => self.tab_assistants(ui, t, l),
-                            // Its own screen (`settings_upkeep`).
+                            // Drawn above.
                             SettingsTab::Skills => {}
                             SettingsTab::Collab => self.tab_collab(ui, t, l),
                             SettingsTab::Messaging => self.tab_messaging(ui, t, l),
@@ -1971,6 +1995,36 @@ mod look_tests {
         }
         assert!(colours.contains(&super::super::style::BLUE));
         assert!(!colours.contains(&palette::ACCENT));
+    }
+}
+
+#[cfg(test)]
+mod escape_tests {
+    use super::*;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    /// The first Escape leaves the field typed in, the next one is for the screen.
+    #[test]
+    fn escape_leaves_a_field_before_the_settings() {
+        let mut h = Harness::new_ui_state(
+            |ui, (text, left): &mut (String, u32)| {
+                if escape_asked(ui.ctx()) {
+                    *left += 1;
+                }
+                let name = ui.label("Nom");
+                ui.text_edit_singleline(text).labelled_by(name.id);
+            },
+            (String::new(), 0),
+        );
+        h.get_by_role(egui::accesskit::Role::TextInput).focus();
+        h.run();
+        h.key_press(Key::Escape);
+        h.run();
+        assert_eq!(h.state().1, 0);
+        h.key_press(Key::Escape);
+        h.run();
+        assert_eq!(h.state().1, 1);
     }
 }
 

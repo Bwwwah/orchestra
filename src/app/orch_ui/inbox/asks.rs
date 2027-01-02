@@ -263,8 +263,8 @@ fn skill_card(ui: &mut egui::Ui, i: usize, name: &str, now: SkillNow) -> Option<
                     "The security check found a danger in this skill: it can't be used when an AI works alone."
                 )),
                 SkillNow::Missing => Some(crate::tr!(
-                    "Ce skill n'est pas dans Orchestra sur cet ordinateur : ajoute-le d'abord depuis l'écran Skills.",
-                    "This skill isn't in Orchestra on this computer: add it first from the Skills screen."
+                    "Ce skill n'est pas dans Orchestra sur cet ordinateur : ajoute-le d'abord depuis Réglages › Skills.",
+                    "This skill isn't in Orchestra on this computer: add it first from Settings › Skills."
                 )),
             };
             let off = crate::tr!(

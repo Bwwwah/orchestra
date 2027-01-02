@@ -448,8 +448,8 @@ impl Ask {
                     "Skills: your projects are now on Automatic"
                 ),
                 crate::tr!(
-                    "Un nouveau réglage, propre à chaque projet, remplace « Je choisis », « Me proposer » et « Activer seul ».\n\n- **Automatique**, là où sont tes projets : quand tu en ouvres un, Orchestra peut y ajouter lui-même jusqu'à trois skills, seulement d'auteurs connus et si le contrôle de sécurité n'a rien relevé. Un message te le dit, avec « Annuler ».\n- **Manuel** : rien n'est ajouté sans ton clic.\n\nLe réglage se change projet par projet, en haut de l'écran Skills.",
-                    "A new setting, for each project, takes the place of « I choose », « Suggest » and « Switch on by itself ».\n\n- **Automatic**, where your projects are: when you open one, Orchestra may add up to three skills to it by itself, only from known authors and if the security check found nothing. A message says so, with « Undo ».\n- **Manual**: nothing is added without your click.\n\nThe setting is changed project by project, at the top of the Skills screen."
+                    "Un nouveau réglage, propre à chaque projet, remplace « Je choisis », « Me proposer » et « Activer seul ».\n\n- **Automatique**, là où sont tes projets : quand tu en ouvres un, Orchestra peut y ajouter lui-même jusqu'à trois skills, seulement d'auteurs connus et si le contrôle de sécurité n'a rien relevé. Un message te le dit, avec « Annuler ».\n- **Manuel** : rien n'est ajouté sans ton clic.\n\nLe réglage se change projet par projet, en haut de Réglages › Skills.",
+                    "A new setting, for each project, takes the place of « I choose », « Suggest » and « Switch on by itself ».\n\n- **Automatic**, where your projects are: when you open one, Orchestra may add up to three skills to it by itself, only from known authors and if the security check found nothing. A message says so, with « Undo ».\n- **Manual**: nothing is added without your click.\n\nThe setting is changed project by project, at the top of Settings › Skills."
                 )
                 .to_string(),
             ),

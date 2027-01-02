@@ -151,7 +151,7 @@ en session autonome. Une session lit un skill allumé dans son projet si l'un de
 
 - la personne l'a allumé elle-même dans ce projet : ce que le contrôle a relevé et un auteur
   inconnu lui sont montrés avant, et son clic vaut accord (`consent::switched_on`) ;
-- elle a cliqué « Autoriser », dans la boîte de réception ou l'écran Skills ;
+- elle a cliqué « Autoriser », dans la boîte de réception ou dans Réglages › Skills ;
 - le projet est en Automatique, l'auteur est connu et le contrôle n'a rien relevé.
 
 Un « Non » l'emporte toujours, un danger n'est jamais lu par une IA seule, et l'accord ne donne que
@@ -165,7 +165,7 @@ projet. Le choix de la personne n'est alors plus jamais refait, même si la tâc
 si le projet est en Manuel, jusqu'à « Laisser l'IA choisir ». Il ne donne aucun droit : un skill
 qui attend un accord reste refusé tant que la personne ne l'a pas donné.
 
-Les skills vraiment chargés sont comptés, une fois par session et par étape : l'écran Skills
+Les skills vraiment chargés sont comptés, une fois par session et par étape : Réglages › Skills
 les ajoute à ses « fois ce mois-ci », et « Session en direct » dit lesquels sont chargés. Une IA
 ouverte à la main (Antigravity…) ne reçoit pas `use_skill` : le détail de l'étape le dit.
 

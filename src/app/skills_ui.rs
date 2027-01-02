@@ -1668,7 +1668,7 @@ impl NotesApp {
         self.open_settings(SettingsTab::Skills);
     }
 
-    /// Opens the screen Skills.
+    /// Opens the screen Skills: a section of the settings.
     pub(super) fn show_skills(&mut self) {
         self.open_settings(SettingsTab::Skills);
     }
@@ -1769,7 +1769,7 @@ impl NotesApp {
         self.switch_skill(i, Some(page_id.to_string()), on, None);
         if self.skill_add.confirm.as_ref().is_some_and(|c| c.dir == dir) {
             // Its confirmation shows in its window, on the screen Skills.
-            self.open_settings(SettingsTab::Skills);
+            self.show_skills_of(page_id);
             return;
         }
         match self.skill_add.switch_note.take() {

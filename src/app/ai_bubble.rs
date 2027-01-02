@@ -467,19 +467,19 @@ struct Out {
 
 impl NotesApp {
     /// The screen shown, as the panel tells it. None where the bubble isn't drawn: the
-    /// settings, the Design team's, the mockups to choose, which it would cover, « Aperçu »,
-    /// whose web view it would hide, the dashboard and « Demander à l'IA » (the screen and a
-    /// project's tab), which have their own field.
+    /// settings but for the skills, the Design team's, the mockups to choose, which it would
+    /// cover, « Aperçu », whose web view it would hide, the dashboard and « Demander à l'IA »
+    /// (the screen and a project's tab), which have their own field.
     pub(super) fn bubble_here(&self) -> Option<Here> {
-        if self.settings_tab.is_some() {
-            return None;
-        }
         let space = |s: Screen| Here {
             screen: s,
             place: self.listed_name(&crate::space::current()),
             page: None,
             project: None,
         };
+        if self.settings_shown() {
+            return self.skills_shown().then(|| space(Screen::Skills));
+        }
         Some(match self.view {
             View::Home
             | View::Ask
@@ -491,7 +491,6 @@ impl NotesApp {
             View::Orchestra => space(Screen::Sessions),
             View::Inbox => space(Screen::Inbox),
             View::Trash => space(Screen::Trash),
-            View::Skills => space(Screen::Skills),
             View::Debates => match self.debate_shown() {
                 Some(d) => Here {
                     screen: Screen::Debates,
@@ -565,6 +564,11 @@ impl NotesApp {
 }
 
 impl Bubble {
+    /// Its panel is open: Escape closes it.
+    pub(super) fn is_open(&self) -> bool {
+        self.open
+    }
+
     /// The button at the bottom right of `room`, which opens and closes the panel, and the
     /// panel. None without the room for them.
     fn show(

@@ -173,8 +173,8 @@ pub fn switched_on(project: &str, skills: &[(Suggestion, String)], more: bool) -
     ));
     if more {
         text.push_str(crate::tr!(
-            "\n\nD'autres skills sont proposés dans l'écran Skills.",
-            "\n\nOther skills are suggested on the Skills screen."
+            "\n\nD'autres skills sont proposés dans Réglages › Skills.",
+            "\n\nOther skills are suggested in Settings › Skills."
         ));
     }
     (title, text)
@@ -280,7 +280,7 @@ mod tests {
         let (title, text) = switched_on("Site", &[(pdf, "0123456789".into())], false);
         assert_eq!(title, "Un skill activé dans « Site »");
         assert!(text.starts_with("- **pdf** (Anthropic, version 0123456) : Lit des PDF.\n"));
-        assert!(!text.contains("écran Skills"));
+        assert!(!text.contains("Réglages › Skills"));
     }
 
     /// A message written before, or by a later version, is still read.

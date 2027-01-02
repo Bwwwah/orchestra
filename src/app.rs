@@ -27,8 +27,6 @@ enum View {
     Ask,
     /// The debates, or the one open (debate_ui.rs).
     Debates,
-    /// The skills, one project at a time (skills_ui/screen.rs).
-    Skills,
     /// « Aperçu »: a project's app in a web view (browser_ui.rs).
     Browser,
     /// The Design team made ready: its tools, its AI, its skills (design_team.rs).
@@ -122,8 +120,8 @@ enum Action {
     WatchRun(String),
     /// « Aperçu » of a project (its page id), from the live session given, if any.
     Preview(String, Option<String>),
-    /// « Gérer les skills… »: the screen Skills.
-    ShowSkills,
+    /// « Gérer les skills… » of a project (its page id): the screen Skills, on it.
+    ShowSkills(String),
     /// « Voir ce skill » in a task's details (project id, its name).
     ShowSkill(String, String),
     /// « Brancher une IA » on a project's page, while none can work alone: Settings › AI.
@@ -503,6 +501,7 @@ impl NotesApp {
         if let Some(p) = places::at_start(&app.ws) {
             app.show_place(p);
         }
+        app.settings_tab = places::settings_at_start(&app.ws);
         if let Some(id) = open.filter(|id| app.ws.page(id).is_some_and(|p| !p.trashed)) {
             // « Retour » leads from the page asked for to that screen.
             let last = app.place();
@@ -1238,7 +1237,7 @@ impl NotesApp {
                     self.leave_settings();
                     self.open_browser(id, session);
                 }
-                Action::ShowSkills => self.show_skills(),
+                Action::ShowSkills(id) => self.show_skills_of(&id),
                 Action::ShowSkill(project, name) => self.show_skill(&project, &name),
                 Action::ShowAiSettings => self.open_settings(SettingsTab::Ai),
                 Action::PageVersions(id) => self.page_versions = Some(page_versions::Open::of(&self.ws, &id)),
@@ -2110,7 +2109,6 @@ impl eframe::App for NotesApp {
                 }
                 View::Ask => self.ask_screen(ui, &mut actions),
                 View::Debates => self.debates_screen(ui, &mut actions),
-                View::Skills => self.skills_screen(ui),
                 View::DesignTeam => self.design_team_screen(ui),
                 View::Mockups => self.mockups_screen(ui, &mut actions),
                 View::Browser => self.browser_screen(ui, &mut actions),
@@ -2125,7 +2123,7 @@ impl eframe::App for NotesApp {
         self.first_run_ui(&ctx);
         self.tutorial_ui(&ctx);
         self.search_window(&ctx, &mut actions);
-        self.settings_upkeep(&ctx);
+        self.settings_upkeep();
         self.launch_settings_window(&ctx);
         self.page_versions_window(&ctx);
         self.team_admin_window(&ctx);

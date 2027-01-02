@@ -104,7 +104,7 @@ découpé par zone :
 | `app/dock.rs` | le nombre sur l'icône de l'app, sur Mac : ce qui est « À traiter » |
 | `app/term_ui.rs` | le terminal intégré (dock en bas) |
 | `app/settings.rs`, `app/settings/` | l'écran des réglages, un fichier par onglet |
-| `app/skills_ui.rs`, `app/skills_ui/` | l'écran Skills, un projet à la fois ; qui choisit les skills d'un projet (`Project::skill_picker`) et la reprise de l'ancien réglage sont dans `skills/picker.rs` |
+| `app/skills_ui.rs`, `app/skills_ui/` | la section Skills des Réglages, un projet à la fois ; qui choisit les skills d'un projet (`Project::skill_picker`) et la reprise de l'ancien réglage sont dans `skills/picker.rs` |
 | `app/ai_bubble.rs` | la bulle IA, en bas à droite des écrans qui n'ont pas leur propre champ pour demander à l'IA |
 | `app/search.rs`, `app/slash.rs`, `app/database.rs`, `app/rich.rs` | recherche, menu `/`, bases, texte riche |
 | `app/live_ui.rs`, `app/side.rs` | travail en direct, panneau latéral d'une page : discussion du projet, sessions de l'IA lues en direct, ou, hors d'un projet, conversation avec l'IA (`app/conversation.rs`) |

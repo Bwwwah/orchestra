@@ -93,8 +93,8 @@ pub fn message(found: &[Found]) -> Option<(String, String)> {
         text.push('\n');
     }
     text.push_str(crate::tr!(
-        "Rien n'a été changé : c'est toi qui choisis, dans l'écran Skills.",
-        "Nothing was changed: you choose, on the Skills screen."
+        "Rien n'a été changé : c'est toi qui choisis, dans Réglages › Skills.",
+        "Nothing was changed: you choose, in Settings › Skills."
     ));
     Some((title, text))
 }
@@ -184,7 +184,7 @@ mod tests {
              - À ajouter : pdf. Lit et remplit des PDF. Sa sécurité reste à contrôler.\n\n\
              **Appli**\n\
              - À éteindre : tdd. Bloqué par le contrôle de sécurité.\n\n\
-             Rien n'a été changé : c'est toi qui choisis, dans l'écran Skills."
+             Rien n'a été changé : c'est toi qui choisis, dans Réglages › Skills."
         );
         let (title, _) = message(&[found("Site", vec![], vec![add("pdf")])]).unwrap();
         assert_eq!(title, "Tri des skills : 1 à ajouter");

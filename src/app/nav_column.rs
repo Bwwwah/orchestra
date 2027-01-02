@@ -54,11 +54,10 @@ pub(super) enum Entry {
     Inbox,
     Debates,
     Wiki,
-    Skills,
 }
 
 impl Entry {
-    pub const ALL: [Entry; 9] = [
+    pub const ALL: [Entry; 8] = [
         Entry::Ask,
         Entry::Dashboard,
         Entry::Projects,
@@ -67,7 +66,6 @@ impl Entry {
         Entry::Inbox,
         Entry::Debates,
         Entry::Wiki,
-        Entry::Skills,
     ];
 
     pub fn label(self) -> &'static str {
@@ -80,7 +78,6 @@ impl Entry {
             Entry::Inbox => crate::tr!("Boîte de réception", "Inbox"),
             Entry::Debates => crate::tr!("Débats", "Debates"),
             Entry::Wiki => crate::tr!("Wiki", "Wiki"),
-            Entry::Skills => crate::tr!("Skills", "Skills"),
         }
     }
 
@@ -94,7 +91,6 @@ impl Entry {
             Entry::Inbox => Icon::Download,
             Entry::Debates => Icon::Quote,
             Entry::Wiki => Icon::Page,
-            Entry::Skills => Icon::Library,
         }
     }
 }
@@ -827,7 +823,6 @@ impl NotesApp {
             View::Inbox => Some(Entry::Inbox),
             View::Ask => Some(Entry::Ask),
             View::Debates => Some(Entry::Debates),
-            View::Skills => Some(Entry::Skills),
             View::Browser if self.browser_from_session() => Some(Entry::Sessions),
             View::Browser | View::Mockups => Some(Entry::Projects),
             View::Trash | View::DesignTeam => None,
@@ -922,8 +917,7 @@ impl NotesApp {
                 Entry::Ask
                 | Entry::Dashboard
                 | Entry::Projects
-                | Entry::Wiki
-                | Entry::Skills => Row::default(),
+                | Entry::Wiki => Row::default(),
             })
             .collect();
         // The dashboard filtered on a team lights the team's row, not « Tableau de bord ».
@@ -982,7 +976,6 @@ impl NotesApp {
                 Some(id) => Action::Open(id),
                 None => Action::NewPage(None),
             }),
-            Entry::Skills => self.view = View::Skills,
         }
     }
 
@@ -1150,7 +1143,6 @@ mod tests {
             (Entry::Inbox, "Boîte de réception, 2 à traiter"),
             (Entry::Debates, "Débats"),
             (Entry::Wiki, "Wiki"),
-            (Entry::Skills, "Skills"),
         ] {
             let r = h.get_by_label(said).rect();
             assert_eq!(r.height(), ROW_H, "{e:?}");
@@ -1158,6 +1150,7 @@ mod tests {
             assert!(r.width() <= NAV_WIDTH - 2.0 * PAD as f32 + 0.5);
             last = r.top();
         }
+        assert!(h.query_by_label("Skills").is_none(), "they are in the settings");
         // The violet badge of the inbox.
         let shapes: Vec<_> = h.output().shapes.iter().map(|c| c.shape.clone()).collect();
         assert!(
@@ -1264,8 +1257,8 @@ mod tests {
         let me = h
             .get_by_label("Camille Martin, Administrateur, ton profil")
             .rect();
-        let skills = h.get_by_label("Skills").rect();
-        assert!(talk.top() > skills.bottom() && gear.top() > talk.bottom());
+        let wiki = h.get_by_label("Wiki").rect();
+        assert!(talk.top() > wiki.bottom() && gear.top() > talk.bottom());
         assert!(me.top() > gear.bottom() && me.bottom() <= 700.0);
         h.get_by_label("Discussion, 4 non lus").click();
         h.run();
@@ -1322,7 +1315,6 @@ mod tests {
             "Boîte de réception, 2 à traiter",
             "Débats",
             "Wiki",
-            "Skills",
             "Discussion, 4 non lus",
             "Réglages",
             "Camille Martin, ton profil",
@@ -1429,12 +1421,12 @@ mod tests {
     #[test]
     fn the_teams_come_under_the_screens_and_open_the_dashboard() {
         let mut h = harness(with_teams(), 900.0);
-        let skills = h.get_by_label("Skills").rect();
+        let wiki = h.get_by_label("Wiki").rect();
         let design = h.get_by_label("Design, Claude").rect();
         let dev = h.get_by_label("Développement, Claude +1").rect();
         let tests = h.get_by_label("Tests").rect();
         let security = h.get_by_label("Sécurité").rect();
-        assert!(design.top() > skills.bottom() + 16.0, "a title in between");
+        assert!(design.top() > wiki.bottom() + 16.0, "a title in between");
         assert!(dev.top() > design.top() && tests.top() > dev.top());
         assert!(security.top() > tests.top());
         assert_eq!(dev.height(), TEAM_ROW_H);

@@ -114,6 +114,8 @@ pub(super) enum Command {
     /// Shows a screen of the navigation column.
     Go(Entry),
     NewPage,
+    /// The skills, in the settings.
+    Skills,
     Settings,
     Trash,
     Sidebar,
@@ -231,6 +233,12 @@ fn actions(q: &str, cx: &Cx) -> Vec<Hit> {
             .into_iter()
             .map(|e| action(Command::Go(e), e.label(), e.icon(), String::new())),
     );
+    all.push(action(
+        Command::Skills,
+        crate::tr!("Skills", "Skills"),
+        Icon::Library,
+        String::new(),
+    ));
     all.push(action(
         Command::Settings,
         crate::tr!("Réglages", "Settings"),
@@ -929,6 +937,7 @@ impl NotesApp {
             }
             Target::Command(Command::Go(e)) => self.go_to_entry(e, actions),
             Target::Command(Command::NewPage) => actions.push(Action::NewPage(None)),
+            Target::Command(Command::Skills) => self.show_skills(),
             Target::Command(Command::Settings) => self.open_settings(SettingsTab::Preferences),
             Target::Command(Command::Trash) => {
                 self.leave_settings();
@@ -1163,6 +1172,18 @@ mod tests {
                 .iter()
                 .any(|h| h.target == Target::Command(Command::CopyLink))
         );
+    }
+
+    /// They have no entry in the column any more: the palette still leads to them, once.
+    #[test]
+    fn the_skills_are_found_though_they_are_in_the_settings() {
+        for q in ["skills", "/"] {
+            let f = find(&workspace(), q, Filter::All, &Cx::default());
+            let rows = f.rows();
+            let found: Vec<_> = rows.iter().filter(|h| h.title == "Skills").collect();
+            assert_eq!(found.len(), 1, "{q}");
+            assert_eq!(found[0].target, Target::Command(Command::Skills));
+        }
     }
 
     #[test]

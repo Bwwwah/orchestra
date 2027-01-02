@@ -146,8 +146,8 @@ fn add_one(
     if more.is_empty() {
         if has == 0 {
             let none = crate::tr!(
-                "Ce projet n'a aucun skill à ajouter : l'écran Skills en propose.",
-                "This project has no skill to add: the Skills screen offers some."
+                "Ce projet n'a aucun skill à ajouter : Réglages › Skills en propose.",
+                "This project has no skill to add: Settings › Skills offers some."
             );
             say(ui, none, 12.0, t.tertiary);
         }
@@ -469,7 +469,7 @@ mod tests {
     #[test]
     fn a_project_without_a_skill_offers_none() {
         let h = drawn(280.0, None, &[("off", Stand::Off)]);
-        h.get_by_label_contains("l'écran Skills en propose");
+        h.get_by_label_contains("Réglages › Skills en propose");
         assert!(h.query_by_label("Ajouter un skill").is_none());
     }
 
