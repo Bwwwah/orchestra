@@ -99,7 +99,6 @@ impl Missing {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     /// A Claude Code folder with these settings, and a PATH of only these programs.
     fn look(settings: &str, programs: &[(&str, &str)]) -> Option<Missing> {
@@ -108,8 +107,7 @@ mod tests {
         std::fs::write(dir.join("settings.json"), settings).unwrap();
         for (name, script) in programs {
             let bin = dir.join("bin").join(name);
-            std::fs::write(&bin, format!("#!/bin/sh\n{script}\n")).unwrap();
-            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::test_script::write(&bin, format!("#!/bin/sh\n{script}\n"));
         }
         let homes = [dir.join("no-account"), dir.clone()];
         let found = missing_in(&homes, &dir.join("bin").display().to_string());

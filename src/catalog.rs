@@ -1367,14 +1367,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn agy_is_run_and_stopped_when_it_does_not_end() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("orchestra-agy-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = format!("{}:/usr/bin:/bin", dir.display());
         let play = |body: &str, limit: Duration| {
             let bin = dir.join("agy");
-            std::fs::write(&bin, format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::test_script::write(&bin, format!("#!/bin/sh\n{body}\n"));
             agy_read(&path, limit)
         };
         let said = "[ \"$*\" = models ] || exit 2\nprintf 'gemini-x-low\\tGemini X (Low)\\n'\nexit 1";

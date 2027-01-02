@@ -110,7 +110,6 @@ fn command_lines() {
 #[cfg(unix)]
 #[test]
 fn mcp_commands() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = temp();
     for (tool, removed, added) in [
         (
@@ -129,8 +128,7 @@ fn mcp_commands() {
         let bin = d.join("cli");
         // It knows no server yet: `mcp get` fails, `mcp list` says nothing.
         let script = "#!/bin/sh\necho \"$*\" >> \"${0%/*}/log\"\n[ \"$2\" != get ]\n";
-        std::fs::write(&bin, script).unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_script::write(&bin, script);
         let agent = crate::sync::Agent { tool, bin };
         let done = crate::setup::plug_cli(&agent, Path::new("/apps/orchestra"), "/usr/bin:/bin");
         assert_eq!(done, crate::setup::Outcome::Added);

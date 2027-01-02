@@ -2657,7 +2657,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_answer_comes_back_with_what_was_really_read() {
-        use std::os::unix::fs::PermissionsExt;
         let base = std::env::temp_dir().join(format!("orchestra-follow-{}", crate::model::new_id()));
         std::fs::create_dir_all(&base).unwrap();
         let base = base.canonicalize().unwrap();
@@ -2671,8 +2670,7 @@ mod tests {
         ];
         let out: String = events.iter().map(|e| format!("{e}\n")).collect();
         std::fs::write(base.join("out.jsonl"), out).unwrap();
-        std::fs::write(&bin, "#!/bin/sh\ncat > /dev/null\ncat out.jsonl\n").unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_script::write(&bin, "#!/bin/sh\ncat > /dev/null\ncat out.jsonl\n");
         let folder = base.display().to_string();
         let agent = Agent { tool: Tool::ClaudeCode, bin };
         let request = Request { follow: true, ..Request::new(&folder, "?") };
@@ -3231,13 +3229,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_long_prompt_goes_whole_and_the_agent_can_be_stopped() {
-        use std::os::unix::fs::PermissionsExt;
         let base = std::env::temp_dir().join(format!("orchestra-stdin-{}", crate::model::new_id()));
         std::fs::create_dir_all(&base).unwrap();
         let bin = base.join("claude");
         let script = |text: &str| {
-            std::fs::write(&bin, text).unwrap();
-            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::test_script::write(&bin, text);
         };
         let folder = base.display().to_string();
         let agent = Agent { tool: Tool::ClaudeCode, bin: bin.clone() };
@@ -3298,15 +3294,7 @@ mod tests {
         std::fs::create_dir_all(base.join("bin")).unwrap();
         std::fs::create_dir_all(base.join("proj")).unwrap();
         let bin = base.join("bin/claude");
-        std::fs::write(
-            &bin,
-            "#!/bin/sh\necho '{\"is_error\":false,\"num_turns\":3,\"result\":\"ok\"}'\n",
-        )
-        .unwrap();
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        crate::test_script::write(&bin, "#!/bin/sh\necho '{\"is_error\":false,\"num_turns\":3,\"result\":\"ok\"}'\n");
         let path = format!("{}:/usr/bin:/bin", base.join("bin").display());
         let agents = detect(&path);
         assert_eq!(agents[0].tool, Tool::ClaudeCode);

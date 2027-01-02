@@ -140,13 +140,11 @@ mod tests {
     /// that finds it first.
     #[cfg(unix)]
     fn fake_gh(script: &str) -> (std::path::PathBuf, String) {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("orch-gh-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(dir.join("repo")).unwrap();
         let bin = dir.join("gh");
         let log = "echo \"$*\" >> \"${0%/*}/log\"";
-        std::fs::write(&bin, format!("#!/bin/sh\n{log}\n{script}\n")).unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_script::write(&bin, format!("#!/bin/sh\n{log}\n{script}\n"));
         let path = format!("{}:{}", dir.display(), super::super::path());
         (dir, path)
     }

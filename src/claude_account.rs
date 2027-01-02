@@ -193,12 +193,10 @@ mod tests {
     /// A stand-in « claude » running this shell script.
     #[cfg(unix)]
     fn fake(script: &str) -> (std::path::PathBuf, std::path::PathBuf) {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("orch-acc-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
         let bin = dir.join("claude");
-        std::fs::write(&bin, format!("#!/bin/sh\n{script}\n")).unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_script::write(&bin, format!("#!/bin/sh\n{script}\n"));
         (dir, bin)
     }
 

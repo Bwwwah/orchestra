@@ -57,7 +57,6 @@ fn the_choice_is_kept_by_project() {
 #[cfg(unix)]
 mod with_two_accounts {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     /// As the real one: signed in to `ada` and `pro`; asked as an account it doesn't hold
     /// (`gone`), it answers with the active one's sign-in and says nothing. `pro` may push to
@@ -99,8 +98,7 @@ esac
             let dir = std::env::temp_dir().join(format!("orch-gh2-{}", crate::model::new_id()));
             std::fs::create_dir_all(dir.join("repo")).unwrap();
             let gh = dir.join("gh");
-            std::fs::write(&gh, GH).unwrap();
-            std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::test_script::write(&gh, GH);
             let path = format!("{}:{}", dir.display(), super::super::path());
             let d = Desk { dir, path };
             super::super::super::git(&d.repo(), &["init", "-q", "-b", "main"]).unwrap();

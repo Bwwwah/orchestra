@@ -2028,15 +2028,7 @@ mod tests {
         std::fs::create_dir_all(base.join("bin")).unwrap();
         let log = base.join("log");
         let bin = base.join("bin/claude");
-        std::fs::write(
-            &bin,
-            format!("#!/bin/sh\necho \"$@\" >> {}\nif [ \"$2\" = get ]; then echo 'Command: /old/orchestra'; fi\nexit 0\n", log.display()),
-        )
-        .unwrap();
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        crate::test_script::write(&bin, format!("#!/bin/sh\necho \"$@\" >> {}\nif [ \"$2\" = get ]; then echo 'Command: /old/orchestra'; fi\nexit 0\n", log.display()));
         let agent = Agent {
             tool: Tool::ClaudeCode,
             bin,
@@ -2195,11 +2187,7 @@ mod tests {
         std::fs::create_dir_all(base.join("bin")).unwrap();
         let log = base.join("log");
         let bin = base.join("bin/ai");
-        std::fs::write(&bin, format!("#!/bin/sh\necho \"$@\" >> {}\nexit 0\n", log.display())).unwrap();
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        crate::test_script::write(&bin, format!("#!/bin/sh\necho \"$@\" >> {}\nexit 0\n", log.display()));
         let present: Present = [
             ("deckcraft", "/old/deckcraft-cli"),
             ("pdfcraft", "/bin/pdfcraft-cli"),
@@ -2260,7 +2248,6 @@ mod tests {
     /// names, as they do, and notes that folder and what it was asked.
     #[cfg(unix)]
     fn fake_ai(dir: &Path) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let bin = dir.join("ai");
         let script = r#"#!/bin/sh
 echo "${CLAUDE_CONFIG_DIR-none}|${CODEX_HOME-none}|$*" >> "$(dirname "$0")/log"
@@ -2275,8 +2262,7 @@ case "$*" in
   *) exit 1 ;;
 esac
 "#;
-        std::fs::write(&bin, script).unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_script::write(&bin, script);
         bin
     }
 

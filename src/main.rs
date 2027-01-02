@@ -86,6 +86,8 @@ mod teams;
 mod templates;
 mod terminal;
 mod test_copy;
+#[cfg(all(test, unix))]
+mod test_script;
 #[cfg(test)]
 mod token_weight;
 mod trash;
