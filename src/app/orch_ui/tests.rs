@@ -340,11 +340,15 @@ fn orchestration_shows_waiting_questions_then_recent_answers() {
         [4, 0, 5, 1, 3]
     );
     assert!(super::orch_questions(&[], now, super::ORCH_ANSWERED_MS).is_empty());
-    let many: Vec<InboxMsg> = (0..9).map(|i| msg("question", now - i, "", 0)).collect();
-    assert_eq!(
-        super::orch_questions(&many, now, super::ORCH_ANSWERED_MS).len(),
-        super::ORCH_QUESTIONS
-    );
+    // Every waiting one is given, for the project's page to count them as the inbox does; only
+    // the answers are limited.
+    let mut many: Vec<InboxMsg> = (0..9).map(|i| msg("question", now - i, "", 0)).collect();
+    many.push(msg("question", now, "oui", now));
+    let all = super::orch_questions(&many, now, super::ORCH_ANSWERED_MS);
+    assert_eq!(all, [0, 1, 2, 3, 4, 5, 6, 7, 8]);
+    let many: Vec<InboxMsg> = (0..9).map(|i| msg("question", now - i, "oui", now)).collect();
+    let all = super::orch_questions(&many, now, super::ORCH_ANSWERED_MS);
+    assert_eq!(all.len(), super::ORCH_QUESTIONS);
 }
 
 /// An end-of-session message finds its session by the report page, and only once that

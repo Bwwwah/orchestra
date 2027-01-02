@@ -534,7 +534,7 @@ impl NotesApp {
         let me = self.my_name();
         // Only a team space knows its members by id.
         let my_id = if self.ws.whole_shared {
-            super::members_ui::team_cx(ui.ctx(), false).me
+            super::members_ui::my_id(ui.ctx())
         } else {
             String::new()
         };
@@ -614,7 +614,7 @@ impl NotesApp {
         let me = self.my_name();
         // Only a team space knows its members by id.
         let my_id = if self.ws.whole_shared {
-            super::members_ui::team_cx(ctx, false).me
+            super::members_ui::my_id(ctx)
         } else {
             String::new()
         };

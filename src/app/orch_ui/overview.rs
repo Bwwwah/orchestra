@@ -16,8 +16,8 @@ impl NotesApp {
         match crate::screen::at_launch(ok, &self.ws.settings.screen_granted_version, crate::update::VERSION) {
             crate::screen::AtLaunch::Fine => self.ws.settings.screen_granted_version = crate::update::VERSION.to_string(),
             crate::screen::AtLaunch::LostWithUpdate => self.info(crate::tr!(
-                "La mise à jour a fait perdre à Orchestra l'autorisation « Enregistrement de l'écran » : les IA ne peuvent plus vérifier leur travail à l'écran. Page Orchestration › « Réaccorder » pour la retrouver.",
-                "The update made Orchestra lose the « Screen Recording » permission: the AIs can no longer check their work on screen. Orchestration page › « Grant again » to get it back."
+                "La mise à jour a fait perdre à Orchestra l'autorisation « Enregistrement de l'écran » : les IA ne peuvent plus vérifier leur travail à l'écran. Écran Sessions IA › « Réaccorder » pour la retrouver.",
+                "The update made Orchestra lose the « Screen Recording » permission: the AIs can no longer check their work on screen. AI sessions screen › « Grant again » to get it back."
             )),
             crate::screen::AtLaunch::NeverGranted => {}
         }

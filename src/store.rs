@@ -1940,6 +1940,45 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// The file of v0.10.0, from before « À traiter », « Terminées » and the debates in « Demander
+    /// à l'IA »: what these screens now read, its messages sorted once and none lost.
+    #[test]
+    fn the_v0_10_0_workspace_keeps_its_messages_debates_tasks_and_members() {
+        use crate::attention::{Live, Rule, Why};
+        use crate::project::StepStatus;
+        let dir = export_dir();
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("workspace.json");
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/workspace-v0.10.0.json");
+        fs::copy(&fixture, &path).unwrap();
+        let mut ws = load_from(&path);
+        fs::remove_dir_all(&dir).unwrap();
+
+        assert_eq!((ws.inbox.len(), ws.debates.len(), ws.chat.len()), (14, 4, 2));
+        // As the app does at its start: an error already read was dealt with.
+        assert!(ws.sort_former_inbox() && !ws.sort_former_inbox());
+        assert_eq!(ws.tell_debates(), 1);
+        assert_eq!(ws.inbox.len(), 15);
+        let live = Live::default();
+        let waiting = Rule::new(&ws, &live).waiting(&ws.inbox);
+        let count = |why: Why| waiting.iter().filter(|(_, w)| *w == why).count();
+        assert_eq!(count(Why::Question), 3);
+        let others = (count(Why::Failure), count(Why::Merge), count(Why::Debate));
+        assert_eq!((others, waiting.len()), ((1, 1, 1), 6));
+
+        let pr = ws.find_project("Boutique").unwrap().project.as_ref().unwrap();
+        let names: Vec<_> = pr.members.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(names, ["Alex", "Sam", "Claude"]);
+        assert_eq!(pr.steps.len(), 6);
+        // Finished before its day was kept: dated by its last change.
+        let done: Vec<_> = pr.steps.iter().filter(|s| s.status == StepStatus::Done).collect();
+        assert_eq!(done.len(), 3);
+        assert!(done.iter().all(|s| s.finished_at() == Some(s.updated)));
+        // The list of the debates was the last screen: it reopens.
+        assert_eq!(ws.settings.last_screen, "debates");
+    }
+
     /// An anonymized copy of a real data folder (`tests/fixtures/workspace-reel.json` and
     /// `espaces-reel.json`: texts, names and paths replaced, every kind of page, block,
     /// project, step, run and setting the real files hold kept): every project, step, page,

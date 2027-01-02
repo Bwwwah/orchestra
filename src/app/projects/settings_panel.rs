@@ -1,6 +1,6 @@
 //! « Réglages du projet », the panel on the right, opened from the project's
-//! « … » menu: its folder and type, the modules it shows, how its sessions start. Everything
-//! is kept as it changes; nothing to save.
+//! « … » menu: its folder and type, its members and skills (`people`), the modules it shows, how
+//! its sessions start. Everything is kept as it changes; nothing to save.
 
 use super::*;
 use crate::app::icons::Icon;
@@ -12,6 +12,7 @@ use crate::preflight::known::{self, Known};
 use crate::project::NewTasks;
 
 mod github;
+mod people;
 
 const WIDTH: f32 = 420.0;
 /// What a narrow window keeps for the screen, and the narrowest panel.
@@ -26,6 +27,8 @@ pub(in crate::app) struct SettingsPanel {
     /// The security points told or accepted in the project it is open on.
     security: known::Project,
     github: github::Github,
+    /// Just opened on its members: brought into view once.
+    to_members: bool,
 }
 
 fn text(ui: &mut egui::Ui, words: &str, font: FontId, color: Color32) {
@@ -79,18 +82,21 @@ fn head(ui: &mut egui::Ui, project: &str) -> bool {
     .inner
 }
 
-/// « Projet » and « Ce que le projet affiche ». True: another folder is asked for.
-fn project_groups(ui: &mut egui::Ui, pr: &mut Project, t: &Tone, l: &Look) -> bool {
+/// « Projet »: its folder and its type. True: another folder is asked for.
+fn project_group(ui: &mut egui::Ui, pr: &mut Project) -> bool {
     group(ui, crate::tr!("Projet", "Project"));
     let pick = folder_row(ui, pr);
     type_row(ui, pr);
-    line(ui);
+    pick
+}
+
+/// « Ce que le projet affiche ».
+fn modules_group(ui: &mut egui::Ui, pr: &mut Project, t: &Tone, l: &Look) {
     group(
         ui,
         crate::tr!("Ce que le projet affiche", "What the project shows"),
     );
     module_rows(ui, pr, t, l);
-    pick
 }
 
 fn folder_row(ui: &mut egui::Ui, pr: &Project) -> bool {
@@ -147,8 +153,8 @@ fn module_texts(module: Module) -> (&'static str, &'static str) {
         Module::Git => (
             crate::tr!("Git", "Git"),
             crate::tr!(
-                "Les onglets Versions et Veille CVE, et la veille automatique.",
-                "The Versions and CVE watch tabs, and the automatic watch."
+                "Versions et Failles dans l'onglet Code, et la veille automatique.",
+                "Versions and Vulnerabilities in the Code tab, and the automatic watch."
             ),
         ),
         Module::Terminal => (
@@ -174,7 +180,7 @@ fn module_texts(module: Module) -> (&'static str, &'static str) {
         ),
         Module::Versions => (
             crate::tr!("Versions", "Versions"),
-            crate::tr!("L'onglet Versions.", "The Versions tab."),
+            crate::tr!("Versions, dans l'onglet Code.", "Versions, in the Code tab."),
         ),
         Module::Craft => (
             crate::tr!("Apps Craft", "Crafting Apps"),
@@ -191,7 +197,7 @@ fn module_rows(ui: &mut egui::Ui, pr: &mut Project, t: &Tone, l: &Look) {
     let git = pr.has_module(Module::Git);
     for module in Module::ALL {
         let (name, what) = module_texts(module);
-        // The Versions tab only comes with Git (`project_tabs`): off without it.
+        // The versions only come with Git (`code_views`): off without it.
         let needs_git = module == Module::Versions && !git;
         let mut on = !needs_git && pr.has_module(module);
         let what = if needs_git {
@@ -480,6 +486,9 @@ impl NotesApp {
 
     fn project_settings_body(&mut self, ui: &mut egui::Ui, id: &str) {
         let (t, l) = screen_look();
+        let members = self.members_shown(ui.ctx(), id);
+        let skills = self.skills_line(id);
+        let to_members = std::mem::take(&mut self.project_settings.to_members);
         let Some(pr) = self.ws.page_mut(id).and_then(|p| p.project.as_mut()) else {
             return;
         };
@@ -497,13 +506,22 @@ impl NotesApp {
             );
         }
         let pick = ui
-            .add_enabled_ui(editable, |ui| {
-                let pick = project_groups(ui, pr, &t, &l);
-                line(ui);
-                new_tasks_group(ui, pr);
-                pick
-            })
+            .add_enabled_ui(editable, |ui| project_group(ui, pr))
             .inner;
+        line(ui);
+        // Even on a read-only project: the members and their teams are the space's. The choice
+        // of the skills says itself what it can't change there.
+        let asked = ui.scope(|ui| people::section(ui, &members));
+        if to_members {
+            asked.response.scroll_to_me(Some(egui::Align::Min));
+        }
+        let (asked, choose) = (asked.inner, people::skills_row(ui, &skills));
+        ui.add_enabled_ui(editable, |ui| {
+            line(ui);
+            modules_group(ui, pr, &t, &l);
+            line(ui);
+            new_tasks_group(ui, pr);
+        });
         let autonomous = pr.has_module(Module::Autonomous);
         // Even on a read-only project, as the security points below: this computer's choice.
         let folder = pr.folder.trim().to_string();
@@ -542,6 +560,12 @@ impl NotesApp {
         // Even on a read-only project: these choices are this computer's.
         let security = security_group(ui, &self.project_settings.security, &t, &l);
         ui.add_space(24.0);
+        if let Some(asked) = asked {
+            self.members_asked(asked);
+        }
+        if choose {
+            self.show_skills_of(id);
+        }
         if let Some(asked) = security {
             self.security_asked(id, asked);
         }
@@ -583,7 +607,8 @@ mod tests {
                     skin(ui);
                     let (t, l) = screen_look();
                     s.closed |= head(ui, "Orchestra");
-                    s.picked |= project_groups(ui, &mut s.pr, &t, &l);
+                    s.picked |= project_group(ui, &mut s.pr);
+                    modules_group(ui, &mut s.pr, &t, &l);
                     new_tasks_group(ui, &mut s.pr);
                 },
                 s,

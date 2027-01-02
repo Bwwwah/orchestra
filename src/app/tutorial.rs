@@ -79,8 +79,8 @@ pub(super) fn tour_stops() -> Vec<Stop> {
             place: home,
             title: crate::tr!("Demander à l'IA", "Ask the AI"),
             text: crate::tr!(
-                "Commencez ici : une idée, une question ou un problème sur un de vos projets. L'IA lit le projet et donne son avis, sans rien modifier. « Mes questions » garde vos échanges.",
-                "Start here: an idea, a question or a problem about one of your projects. The AI reads the project and gives its opinion, changing nothing. “My questions” keeps your exchanges."
+                "Commencez ici : une idée, une question ou un problème sur un de vos projets. L'IA lit le projet et donne son avis, sans rien modifier. « Mes questions » garde vos échanges, et vos débats entre deux IA.",
+                "Start here: an idea, a question or a problem about one of your projects. The AI reads the project and gives its opinion, changing nothing. “My questions” keeps your exchanges, and your debates between two AIs."
             ),
         },
         Stop {
@@ -88,8 +88,8 @@ pub(super) fn tour_stops() -> Vec<Stop> {
             place: home,
             title: crate::tr!("À traiter", "To deal with"),
             text: crate::tr!(
-                "Ce qui attend votre décision : les questions des IA, les plans à valider et les échecs, chacun avec son bouton. Répondez ici : une session en pause reprend.",
-                "What waits for your decision: the AIs' questions, the plans to validate and the failures, each with its button. Answer here: a paused session goes on."
+                "Ce qui attend votre décision : questions des IA, débats à trancher, plans à valider, travail à fusionner et échecs, chacun avec son bouton. Une ligne part une fois réglée, pas une fois lue. Répondez ici : une session en pause reprend.",
+                "What waits for your decision: the AIs' questions, debates to decide, plans to validate, work to merge and failures, each with its button. A line leaves once settled, not once read. Answer here: a paused session goes on."
             ),
         },
         Stop {

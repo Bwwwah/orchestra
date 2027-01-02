@@ -13,6 +13,7 @@ use std::sync::Arc;
 mod assign;
 mod choice;
 mod code_review;
+mod code_tab;
 mod dashboard;
 mod finished_tasks;
 mod folded;
@@ -46,6 +47,7 @@ use assign::{
 };
 pub(super) use choice::forget_invited_project;
 use code_review::{code_review_popup, offers_code_review};
+pub(super) use code_tab::{CodeView, code_views};
 pub(super) use dashboard::NewProject;
 #[cfg(test)]
 use dashboard::template_picker;
@@ -1323,11 +1325,18 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
     }
     ui.add_space(12.0);
     // The rest in tabs: the overview (where it stands, what is left, the sessions) is what
-    // one comes for; versions, the watch, the pages and the outside view are a click away.
-    let tabs = project_tabs(!cx.pr.members.is_empty(), &cx.pr.modules());
+    // one comes for; the code and the pages are a click away.
+    let tabs = project_tabs(cx.pr.is_code(), &cx.pr.modules());
     let tab_key = tab_key(cx.page_id);
     let mut tab = tab_of(ui.ctx(), cx.page_id);
-    if !tabs.contains(&tab) || add_step_asked {
+    // The outside view is part of « Code »; on its own only where there is no such tab.
+    let mut lone = tab == ProjectTab::Review;
+    if lone && tabs.contains(&ProjectTab::Code) {
+        folded::set_code_view(ui.ctx(), cx.page_id, CodeView::Review);
+        tab = ProjectTab::Code;
+        lone = false;
+    }
+    if (!lone && !tabs.contains(&tab)) || add_step_asked {
         tab = ProjectTab::Overview;
     }
     if add_step_asked {
@@ -1336,7 +1345,9 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
         }
         open_new_step(ui.ctx(), cx.page_id);
     }
-    if let Some(picked) = tab_bar(ui, &tabs, tab, &team_steps::count(&cx.pr.steps)) {
+    let flaws = code_tab::flaws_badge(cx);
+    let count = team_steps::count(&cx.pr.steps);
+    if let Some(picked) = tab_bar(ui, &tabs, tab, &count, flaws.as_deref()) {
         tab = picked;
     }
     ui.ctx().data_mut(|d| d.insert_temp(tab_key, tab));
@@ -1350,30 +1361,9 @@ pub(super) fn project_panel(ui: &mut egui::Ui, cx: &mut Cx) -> Option<super::not
             cx.ask_room = Some(ui.allocate_exact_size(size, egui::Sense::hover()).0);
         }
         ProjectTab::Steps => team_steps::steps_tab(ui, cx),
-        ProjectTab::Versions => {
-            let folder = cx.pr.folder.trim().to_string();
-            let prefer = cx.small_tasks.or(cx.live.first().map(|s| s.tool));
-            let title = cx.title.clone();
-            as_kit_cards(|| {
-                cx.vers.manager_only = !cx.pr.role_of(&cx.team.me).may_merge();
-                super::versions::versions_tab(ui, cx.vers, cx.page_id, &folder, &title, prefer, cx.t)
-            });
-        }
-        ProjectTab::Watch => {
-            let folder = cx.pr.folder.trim().to_string();
-            let autonomous = cx.pr.has_module(Module::Autonomous);
-            let auto = &mut cx.pr.cve_watch;
-            as_kit_cards(|| {
-                super::watch::watch_card(ui, cx.page_id, &folder, auto, autonomous, cx.t, 0.0)
-            });
-        }
+        ProjectTab::Code => code_tab::code_tab(ui, cx),
         ProjectTab::Pages => pages::pages_grid(ui, cx),
-        ProjectTab::Review => outside_view::review_tab(ui, cx),
-        ProjectTab::Members => {
-            if super::members_ui::members_tab(ui, &cx.pr.members, &cx.team) {
-                cx.actions.push(Action::ManageMembers);
-            }
-        }
+        ProjectTab::Review => code_tab::lone_review(ui, cx),
     }
     cx.msg.take()
 }
@@ -1445,6 +1435,19 @@ pub(super) fn show_plan(ctx: &egui::Context, page_id: &str, maestro: bool) {
     }
 }
 
+/// For a project about to be opened on one choice of its « Code » tab.
+pub(super) fn show_code(ctx: &egui::Context, page_id: &str, view: CodeView) {
+    folded::set_code_view(ctx, page_id, view);
+    ctx.data_mut(|d| d.insert_temp(tab_key(page_id), ProjectTab::Code));
+    ctx.request_repaint();
+}
+
+/// For a project about to be opened on its outside view, with a « Code » tab or without.
+pub(super) fn show_review(ctx: &egui::Context, page_id: &str) {
+    ctx.data_mut(|d| d.insert_temp(tab_key(page_id), ProjectTab::Review));
+    ctx.request_repaint();
+}
+
 /// Opens the « Ajouter une étape » field of this project's Steps card and brings it into view.
 fn open_new_step(ctx: &egui::Context, page_id: &str) {
     ctx.data_mut(|d| {
@@ -1461,11 +1464,11 @@ pub(super) enum ProjectTab {
     /// The project's conversations with the AI (`ask_ui`).
     Ask,
     Steps,
-    Versions,
-    Watch,
+    /// Versions, vulnerabilities and outside view (`code_tab`).
+    Code,
     Pages,
+    /// Never in the tab bar: the outside view of a project without « Code », from its menu.
     Review,
-    Members,
 }
 
 impl ProjectTab {
@@ -1474,40 +1477,32 @@ impl ProjectTab {
             ProjectTab::Overview => crate::tr!("Vue d'ensemble", "Overview"),
             ProjectTab::Ask => crate::tr!("Demander à l'IA", "Ask the AI"),
             ProjectTab::Steps => crate::tr!("Tâches", "Tasks"),
-            ProjectTab::Versions => crate::tr!("Versions", "Versions"),
-            ProjectTab::Watch => crate::tr!("Veille CVE", "CVE watch"),
+            ProjectTab::Code => crate::tr!("Code", "Code"),
             ProjectTab::Pages => crate::tr!("Pages", "Pages"),
             ProjectTab::Review => crate::tr!("Regard extérieur", "Outside view"),
-            ProjectTab::Members => crate::tr!("Membres", "Members"),
         }
     }
 }
 
-/// The tabs shown: versions and the vulnerability watch only with the git module
-/// (`modules`: those that are on, by default for code projects), versions with theirs too;
-/// the members only for a project of a team space.
-pub(super) fn project_tabs(team: bool, modules: &[Module]) -> Vec<ProjectTab> {
+/// The tabs shown: « Code » only for a project with code (`code_views`). The members are in the
+/// project's settings (`settings_panel::people`).
+pub(super) fn project_tabs(code: bool, modules: &[Module]) -> Vec<ProjectTab> {
     let mut v = vec![ProjectTab::Overview, ProjectTab::Ask, ProjectTab::Steps];
-    if modules.contains(&Module::Git) {
-        if modules.contains(&Module::Versions) {
-            v.push(ProjectTab::Versions);
-        }
-        v.push(ProjectTab::Watch);
+    if !code_views(code, modules).is_empty() {
+        v.push(ProjectTab::Code);
     }
-    v.extend([ProjectTab::Pages, ProjectTab::Review]);
-    if team {
-        v.push(ProjectTab::Members);
-    }
+    v.push(ProjectTab::Pages);
     v
 }
 
 /// The tabs of the page (`kit::tabs`); returns the one clicked. The steps' tab has
-/// `steps_count` (« 4/7 ») beside it.
+/// `steps_count` (« 4/7 ») beside it, the code's `flaws` (« 1 faille ») in red.
 fn tab_bar(
     ui: &mut egui::Ui,
     tabs: &[ProjectTab],
     open: ProjectTab,
     steps_count: &str,
+    flaws: Option<&str>,
 ) -> Option<ProjectTab> {
     use super::parts::kit;
     let items: Vec<kit::Tab<'_, ProjectTab>> = tabs
@@ -1515,11 +1510,17 @@ fn tab_bar(
         .map(|&k| kit::Tab {
             value: k,
             label: k.label(),
-            count: (k == ProjectTab::Steps).then_some(steps_count),
+            count: match k {
+                ProjectTab::Steps => Some(steps_count),
+                ProjectTab::Code => flaws,
+                _ => None,
+            },
         })
         .collect();
     let mut shown = open;
-    kit::tabs(ui, &mut shown, &items).changed().then_some(shown)
+    kit::tabs_alerting(ui, &mut shown, &items, Some(ProjectTab::Code))
+        .changed()
+        .then_some(shown)
 }
 
 fn steps_focus_key() -> egui::Id {
@@ -3156,32 +3157,143 @@ mod new_step_field_tests {
         assert_eq!(titles, ["Export : ajouter le CSV"]);
     }
 
-    /// « Membres »: the people with their role, the AIs with their
-    /// agent, in two cards.
+    /// A choice of the « Code » tab, as its selector shows it.
+    fn choice<'a>(h: &'a Harness<'static, S>, label: &'a str) -> egui_kittest::Node<'a> {
+        h.get_by_role_and_label(egui::Role::RadioButton, label)
+    }
+
+    fn pick(h: &mut Harness<'static, S>, label: &str) {
+        choice(h, label).click();
+        h.run_steps(24);
+    }
+
+    fn open_tab(h: &mut Harness<'static, S>, label: &str) {
+        h.get_by_role_and_label(egui::Role::Tab, label).click();
+        h.run_steps(24);
+    }
+
+    const NO_OPINION: &str = "Pas encore d'avis";
+    const NO_FOLDER_VERSIONS: &str = "Indiquez le dossier du projet pour suivre ses versions.";
+
+    /// « Code » holds the versions, the vulnerabilities and the outside view, one at a time,
+    /// and comes back to the one last chosen, on a wide page as on a narrow one.
     #[test]
-    fn the_new_members_tab_lists_people_and_ais() {
-        let mut h = new_tab_harness(ProjectTab::Members);
-        h.state_mut().pr.members = vec![
-            crate::project::ProjectMember {
-                id: "a".into(),
-                name: "Ana".into(),
-                role: crate::team::Role::Admin,
-                ai: String::new(),
-            },
-            crate::project::ProjectMember {
-                id: "ia:Maison".into(),
-                name: "Maison".into(),
-                role: crate::team::Role::Member,
-                ai: "codex".into(),
-            },
-        ];
+    fn the_code_tab_shows_one_of_its_three_choices_and_keeps_it() {
+        for width in [1200.0, 420.0] {
+            let mut h = new_tab_harness(ProjectTab::Overview);
+            h.set_size(egui::vec2(width, 900.0));
+            h.state_mut().pr.code = Some(true);
+            h.run_steps(3);
+            for gone in ["Versions", "Veille CVE", "Regard extérieur"] {
+                let tab = h.query_by_role_and_label(egui::Role::Tab, gone);
+                assert!(tab.is_none(), "{gone} at {width}");
+            }
+            open_tab(&mut h, "Code");
+            h.get_by_label(NO_FOLDER_VERSIONS);
+            assert!(h.query_by_label(NO_OPINION).is_none());
+            for name in ["Versions", "Failles", "Relecture"] {
+                let r = choice(&h, name).rect();
+                assert!(r.left() >= 0.0 && r.right() <= width, "{name} at {width}: {r:?}");
+            }
+            pick(&mut h, "Failles");
+            h.get_by_label_contains("Aucune dépendance suivie ici");
+            assert!(h.query_by_label(NO_FOLDER_VERSIONS).is_none());
+            pick(&mut h, "Relecture");
+            h.get_by_label(NO_OPINION);
+            open_tab(&mut h, "Pages");
+            assert!(h.query_by_label(NO_OPINION).is_none());
+            open_tab(&mut h, "Code");
+            h.get_by_label(NO_OPINION);
+            // Kept by project, not just while the window remembers the page.
+            assert_eq!(folded::code_view(&h.ctx, "p1"), Some(CodeView::Review));
+        }
+    }
+
+    /// A link to one of the choices opens it, whatever was chosen before.
+    #[test]
+    fn a_link_opens_its_choice_of_the_code_tab() {
+        let mut h = new_tab_harness(ProjectTab::Overview);
+        h.state_mut().pr.code = Some(true);
+        show_code(&h.ctx, "p1", CodeView::Review);
+        h.run_steps(3);
+        h.get_by_label(NO_OPINION);
+        show_code(&h.ctx, "p1", CodeView::Versions);
+        h.run_steps(3);
+        h.get_by_label(NO_FOLDER_VERSIONS);
+        // The outside view, asked for on its own (the project menu's row).
+        show_review(&h.ctx, "p1");
+        h.run_steps(3);
+        h.get_by_label(NO_OPINION);
+        assert!(choice(&h, "Relecture").rect().is_positive());
+    }
+
+    /// The tab says how many vulnerabilities the last check found, nothing when none.
+    #[test]
+    fn the_code_tab_counts_the_known_vulnerabilities() {
+        let dir = std::env::temp_dir().join(format!("orch-flaws-{}", crate::model::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let folder = dir.to_string_lossy().into_owned();
+        let mut h = new_tab_harness(ProjectTab::Overview);
+        h.state_mut().pr.code = Some(true);
+        h.state_mut().pr.folder = folder.clone();
+        h.run_steps(3);
+        h.get_by_role_and_label(egui::Role::Tab, "Code");
+        super::super::watch::found_for_test(&folder, 1);
+        h.run_steps(3);
+        open_tab(&mut h, "Code 1 faille");
+        choice(&h, "Failles · 1");
+        super::super::watch::found_for_test(&folder, 2);
+        h.run_steps(3);
+        h.get_by_role_and_label(egui::Role::Tab, "Code 2 failles");
+        super::super::watch::found_for_test(&folder, 0);
+        h.run_steps(3);
+        h.get_by_role_and_label(egui::Role::Tab, "Code");
+        choice(&h, "Failles");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A single choice left: it fills the tab, without a selector.
+    #[test]
+    fn a_code_tab_with_one_choice_has_no_selector() {
+        let mut h = new_tab_harness(ProjectTab::Overview);
+        h.state_mut().pr.code = Some(true);
+        h.state_mut().pr.set_module(Module::Git, Some(false));
+        h.run_steps(3);
+        open_tab(&mut h, "Code");
+        h.get_by_label(NO_OPINION);
+        assert!(h.query_by_role_and_label(egui::Role::RadioButton, "Relecture").is_none());
+    }
+
+    /// A project without code has no « Code » tab; its outside view, asked for from the
+    /// project menu, takes the page until another tab is picked.
+    #[test]
+    fn without_code_the_outside_view_opens_on_its_own() {
+        let mut h = new_tab_harness(ProjectTab::Overview);
+        h.state_mut().pr.code = Some(false);
+        h.run_steps(3);
+        assert!(h.query_by_role_and_label(egui::Role::Tab, "Code").is_none());
+        show_review(&h.ctx, "p1");
+        h.run_steps(3);
+        h.get_by_label("Regard extérieur");
+        h.get_by_label(NO_OPINION);
+        assert!(h.query_by_role_and_label(egui::Role::RadioButton, "Relecture").is_none());
+        open_tab(&mut h, "Pages");
+        assert!(h.query_by_label(NO_OPINION).is_none());
+    }
+
+    /// The members are in the project's settings, no longer in a tab.
+    #[test]
+    fn a_shared_project_has_no_members_tab() {
+        let mut h = new_tab_harness(ProjectTab::Overview);
+        h.state_mut().pr.members = vec![crate::project::ProjectMember {
+            id: "a".into(),
+            name: "Ana".into(),
+            role: crate::team::Role::Admin,
+            ai: String::new(),
+        }];
         h.run_steps(4);
-        let people = h.get_by_label("Humains").rect();
-        let ais = h.get_by_label("IA de l'espace").rect();
-        assert!(people.max.x < ais.min.x, "{people:?} {ais:?}");
-        h.get_by_label("manager");
-        h.get_by_label("Codex");
-        assert!(h.query_by_label("Gérer les membres…").is_none());
+        h.get_by_role_and_label(egui::Role::Tab, "Pages");
+        assert!(h.query_by_role_and_label(egui::Role::Tab, "Membres").is_none());
     }
 
     fn as_kanban(h: &Harness<S>) {
@@ -4645,7 +4757,7 @@ mod new_step_field_tests {
 
 #[cfg(test)]
 mod card_layout_tests {
-    use super::{Module, ProjectTab, project_tabs};
+    use super::{CodeView, Module, ProjectTab, code_views, project_tabs};
 
     /// « Relecture du code » asks for the Git module and for tests in the folder, and is
     /// left out of a read-only project.
@@ -4675,36 +4787,28 @@ mod card_layout_tests {
         let _ = std::fs::remove_dir_all(without);
     }
 
-    /// The page opens on the overview; versions and the watch only with their modules (a
-    /// project without code has none by itself).
+    /// The page opens on the overview; « Code » only for a project with code, holding
+    /// versions and the vulnerabilities only with their modules.
     #[test]
     fn project_tabs_follow_the_kind_of_project() {
         use ProjectTab::*;
         let mut pr = crate::project::Project::new("");
         pr.code = Some(true);
-        assert_eq!(
-            project_tabs(false, &pr.modules()),
-            [Overview, Ask, Steps, Versions, Watch, Pages, Review]
-        );
+        let tabs = |pr: &crate::project::Project| project_tabs(pr.is_code(), &pr.modules());
+        assert_eq!(tabs(&pr), [Overview, Ask, Steps, Code, Pages]);
         pr.code = Some(false);
-        assert_eq!(
-            project_tabs(false, &pr.modules()),
-            [Overview, Ask, Steps, Pages, Review]
-        );
-        assert_eq!(
-            project_tabs(true, &pr.modules()),
-            [Overview, Ask, Steps, Pages, Review, Members]
-        );
-        // A module turned off takes its tabs with it; versions need git too.
-        assert_eq!(
-            project_tabs(false, &[Module::Git]),
-            [Overview, Ask, Steps, Watch, Pages, Review]
-        );
-        assert_eq!(
-            project_tabs(false, &[Module::Versions]),
-            [Overview, Ask, Steps, Pages, Review]
-        );
+        assert_eq!(tabs(&pr), [Overview, Ask, Steps, Pages]);
         assert_eq!(ProjectTab::default(), Overview);
+
+        use CodeView::{Flaws, Review, Versions};
+        let all = [Module::Git, Module::Versions];
+        assert_eq!(code_views(true, &all), [Versions, Flaws, Review]);
+        // Git turned on by hand for a project without code brings the tab back.
+        assert_eq!(code_views(false, &all), [Versions, Flaws, Review]);
+        // A module turned off takes its choice with it; versions need git too.
+        assert_eq!(code_views(true, &[Module::Git]), [Flaws, Review]);
+        assert_eq!(code_views(true, &[Module::Versions]), [Review]);
+        assert_eq!(code_views(false, &[Module::Versions]), []);
     }
 }
 

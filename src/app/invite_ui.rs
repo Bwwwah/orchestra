@@ -324,8 +324,7 @@ impl NotesApp {
                     .button(crate::tr!("Gérer les membres…", "Manage members…"))
                     .clicked()
                 {
-                    self.admin_open = true;
-                    self.send_admin(AdminOp::List);
+                    self.see_members(cur);
                     ui.close();
                 }
             }
@@ -339,8 +338,24 @@ impl NotesApp {
                     ),
                     t.tertiary,
                 );
+                let see = crate::tr!("Voir les membres", "See the members");
+                if self.ws.project_of(cur).is_some() && ui.button(see).clicked() {
+                    self.see_members(cur);
+                    ui.close();
+                }
             }
             way => self.live_invite_menu(ui, cur, way == Way::Guest, actions),
+        }
+    }
+
+    /// The members of the space: in the settings of the project of page `cur`, else in the
+    /// space's administration window.
+    fn see_members(&mut self, cur: &str) {
+        if let Some(id) = self.ws.project_of(cur).map(|p| p.id.clone()) {
+            self.open_project_members(id);
+        } else {
+            self.admin_open = true;
+            self.send_admin(AdminOp::List);
         }
     }
 

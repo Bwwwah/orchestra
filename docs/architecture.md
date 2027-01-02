@@ -94,7 +94,7 @@ découpé par zone :
 | `app/chrome.rs` | bande du haut (Retour, Suivant), en-tête de page |
 | `app/places.rs` | l'historique des écrans, l'écran rouvert au démarrage |
 | `app/morning.rs` | l'accueil, « Tableau du matin » ; son champ pour demander à l'IA est dessiné par `app/ask_ui.rs` (`card`) |
-| `app/projects.rs`, `app/projects/` | « Projets » (`choice.rs`), la page d'un projet et ses onglets, ses réglages (`settings_panel.rs`) |
+| `app/projects.rs`, `app/projects/` | « Projets » (`choice.rs`), la page d'un projet et ses onglets : « Tâches », dont les terminées (`finished_tasks.rs`), et « Code », qui réunit Versions, Failles et Relecture (`code_tab.rs`) ; ses réglages (`settings_panel.rs`), où sont ses membres et ses skills (`settings_panel/people.rs`) |
 | `app/ai_fill.rs` | « Remplir avec l'IA », « Suggérer des étapes », texte → étapes |
 | `app/ai_ui.rs` | les IA installées / branchées, l'utilisation de l'abonnement |
 | `app/accounts_ui.rs` | les comptes ajoutés à une IA, dans Paramètres › IA : ajout, connexion, compte par défaut ; le compte d'un projet, dans son menu « … » |

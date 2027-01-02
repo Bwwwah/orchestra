@@ -128,8 +128,6 @@ enum Action {
     ShowAiSettings,
     /// « Versions de la page… » in the page's « … » menu.
     PageVersions(String),
-    /// « Gérer les membres… » on a team project's page: the space's administration window.
-    ManageMembers,
     /// « Ouvrir la discussion » in a project's Activity block: the side panel, on the team's
     /// discussion.
     OpenDiscussion,
@@ -1241,10 +1239,6 @@ impl NotesApp {
                 Action::ShowSkill(project, name) => self.show_skill(&project, &name),
                 Action::ShowAiSettings => self.open_settings(SettingsTab::Ai),
                 Action::PageVersions(id) => self.page_versions = Some(page_versions::Open::of(&self.ws, &id)),
-                Action::ManageMembers => {
-                    self.admin_open = true;
-                    self.send_admin(crate::team::AdminOp::List);
-                }
                 Action::OpenDiscussion => {
                     self.side_open = true;
                     self.side_tab = 0;
@@ -1594,11 +1588,7 @@ impl NotesApp {
                             let team = if pr.members.is_empty() {
                                 Default::default()
                             } else {
-                                let connected = self
-                                    .live
-                                    .as_ref()
-                                    .is_some_and(|l| l.status().connected);
-                                members_ui::team_cx(ui.ctx(), connected)
+                                members_ui::TeamCx { me: members_ui::my_id(ui.ctx()) }
                             };
                             projects::Cx {
                                 team,
@@ -1851,7 +1841,7 @@ impl NotesApp {
                 can_write: true,
             };
         }
-        let my_id = members_ui::team_cx(ctx, false).me;
+        let my_id = members_ui::my_id(ctx);
         let name = members
             .iter()
             .find(|m| !my_id.is_empty() && m.id == my_id)
