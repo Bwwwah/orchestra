@@ -170,12 +170,13 @@ fn head(why: Why) -> &'static str {
         Why::SentBack => crate::tr!("↩️ Travail renvoyé", "↩️ Work sent back"),
         Why::Merge => crate::tr!("✅ Travail à relire et fusionner", "✅ Work to read and merge"),
         Why::Skill => crate::tr!("🧩 Skill à autoriser", "🧩 Skill to allow"),
+        Why::Debate => crate::tr!("⚖️ Débat à trancher", "⚖️ Debate to decide"),
     }
 }
 
 /// What the bot writes for `m`, in plain text (`project`: its project's title, if any),
-/// cut to what both services take in one message. An error's text or a security point may
-/// quote a file: only their title leaves the computer.
+/// cut to what both services take in one message. An error's text, a security point or a
+/// debate's synthesis may quote a file: only their title leaves the computer.
 pub fn message_text(m: &InboxMsg, why: Why, project: &str) -> String {
     let mut out = head(why).to_string();
     if !project.trim().is_empty() {
@@ -183,7 +184,7 @@ pub fn message_text(m: &InboxMsg, why: Why, project: &str) -> String {
         out.push_str(project.trim());
     }
     let (body, _) = crate::model::split_analysis(&m.text);
-    let quotes = matches!(why, Why::Failure | Why::Security | Why::SentBack);
+    let quotes = matches!(why, Why::Failure | Why::Security | Why::SentBack | Why::Debate);
     let body = if quotes {
         crate::tr!(
             "Le détail est dans la boîte de réception d'Orchestra.",
@@ -1177,7 +1178,7 @@ mod tests {
     fn what_an_error_or_a_security_point_quotes_stays_in_orchestra() {
         let mut e = msg("e", "erreur", 1);
         e.text = "assertion failed: let prix = 12;".into();
-        for why in [Why::Failure, Why::Security, Why::SentBack] {
+        for why in [Why::Failure, Why::Security, Why::SentBack, Why::Debate] {
             let t = message_text(&e, why, "Site");
             assert!(t.contains("titre e") && t.contains("Site"), "{t}");
             assert!(!t.contains("prix"), "{t}");

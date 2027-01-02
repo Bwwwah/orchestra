@@ -10,7 +10,7 @@ use crate::model::{InboxMsg, RunRecord, Workspace};
 use crate::project::{Project, StepStatus};
 use crate::start_asks::{Ask, MOCKUPS_KIND};
 use crate::teams::{RELAY_KIND, SENT_BACK_KIND};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// What a message waits for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -31,6 +31,8 @@ pub enum Why {
     Merge,
     /// A skill to allow.
     Skill,
+    /// A debate to decide: its synthesis is there.
+    Debate,
 }
 
 /// What the running app knows and the workspace doesn't.
@@ -53,6 +55,8 @@ pub struct Rule<'a> {
     to_merge: HashMap<&'a str, &'a RunRecord>,
     /// By its report: each session whose copy was dealt with.
     closed: HashMap<&'a str, ()>,
+    /// The debates to decide.
+    debates: HashSet<&'a str>,
     /// The latest message on the same subject (`subject`): the former ones no longer wait.
     latest: HashMap<(&'a str, &'a str, &'a str), &'a str>,
 }
@@ -91,6 +95,12 @@ impl<'a> Rule<'a> {
                 .iter()
                 .filter(|r| !r.closed.is_empty())
                 .filter_map(|r| Some((report(r)?, ())))
+                .collect(),
+            debates: ws
+                .debates
+                .iter()
+                .filter(|d| ws.awaits_decision(d))
+                .map(|d| d.id.as_str())
                 .collect(),
             latest: ws
                 .inbox
@@ -133,6 +143,10 @@ impl<'a> Rule<'a> {
                 let mine = pr.role_of(&self.live.me).may_merge();
                 let waits = s.awaiting_merge() && s.sent_back.is_none();
                 (waits && mine && last()).then_some(Why::Merge)
+            }
+            crate::debate::DECIDE_KIND => {
+                let debate = crate::debate::to_decide_told(m)?;
+                self.debates.contains(debate).then_some(Why::Debate)
             }
             crate::skills::monthly::KIND => {
                 let asks = matches!(m.asks, Some(Ask::Consent(_) | Ask::Skills(_)));
@@ -504,6 +518,38 @@ mod tests {
         assert!(waiting(&ws).is_empty());
         let live = Live { approvals: vec![("p".into(), "Site attend".into())], ..Default::default() };
         assert_eq!(waiting_with(&ws, &live), one("i2", Why::Approval));
+    }
+
+    /// Told once per debate, those from before this message existed too.
+    #[test]
+    fn a_debate_waits_from_its_synthesis_until_it_is_decided() {
+        use crate::debate::{Debate, Status};
+        let (mut ws, _) = space(&[]);
+        for (id, project, status) in [
+            ("a", "p", Status::ToDecide),
+            ("b", "", Status::ToDecide),
+            ("c", "p", Status::Debating),
+            ("d", "disparu", Status::ToDecide),
+        ] {
+            let d = Debate::new(&format!("Débat {id}"), project);
+            ws.debates.push(Debate { id: id.into(), status, ..d });
+        }
+        assert_eq!(ws.tell_debates(), 2);
+        assert_eq!(ws.tell_debates(), 0, "once each");
+        let about = |ws: &Workspace| -> Vec<(String, Why)> {
+            let of = |(i, w): (usize, Why)| (ws.inbox[i].title.clone(), w);
+            Rule::new(ws, &Live::default()).waiting(&ws.inbox).into_iter().map(of).collect()
+        };
+        assert_eq!(about(&ws), [("Débat a".into(), Why::Debate), ("Débat b".into(), Why::Debate)]);
+        // Reading it changes nothing; deciding, from any screen, does.
+        ws.inbox.iter_mut().for_each(|m| m.read = true);
+        ws.debates[0].decide(false).unwrap();
+        assert_eq!(about(&ws), [("Débat b".into(), Why::Debate)]);
+        assert_eq!((ws.tell_debates(), ws.inbox.len()), (0, 2));
+        // In a project that is only read, nothing can be decided.
+        ws.debates[2].status = Status::ToDecide;
+        project(&mut ws).read_only = true;
+        assert_eq!((ws.tell_debates(), about(&ws).len()), (0, 1));
     }
 
     /// In a shared project, a choice and a merge are the manager's.

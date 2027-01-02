@@ -25,7 +25,7 @@ enum View {
     Inbox,
     /// « Demander à l'IA »: the conversations of every project (ask_ui.rs).
     Ask,
-    /// The debates, or the one open (debate_ui.rs).
+    /// The debate open (debate_ui.rs); none: « Demander à l'IA » on its filter « Débats ».
     Debates,
     /// « Aperçu »: a project's app in a web view (browser_ui.rs).
     Browser,
@@ -158,7 +158,7 @@ pub struct NotesApp {
     ask: ask_ui::AskUi,
     /// The same, in the tab of each project whose tab was opened.
     ask_tabs: HashMap<String, ask_ui::AskUi>,
-    /// The debates' screen (see debate_ui.rs).
+    /// The screen of a debate (see debate_ui.rs).
     debates: debate_ui::Debates,
     /// « Aperçu », the app of a project (see browser_ui.rs).
     browser: browser_ui::Browser,

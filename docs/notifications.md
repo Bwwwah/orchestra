@@ -24,6 +24,7 @@ ou Discord.
 |---|---|
 | Question d'une IA | elle a une réponse |
 | Maquette à choisir | le choix est fait, ou la suite se fait sans maquette |
+| Débat à trancher | la proposition est acceptée ou abandonnée |
 | Session qui attend un accord dans son terminal | elle repart |
 | Sécurité | chaque point est corrigé ou accepté |
 | Erreur | « C'est réglé », la copie est fusionnée ou abandonnée, ou la réussite est constatée (voir plus bas) |

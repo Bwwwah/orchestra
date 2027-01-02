@@ -99,7 +99,7 @@ impl NotesApp {
 
     /// Each frame, whatever the screen.
     pub(in crate::app) fn inbox_tick(&mut self, ctx: &egui::Context) {
-        if self.ws.sort_former_inbox() {
+        if self.ws.sort_former_inbox() | (self.ws.tell_debates() > 0) {
             self.dirty_since.get_or_insert_with(Instant::now);
         }
         if self.settling.trimmed.is_none_or(|t| t.elapsed() >= TRIM_EVERY) {

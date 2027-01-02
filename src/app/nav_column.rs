@@ -52,19 +52,17 @@ pub(super) enum Entry {
     Tasks,
     Sessions,
     Inbox,
-    Debates,
     Wiki,
 }
 
 impl Entry {
-    pub const ALL: [Entry; 8] = [
+    pub const ALL: [Entry; 7] = [
         Entry::Ask,
         Entry::Dashboard,
         Entry::Projects,
         Entry::Tasks,
         Entry::Sessions,
         Entry::Inbox,
-        Entry::Debates,
         Entry::Wiki,
     ];
 
@@ -76,7 +74,6 @@ impl Entry {
             Entry::Tasks => crate::tr!("Mes tâches", "My tasks"),
             Entry::Sessions => crate::tr!("Sessions IA", "AI sessions"),
             Entry::Inbox => crate::tr!("Boîte de réception", "Inbox"),
-            Entry::Debates => crate::tr!("Débats", "Debates"),
             Entry::Wiki => crate::tr!("Wiki", "Wiki"),
         }
     }
@@ -89,7 +86,6 @@ impl Entry {
             Entry::Tasks => Icon::TodoList,
             Entry::Sessions => Icon::Sparkle,
             Entry::Inbox => Icon::Download,
-            Entry::Debates => Icon::Quote,
             Entry::Wiki => Icon::Page,
         }
     }
@@ -821,8 +817,8 @@ impl NotesApp {
             View::Tasks => Some(Entry::Tasks),
             View::Orchestra => Some(Entry::Sessions),
             View::Inbox => Some(Entry::Inbox),
-            View::Ask => Some(Entry::Ask),
-            View::Debates => Some(Entry::Debates),
+            // The debates are a filter of « Demander à l'IA ».
+            View::Ask | View::Debates => Some(Entry::Ask),
             View::Browser if self.browser_from_session() => Some(Entry::Sessions),
             View::Browser | View::Mockups => Some(Entry::Projects),
             View::Trash | View::DesignTeam => None,
@@ -850,7 +846,7 @@ impl NotesApp {
 
     /// Whether the screen shown is on the second level of navigation: a page (a project's, a
     /// wiki page, a database), its « Aperçu », the trash, the settings, a session followed, a debate. The first
-    /// level is the column's own entries (questions, dashboard, projects, tasks, sessions, inbox, debates);
+    /// level is the column's own entries (questions, dashboard, projects, tasks, sessions, inbox);
     /// a screen of the second level is where one works: the column leaves it room when asked
     /// to (« Repli automatique ») or when the window is narrow.
     fn nav_second_level(&self) -> bool {
@@ -910,10 +906,6 @@ impl NotesApp {
                     count: Count::todo(waiting),
                     off: None,
                 },
-                Entry::Debates => Row {
-                    count: Count::plain(super::debate_ui::open_count(&self.ws)),
-                    off: None,
-                },
                 Entry::Ask
                 | Entry::Dashboard
                 | Entry::Projects
@@ -971,7 +963,6 @@ impl NotesApp {
             Entry::Tasks => self.view = View::Tasks,
             Entry::Sessions => self.view = View::Orchestra,
             Entry::Inbox => self.view = View::Inbox,
-            Entry::Debates => self.show_debates(),
             Entry::Wiki => actions.push(match self.wiki_page() {
                 Some(id) => Action::Open(id),
                 None => Action::NewPage(None),
@@ -1064,7 +1055,7 @@ mod tests {
         let mut rows = vec![Row::default(); Entry::ALL.len()];
         rows[Entry::Tasks as usize].count = Count::Plain(3);
         rows[Entry::Inbox as usize].count = Count::Todo(2);
-        rows[Entry::Debates as usize].off = Some("Les débats arrivent bientôt.");
+        rows[Entry::Wiki as usize].off = Some("Le Wiki arrive bientôt.");
         NavState {
             space: "Atelier".into(),
             shared: false,
@@ -1141,7 +1132,6 @@ mod tests {
             (Entry::Tasks, "Mes tâches, 3"),
             (Entry::Sessions, "Sessions IA"),
             (Entry::Inbox, "Boîte de réception, 2 à traiter"),
-            (Entry::Debates, "Débats"),
             (Entry::Wiki, "Wiki"),
         ] {
             let r = h.get_by_label(said).rect();
@@ -1151,6 +1141,7 @@ mod tests {
             last = r.top();
         }
         assert!(h.query_by_label("Skills").is_none(), "they are in the settings");
+        assert!(h.query_by_label("Débats").is_none(), "they are in « Demander à l'IA »");
         // The violet badge of the inbox.
         let shapes: Vec<_> = h.output().shapes.iter().map(|c| c.shape.clone()).collect();
         assert!(
@@ -1238,7 +1229,7 @@ mod tests {
     #[test]
     fn a_screen_not_there_yet_cant_be_clicked() {
         let mut h = harness(state(), 700.0);
-        h.get_by_label("Débats").click();
+        h.get_by_label("Wiki").click();
         h.run();
         assert_eq!(h.state().2, None);
         h.get_by_label("Discussion").click();
@@ -1313,7 +1304,6 @@ mod tests {
             "Mes tâches, 3",
             "Sessions IA",
             "Boîte de réception, 2 à traiter",
-            "Débats",
             "Wiki",
             "Discussion, 4 non lus",
             "Réglages",

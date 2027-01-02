@@ -13,6 +13,8 @@
 //! A project's page has the same screen as its second tab (`ask_tab`), on its conversations
 //! only and without a project to choose (`AskUi::scope`). Its new question is its own; the
 //! replies being typed are shared with the main screen.
+//!
+//! Over the list, two filters: « Toutes », the questions, and « Débats » (debates.rs).
 
 use super::ai_fill::{AiReq, Asking, ChatAi, request};
 use super::chat_history::{Chats, NO_PROJECT, SavedChat, SavedExchange};
@@ -29,9 +31,11 @@ use crate::sync::QUESTION_MAX;
 
 mod about;
 mod ai;
+mod debates;
 pub mod onward;
 pub mod proposal;
 
+use debates::Listed;
 use proposal::Then;
 
 /// The list's width, and the conversation's widest.
@@ -63,6 +67,8 @@ enum Open {
     Asking(String),
     /// A kept conversation, by its id.
     Chat(String),
+    /// The field of a debate without a question.
+    NewDebate,
 }
 
 /// The screen's state.
@@ -71,6 +77,8 @@ pub struct AskUi {
     /// The project whose tab this is; None: the main screen, on every project.
     scope: Option<String>,
     open: Open,
+    /// What the list holds: the questions or the debates.
+    showing: Listed,
     /// Only this project's conversations (`NO_PROJECT`: the general ones).
     filter: Option<String>,
     /// The project chosen by hand for the new question (`NO_PROJECT`: none), until it is sent.
@@ -155,6 +163,13 @@ pub(super) enum Act {
     },
     /// This debate, on its screen.
     Debate(String),
+    /// A debate without a question, on this proposal (`NO_PROJECT`: about no project).
+    StartDebate {
+        project: String,
+        text: String,
+    },
+    /// « Idées de fonctionnalités »: the base of ideas.
+    Ideas,
     /// The mockups of this step of a project, side by side.
     Mockups(String, String),
     Terminal(String),
@@ -286,13 +301,18 @@ impl Data<'_> {
     /// one its text names, else the filter's, else the last one asked about, else the first
     /// one. `NO_PROJECT` when it was chosen, or when there is no project.
     fn target(&self, state: &AskUi) -> String {
+        self.target_of(state, "")
+    }
+
+    /// The same for the text typed under `key` in the drafts.
+    fn target_of(&self, state: &AskUi, key: &str) -> String {
         if let Some(tab) = &state.scope {
             return tab.clone();
         }
         let project = |id: &str| self.page(id).is_some_and(|p| p.project.is_some());
         let there = |id: &String| id == NO_PROJECT || project(id);
         // Only how it begins: what a long pasted text names is not what the question is about.
-        let text = state.drafts.get("").map_or("", |t| t);
+        let text = state.drafts.get(key).map_or("", |t| t);
         let end = text
             .char_indices()
             .nth(NAMED_IN)
@@ -336,12 +356,21 @@ impl AskUi {
         self.scope.clone().unwrap_or_default()
     }
 
-    /// Shows `open`, the cursor in its field.
+    /// Shows `open`, the cursor in its field, and the list it is in.
     fn show(&mut self, open: Open) {
         // A choice made by hand stays with the text not sent yet.
-        if open == Open::New && !self.drafts.contains_key(&self.new_key()) {
+        let key = match open {
+            Open::New => Some(self.new_key()),
+            Open::NewDebate => Some(self.debate_key()),
+            Open::Asking(_) | Open::Chat(_) => None,
+        };
+        if key.is_some_and(|k| !self.drafts.contains_key(&k)) {
             self.project = None;
         }
+        self.showing = match open {
+            Open::NewDebate => Listed::Debates,
+            _ => Listed::Questions,
+        };
         self.open = open;
         self.list = false;
         self.focus = true;
@@ -492,9 +521,8 @@ fn head(ui: &mut egui::Ui, state: &mut AskUi, data: &Data) {
     });
 }
 
-/// A row of the list, without its project in a project's tab (`tab`). True when clicked.
-fn row(ui: &mut egui::Ui, r: &Row, on: bool, tab: bool) -> bool {
-    let under = if tab { &r.when } else { &r.under };
+/// A row of the list: its title, what is under it, its state in `ink`. True when clicked.
+fn row(ui: &mut egui::Ui, [title, under, foot]: [&str; 3], ink: Color32, on: bool) -> bool {
     let size = egui::vec2(ui.available_width(), ROW_H);
     let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
     let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
@@ -507,30 +535,39 @@ fn row(ui: &mut egui::Ui, r: &Row, on: bool, tab: bool) -> bool {
         let ring = egui::Stroke::new(1.5, palette::ACCENT);
         p.rect_stroke(rect, 10.0, ring, egui::StrokeKind::Inside);
     }
-    let foot = if r.busy {
-        palette::ACCENT_LIGHT
-    } else if r.gave {
-        palette::DONE
-    } else {
-        palette::TEXT_FAINT
-    };
     let lines = [
-        (&r.title, typo::medium(13.5), palette::TEXT, 10.0),
+        (title, typo::medium(13.5), palette::TEXT, 10.0),
         (under, typo::text(12.0), palette::TEXT_SECOND, 30.0),
-        (&r.foot, typo::text(12.0), foot, 48.0),
+        (foot, typo::text(12.0), ink, 48.0),
     ];
     for (text, font, ink, y) in lines {
-        let mut job = egui::text::LayoutJob::simple_singleline(text.clone(), font, ink);
+        let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font, ink);
         job.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() - 24.0).max(1.0));
         p.galley(rect.min + egui::vec2(12.0, y), p.layout_job(job), ink);
     }
-    let said = format!("{}, {under}, {}", r.title, r.foot);
+    let said = format!("{title}, {under}, {foot}");
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &said));
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked()
 }
 
-/// « Nouvelle question », the way to the AIs' own sessions, then the conversations.
+impl Row {
+    /// Drawn; without its project in a project's tab (`tab`). True when clicked.
+    fn show(&self, ui: &mut egui::Ui, on: bool, tab: bool) -> bool {
+        let under = if tab { &self.when } else { &self.under };
+        let ink = if self.busy {
+            palette::ACCENT_LIGHT
+        } else if self.gave {
+            palette::DONE
+        } else {
+            palette::TEXT_FAINT
+        };
+        row(ui, [&self.title, under, &self.foot], ink, on)
+    }
+}
+
+/// « Nouvelle question », the way to the AIs' own sessions, then the conversations or the
+/// debates.
 fn list(ui: &mut egui::Ui, state: &mut AskUi, data: &Data) -> Option<Act> {
     let mut act = None;
     ui.horizontal(|ui| {
@@ -558,7 +595,15 @@ fn list(ui: &mut egui::Ui, state: &mut AskUi, data: &Data) -> Option<Act> {
             }
         });
     }
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.add_space(12.0);
+        debates::filters(ui, state, data);
+    });
     ui.add_space(8.0);
+    if state.on_debates() {
+        return act.or(debates::list(ui, state, data));
+    }
     let rows = data.rows(state.listed());
     if rows.is_empty() {
         let none = crate::tr!(
@@ -575,7 +620,7 @@ fn list(ui: &mut egui::Ui, state: &mut AskUi, data: &Data) -> Option<Act> {
         .auto_shrink([false, false])
         .show_rows(ui, ROW_H, rows.len(), |ui, seen| {
             for r in &rows[seen] {
-                if row(ui, r, state.open == r.open, tab) {
+                if r.show(ui, state.open == r.open, tab) {
                     state.show(r.open.clone());
                 }
             }
@@ -1163,6 +1208,9 @@ fn field(ui: &mut egui::Ui, state: &mut AskUi, data: &Data, to: To) -> Option<Ac
 /// The conversation opened (or the new question), and the field under it.
 fn conversation(ui: &mut egui::Ui, state: &mut AskUi, data: &Data) -> Option<Act> {
     let open = state.open.clone();
+    if open == Open::NewDebate {
+        return debates::new(ui, state, data);
+    }
     let tab = state.scope.is_some();
     let chat = match &open {
         Open::Chat(id) => data.chats.get(id),
@@ -1189,7 +1237,7 @@ fn conversation(ui: &mut egui::Ui, state: &mut AskUi, data: &Data) -> Option<Act
         act = act.or(column(ui, |ui| chat_head(ui, c, data, busy, tab)));
     }
     let salt = match &open {
-        Open::New => "",
+        Open::New | Open::NewDebate => "",
         Open::Asking(id) | Open::Chat(id) => id,
     };
     let seen = egui::ScrollArea::vertical()
@@ -1574,6 +1622,7 @@ impl NotesApp {
         match act {
             Act::Questions => {
                 self.ask.list = true;
+                self.ask.showing = Listed::Questions;
                 self.view = View::Ask;
             }
             Act::Ask {
@@ -1649,6 +1698,8 @@ impl NotesApp {
                 then,
             } => self.set_proposal(&chat, at, *proposal, then),
             Act::Debate(id) => self.show_debate(id),
+            Act::StartDebate { project, text } => self.start_debate(&project, &text, tab),
+            Act::Ideas => self.open_ideas(actions),
             Act::Mockups(project, step) => self.show_mockups(&project, &step),
             Act::UndoDebate { chat, at } => {
                 self.chats();

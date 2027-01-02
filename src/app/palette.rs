@@ -114,6 +114,8 @@ pub(super) enum Command {
     /// Shows a screen of the navigation column.
     Go(Entry),
     NewPage,
+    /// The debates, a filter of « Demander à l'IA ».
+    Debates,
     /// The skills, in the settings.
     Skills,
     Settings,
@@ -233,6 +235,12 @@ fn actions(q: &str, cx: &Cx) -> Vec<Hit> {
             .into_iter()
             .map(|e| action(Command::Go(e), e.label(), e.icon(), String::new())),
     );
+    all.push(action(
+        Command::Debates,
+        crate::tr!("Débats", "Debates"),
+        Icon::Quote,
+        String::new(),
+    ));
     all.push(action(
         Command::Skills,
         crate::tr!("Skills", "Skills"),
@@ -386,7 +394,7 @@ fn inbox_kind(kind: &str) -> &'static str {
         "erreur" => crate::tr!("Erreur", "Error"),
         crate::mentions::KIND => "Mention",
         crate::assignments::KIND => crate::tr!("Tâche", "Task"),
-        crate::debate::TASK_KIND => crate::tr!("Débat", "Debate"),
+        crate::debate::TASK_KIND | crate::debate::DECIDE_KIND => crate::tr!("Débat", "Debate"),
         crate::preflight::known::KIND => crate::tr!("Sécurité", "Security"),
         _ => crate::tr!("Info", "Info"),
     }
@@ -937,6 +945,10 @@ impl NotesApp {
             }
             Target::Command(Command::Go(e)) => self.go_to_entry(e, actions),
             Target::Command(Command::NewPage) => actions.push(Action::NewPage(None)),
+            Target::Command(Command::Debates) => {
+                self.leave_settings();
+                self.show_debates();
+            }
             Target::Command(Command::Skills) => self.show_skills(),
             Target::Command(Command::Settings) => self.open_settings(SettingsTab::Preferences),
             Target::Command(Command::Trash) => {
@@ -963,7 +975,13 @@ impl NotesApp {
                 if let Some(m) = self.ws.inbox.iter_mut().find(|m| m.id == id) {
                     m.read = true;
                     let (kind, page, project) = (m.kind.clone(), m.page.clone(), m.project.clone());
+                    let debate = crate::debate::to_decide_told(m).map(str::to_string);
                     self.dirty_since.get_or_insert_with(Instant::now);
+                    if let Some(debate) = debate {
+                        self.leave_settings();
+                        self.show_debate(debate);
+                        return true;
+                    }
                     if kind == crate::assignments::KIND {
                         projects::show_steps(ctx, &project);
                     } else if kind == crate::debate::TASK_KIND {
@@ -1176,13 +1194,18 @@ mod tests {
 
     /// They have no entry in the column any more: the palette still leads to them, once.
     #[test]
-    fn the_skills_are_found_though_they_are_in_the_settings() {
-        for q in ["skills", "/"] {
+    fn the_skills_and_the_debates_are_found_though_the_column_has_no_entry_for_them() {
+        for (q, title, command) in [
+            ("skills", "Skills", Command::Skills),
+            ("/", "Skills", Command::Skills),
+            ("débats", "Débats", Command::Debates),
+            ("/", "Débats", Command::Debates),
+        ] {
             let f = find(&workspace(), q, Filter::All, &Cx::default());
             let rows = f.rows();
-            let found: Vec<_> = rows.iter().filter(|h| h.title == "Skills").collect();
+            let found: Vec<_> = rows.iter().filter(|h| h.title == title).collect();
             assert_eq!(found.len(), 1, "{q}");
-            assert_eq!(found[0].target, Target::Command(Command::Skills));
+            assert_eq!(found[0].target, Target::Command(command));
         }
     }
 

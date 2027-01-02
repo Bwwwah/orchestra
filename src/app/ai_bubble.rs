@@ -498,7 +498,8 @@ impl NotesApp {
                     page: None,
                     project: self.ws.project_of(&d.project).map(|p| p.id.clone()),
                 },
-                None => space(Screen::Debates),
+                // « Demander à l'IA » takes its place (`debates_screen`).
+                None => return None,
             },
             View::Page => {
                 let cur = self.current.as_deref()?;

@@ -148,6 +148,7 @@ pub(in crate::app) fn kind_look(kind: &str) -> (Color32, &'static str) {
         crate::preflight::known::KIND => (palette::BLOCKED, crate::tr!("Sécurité", "Security")),
         crate::start_asks::MOCKUPS_KIND => (palette::BLOCKED, crate::tr!("Maquette", "Mockup")),
         crate::debate::TASK_KIND => (palette::ACCENT_LIGHT, crate::tr!("Débat", "Debate")),
+        crate::debate::DECIDE_KIND => (palette::BLOCKED, crate::tr!("Débat", "Debate")),
         _ => (palette::TEXT_FAINT, crate::tr!("Info", "Info")),
     }
 }
@@ -717,7 +718,9 @@ impl NotesApp {
                         if of_session && super::super::projects::quiet_link(ui, session, t).clicked() {
                             todo = Some(Do::Session(i));
                         }
-                        if let Some(d) = detail_head(ui, m, project.as_deref(), t) {
+                        // Deleted, it would be told again: deciding is the way out.
+                        let kept = why == Some(Why::Debate);
+                        if let Some(d) = detail_head(ui, m, project.as_deref(), kept, t) {
                             todo = Some(d.into_do(i));
                         }
                         let fixable = fix.is_some();
@@ -778,6 +781,9 @@ impl NotesApp {
                                     }
                                     (false, crate::skills::monthly::KIND) => {
                                         Some(crate::tr!("Ouvrir les skills", "Open the skills"))
+                                    }
+                                    (false, crate::debate::DECIDE_KIND) => {
+                                        Some(crate::tr!("Voir le débat", "See the debate"))
                                     }
                                     (false, _) if !m.project.is_empty() => {
                                         Some(crate::tr!("Ouvrir le projet", "Open the project"))
@@ -940,7 +946,9 @@ impl NotesApp {
                     super::super::projects::show_new_task(&ctx, &m.project);
                 }
                 let project = m.project.clone();
-                if let Some(p) = m.page.clone().filter(|p| !p.is_empty()) {
+                if let Some(debate) = crate::debate::to_decide_told(m).map(str::to_string) {
+                    self.show_debate(debate);
+                } else if let Some(p) = m.page.clone().filter(|p| !p.is_empty()) {
                     actions.push(Action::Open(p));
                 } else if m.kind == crate::skills::monthly::KIND && !project.is_empty() {
                     self.show_skills_of(&project);
@@ -1244,8 +1252,14 @@ impl Head {
 }
 
 /// Above a message: its kind, a question's state, its project (a link), when it came, and
-/// the ✕ to delete it (a question twice: an AI may be waiting for its answer).
-fn detail_head(ui: &mut egui::Ui, m: &InboxMsg, project: Option<&str>, t: &Tone) -> Option<Head> {
+/// the ✕ to delete it (a question twice: an AI may be waiting for its answer), unless `kept`.
+fn detail_head(
+    ui: &mut egui::Ui,
+    m: &InboxMsg,
+    project: Option<&str>,
+    kept: bool,
+    t: &Tone,
+) -> Option<Head> {
     let mut out = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
@@ -1266,7 +1280,7 @@ fn detail_head(ui: &mut egui::Ui, m: &InboxMsg, project: Option<&str>, t: &Tone)
                 if delete_question_button(ui, &m.id, t) {
                     out = Some(Head::Remove);
                 }
-            } else if super::super::icons::delete_cross(
+            } else if !kept && super::super::icons::delete_cross(
                 ui,
                 22.0,
                 t.tertiary,

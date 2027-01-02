@@ -280,6 +280,150 @@ fn a_new_question_goes_to_the_project_chosen_then_named_then_filtered_then_last_
     assert_eq!(none.target(&AskUi::default()), NO_PROJECT);
 }
 
+/// Debates of every origin and state: on « Site », « Atelier », a project that is gone, none.
+fn debated(s: &mut S, [site, atelier, _]: &[String; 3]) {
+    use crate::debate::{Debate, Status, start};
+    let mut add = |subject: &str, project: &str, status: Status, updated: u64| {
+        let d = Debate::new(subject, project);
+        let (id, question) = (subject.to_string(), format!("question {subject}"));
+        s.ws.debates.push(Debate { id, question, status, updated, ..d });
+    };
+    add("Un thème clair", site, Status::ToDecide, 10);
+    add("Un mode hors ligne", atelier, Status::Debating, 50);
+    add("Un export", "disparu", Status::Accepted, 60);
+    add("Des raccourcis", "", Status::Dropped, 40);
+    // From an idea, a task, the discussion.
+    s.ws.debates[1].idea = Some(start::Idea::default());
+    let pr = s.ws.page_mut(site).unwrap().project.as_mut().unwrap();
+    pr.add_group("Thème", Some("Un thème clair"));
+}
+
+/// Clicks one of the two filters over the list.
+fn filter(h: &mut Harness<'static, S>, name: &str) {
+    h.get_by_role_and_label(egui::Role::Tab, name).click();
+    h.run_steps(24);
+}
+
+/// The names of the rows of the list, from the top, by how they begin.
+fn in_order(h: &Harness<'static, S>, names: &[&str]) {
+    let mut last = 0.0;
+    for name in names {
+        let start = format!("{name}, ");
+        let row = h.get_by(|n| n.label().is_some_and(|l| l.starts_with(&start)));
+        assert!(row.rect().top() > last, "{name}");
+        last = row.rect().top();
+    }
+}
+
+#[test]
+fn the_debates_are_a_filter_of_the_list_what_waits_for_a_decision_first() {
+    let (mut s, ids) = space();
+    debated(&mut s, &ids);
+    let mut h = harness(s, 1300.0, 800.0);
+    // The questions first, with how many debates wait.
+    in_order(&h, &["Par quoi commencer ?", "Et au four ?"]);
+    assert!(h.query_by_label_contains("Un thème clair, ").is_none());
+    filter(&mut h, "Débats 1");
+    assert!(h.query_by_label_contains("Par quoi commencer ?, ").is_none());
+    // All of them, whatever they come from, the one of a project that is gone too.
+    let all = ["Un thème clair", "Un mode hors ligne", "Un export", "Des raccourcis"];
+    in_order(&h, &all);
+    h.get_by_label_contains("Un thème clair, Site · il y a ");
+    h.get_by_label_contains(", À trancher");
+    h.get_by_label_contains(", En débat · Tour 1 sur 3");
+    open(&mut h, "Un mode hors ligne");
+    assert_eq!(h.state_mut().act.take(), Some(Act::Debate("Un mode hors ligne".into())));
+    // An AI speaking in one shows.
+    h.state_mut().speaking = "Un mode hors ligne".into();
+    h.run_steps(3);
+    h.get_by_label_contains(", Une IA répond…");
+    // With the filter by project.
+    h.state_mut().state.filter = Some(ids[1].clone());
+    h.run_steps(3);
+    in_order(&h, &["Un mode hors ligne"]);
+    assert!(h.query_by_label_contains("Un export, ").is_none());
+    h.get_by_role_and_label(egui::Role::Tab, "Débats");
+    // A new question brings the questions back.
+    click(&mut h, "+ Nouvelle question");
+    in_order(&h, &["Par quoi commencer ?"]);
+}
+
+#[test]
+fn a_debate_starts_without_a_question() {
+    let (s, [site, atelier, _]) = space();
+    let mut h = harness(s, 1300.0, 800.0);
+    filter(&mut h, "Débats");
+    h.get_by_label("Aucun débat pour l'instant.");
+    click(&mut h, "Idées");
+    assert_eq!(h.state_mut().act.take(), Some(Act::Ideas));
+    click(&mut h, "+ Nouveau débat");
+    click(&mut h, "Lancer le débat");
+    assert_eq!(h.state_mut().act.take(), None, "nothing written");
+    assert!(on_project(&h, "Atelier"));
+    write(&mut h, "Un mode hors ligne pour le site");
+    assert!(on_project(&h, "Site"), "the project it names");
+    click(&mut h, "Lancer le débat");
+    let text = "Un mode hors ligne pour le site".to_string();
+    let asked = Act::StartDebate { project: site.clone(), text: text.clone() };
+    assert_eq!(h.state_mut().act.take(), Some(asked.clone()));
+    // Kept until the debate is there: it may be refused.
+    click(&mut h, "Lancer le débat");
+    assert_eq!(h.state_mut().act.take(), Some(asked));
+
+    let s = h.state_mut();
+    assert!(debates::start(&mut s.ws, &site, &text, true).is_err(), "a reader");
+    let read_only = |ws: &mut Workspace, on| {
+        ws.page_mut(&atelier).unwrap().project.as_mut().unwrap().read_only = on
+    };
+    read_only(&mut s.ws, true);
+    assert!(debates::start(&mut s.ws, &atelier, &text, false).is_err());
+    assert!(s.ws.debates.is_empty());
+    let id = debates::start(&mut s.ws, &site, &text, false).unwrap();
+    assert_eq!((&s.ws.debates[0].id, &s.ws.debates[0].project), (&id, &site));
+    debates::start(&mut s.ws, NO_PROJECT, &text, false).unwrap();
+    assert_eq!(s.ws.debates[1].project, "");
+}
+
+#[test]
+fn a_reader_sees_the_debates_but_starts_none() {
+    let (mut s, ids) = space();
+    debated(&mut s, &ids);
+    s.reader = true;
+    let mut h = harness(s, 1300.0, 800.0);
+    filter(&mut h, "Débats 1");
+    in_order(&h, &["Un thème clair", "Un mode hors ligne"]);
+    assert!(h.query_by_label("+ Nouveau débat").is_none());
+}
+
+#[test]
+fn in_a_narrow_window_the_debates_take_the_place_of_the_conversation() {
+    let (mut s, ids) = space();
+    debated(&mut s, &ids);
+    s.state.show_debates();
+    let mut h = harness(s, 420.0, 800.0);
+    in_order(&h, &["Un thème clair", "Un mode hors ligne"]);
+    click(&mut h, "+ Nouveau débat");
+    assert!(h.query_by_label_contains("Un mode hors ligne, ").is_none());
+    let launch = h.get_by_role_and_label(egui::Role::Button, "Lancer le débat");
+    assert!(launch.rect().right() <= 420.0);
+}
+
+#[test]
+fn a_project_s_tab_lists_its_own_debates() {
+    let (mut s, ids) = space();
+    debated(&mut s, &ids);
+    s.state = AskUi::of(&ids[0]);
+    let mut h = harness(s, 1300.0, 800.0);
+    filter(&mut h, "Débats 1");
+    in_order(&h, &["Un thème clair"]);
+    assert!(h.query_by_label_contains("Un mode hors ligne, ").is_none());
+    click(&mut h, "+ Nouveau débat");
+    write(&mut h, "Un export");
+    click(&mut h, "Lancer le débat");
+    let asked = Act::StartDebate { project: ids[0].clone(), text: "Un export".into() };
+    assert_eq!(h.state_mut().act.take(), Some(asked));
+}
+
 /// The button of the new question's project, by the name it shows.
 fn on_project(h: &Harness<'static, S>, name: &str) -> bool {
     h.query_by_role_and_label(egui::Role::Button, &format!("{name} ▾"))

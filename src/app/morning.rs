@@ -96,6 +96,8 @@ enum Asked {
     Step(String, String),
     /// The mockups brought for a Design task, to choose from: (project, step).
     Mockups(String, String),
+    /// A debate to decide.
+    Debate(String),
     /// The teams' settings, when the space has none.
     Teams,
 }
@@ -107,6 +109,8 @@ enum PendingKind {
     Question,
     /// The Design team's mockups: the teams after it wait for the choice.
     Mockup,
+    /// A debate whose synthesis is there.
+    Debate,
     /// The maestro's plan, or steps proposed by an AI, to validate.
     Plan,
     /// Security points, or an approval a session waits for.
@@ -124,6 +128,7 @@ impl PendingKind {
         match self {
             PendingKind::Question => crate::tr!("Question", "Question"),
             PendingKind::Mockup => crate::tr!("Maquette", "Mockup"),
+            PendingKind::Debate => crate::tr!("Débat", "Debate"),
             PendingKind::Plan => crate::tr!("Plan à valider", "Plan to validate"),
             PendingKind::Security => crate::tr!("Sécurité", "Security"),
             PendingKind::Failure => crate::tr!("Échec", "Failure"),
@@ -135,7 +140,7 @@ impl PendingKind {
     fn color(self) -> Color32 {
         match self {
             PendingKind::Question => palette::ACCENT_LIGHT,
-            PendingKind::Mockup => palette::BLOCKED,
+            PendingKind::Mockup | PendingKind::Debate => palette::BLOCKED,
             PendingKind::Plan => palette::TEAM_DEV,
             PendingKind::Security | PendingKind::Skill => palette::BLOCKED,
             PendingKind::Failure => palette::SENT_BACK,
@@ -148,6 +153,7 @@ impl PendingKind {
         match self {
             PendingKind::Question => crate::tr!("Répondre", "Answer"),
             PendingKind::Mockup => crate::tr!("Choisir la maquette", "Choose the mockup"),
+            PendingKind::Debate => crate::tr!("Trancher", "Decide"),
             PendingKind::Plan => crate::tr!("Voir le plan", "See the plan"),
             PendingKind::Security
             | PendingKind::Failure
@@ -212,6 +218,7 @@ fn pending(
             Why::Failure | Why::SentBack => PendingKind::Failure,
             Why::Merge => PendingKind::Merge,
             Why::Skill => PendingKind::Skill,
+            Why::Debate => PendingKind::Debate,
         };
         // Its task is there already, with the way to the choice.
         if let Some(crate::start_asks::Ask::Mockups(k)) = &m.asks
@@ -230,7 +237,10 @@ fn pending(
             title,
             project: project_name(&m.project),
             at: m.at,
-            ask: Asked::Message(m.id.clone()),
+            ask: match crate::debate::to_decide_told(m) {
+                Some(debate) => Asked::Debate(debate.into()),
+                None => Asked::Message(m.id.clone()),
+            },
         });
     }
     for p in plans {
@@ -1620,6 +1630,7 @@ impl NotesApp {
                 actions.push(Action::Open(project));
             }
             Some(Asked::Mockups(project, step)) => actions.push(Action::ShowMockups(project, step)),
+            Some(Asked::Debate(id)) => actions.push(Action::OpenDebate(id)),
             Some(Asked::Teams) => self.open_settings(SettingsTab::General),
             None => {}
         }
@@ -1685,6 +1696,7 @@ mod tests {
             msg("s1", crate::preflight::known::KIND, 3),
             msg("k1", crate::skills::monthly::KIND, 4),
             msg("m1", crate::start_asks::MOCKUPS_KIND, 2),
+            msg("debat-a-trancher-d1", crate::debate::DECIDE_KIND, 1),
         ];
         let plans = vec![PlanWaiting {
             id: "p2".into(),
@@ -1711,6 +1723,7 @@ mod tests {
             (5, Why::Security),
             (6, Why::Skill),
             (7, Why::Mockup),
+            (8, Why::Debate),
         ];
         let list = pending(&inbox, &waiting, mockups, plans, &|id| format!("Projet {id}"));
         let kinds: Vec<(PendingKind, &Asked)> = list.iter().map(|p| (p.kind, &p.ask)).collect();
@@ -1719,6 +1732,7 @@ mod tests {
             vec![
                 (PendingKind::Question, &Asked::Message("q1".into())),
                 (PendingKind::Mockup, &Asked::Mockups("p3".into(), drawn.clone())),
+                (PendingKind::Debate, &Asked::Debate("d1".into())),
                 (PendingKind::Plan, &Asked::Project("p2".into())),
                 (PendingKind::Security, &Asked::Message("s1".into())),
                 (PendingKind::Failure, &Asked::Message("e1".into())),
@@ -1731,7 +1745,7 @@ mod tests {
         assert_eq!(list[0].title, "Garder l'API ?");
         assert_eq!(list[0].project, "Projet p1");
         assert_eq!((list[1].title.as_str(), list[1].project.as_str()), ("Dessiner", "Site"));
-        assert_eq!(list[2].title, "3 étapes proposées à valider");
+        assert_eq!(list[3].title, "3 étapes proposées à valider");
     }
 
     #[test]

@@ -10,7 +10,7 @@
 //! both, the most advanced status, and for the rest the copy changed last. The members of a
 //! team space share theirs the same way, through its server (share.rs).
 
-use crate::model::{Workspace, new_id, now_ms};
+use crate::model::{InboxMsg, Workspace, new_id, now_ms};
 use serde::{Deserialize, Serialize};
 
 pub mod ask;
@@ -20,14 +20,65 @@ pub mod start;
 /// Rounds of a new debate, and the most one can have.
 pub const ROUNDS: u32 = 3;
 pub const ROUNDS_MAX: u32 = 10;
-/// Longest subject, argument and point of a synthesis kept (characters).
+/// Longest subject, then longest proposal, argument and point of a synthesis kept (characters).
 const SUBJECT_MAX: usize = 300;
-const TEXT_MAX: usize = 6000;
+pub const TEXT_MAX: usize = 6000;
 /// Longest role's name (characters).
 pub const ROLE_MAX: usize = 60;
 
 /// The kind of an inbox message about a debated task whose sub-tasks wait for the person.
 pub const TASK_KIND: &str = "debat";
+
+/// The kind of an inbox message about a debate whose synthesis is there: the person decides.
+/// Its id says which debate (`to_decide_told`).
+pub const DECIDE_KIND: &str = "debat-a-trancher";
+
+/// The debate a message of `DECIDE_KIND` is about (its id).
+pub fn to_decide_told(m: &InboxMsg) -> Option<&str> {
+    m.id.strip_prefix(DECIDE_KIND)?.strip_prefix('-')
+}
+
+impl Workspace {
+    /// Debate `d` waits for a decision the person can take here.
+    pub fn awaits_decision(&self, d: &Debate) -> bool {
+        let project = || self.page(&d.project).filter(|p| !p.trashed)?.project.as_ref();
+        d.status == Status::ToDecide
+            && (d.project.is_empty() || project().is_some_and(|pr| !pr.read_only))
+    }
+
+    /// Tells in the inbox each debate that waits for a decision, once: whoever wrote its
+    /// synthesis, and those from before this message existed. Returns how many were told.
+    pub fn tell_debates(&mut self) -> usize {
+        let id = |d: &Debate| format!("{DECIDE_KIND}-{}", d.id);
+        let told = |d: &Debate| {
+            let id = id(d);
+            self.inbox.iter().any(|m| m.id == id)
+        };
+        let new = |d: &&Debate| self.awaits_decision(d) && !told(d);
+        let msg = |d: &Debate| {
+            let synthesis = d.synthesis.as_ref();
+            let advice = synthesis.map_or("", |s| s.recommendation.as_str());
+            let text = crate::trf!(
+                "Les deux IA ont fini de débattre : à toi de trancher.\n\n{advice}",
+                "The two AIs are done debating: it is yours to decide.\n\n{advice}"
+            );
+            InboxMsg {
+                id: id(d),
+                at: synthesis.map_or(0, |s| s.at).max(d.created),
+                ..InboxMsg::new(DECIDE_KIND, &d.project, &d.subject, &text)
+            }
+        };
+        let found: Vec<InboxMsg> = self.debates.iter().filter(new).map(msg).collect();
+        let n = found.len();
+        for m in found {
+            self.push_inbox(m);
+        }
+        if n > 0 {
+            self.inbox.sort_by_key(|m| m.at);
+        }
+        n
+    }
+}
 
 fn rounds() -> u32 {
     ROUNDS
