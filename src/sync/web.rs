@@ -36,15 +36,23 @@ pub fn rule() -> &'static str {
     )
 }
 
-/// Claude Code's settings (`--settings`) that have the check run.
-pub fn settings() -> String {
+/// The hook of Claude Code's settings that has the check run.
+pub fn hook() -> Value {
+    own_hook(&TOOLS.replace(',', "|"), "garde-web")
+}
+
+/// A hook that has Orchestra, started with `arg`, check the calls to the tools `matcher`.
+pub(super) fn own_hook(matcher: &str, arg: &str) -> Value {
     let exe = std::env::current_exe().map_or_else(|_| "orchestra".into(), |p| p.display().to_string());
-    let command = format!("{} garde-web", crate::sessions::shell_quote(&exe));
-    serde_json::json!({ "hooks": { "PreToolUse": [{
-        "matcher": TOOLS.replace(',', "|"),
-        "hooks": [{ "type": "command", "command": command }]
-    }]}})
-    .to_string()
+    let command = format!("{} {arg}", crate::sessions::shell_quote(&exe));
+    serde_json::json!({ "matcher": matcher, "hooks": [{ "type": "command", "command": command }] })
+}
+
+/// The call Claude Code gives a hook on its standard input; null when it can't be read.
+pub(super) fn call_read() -> Value {
+    let mut said = String::new();
+    let read = std::io::Read::read_to_string(&mut std::io::stdin(), &mut said);
+    read.ok().and_then(|_| serde_json::from_str(&said).ok()).unwrap_or_default()
 }
 
 /// `text` with its « %20 » and the like read.
@@ -97,9 +105,7 @@ fn refusal(input: &Value) -> Option<&'static str> {
 /// `orchestra garde-web`: reads the call Claude Code is about to make on the standard input.
 /// Exit code 2 refuses it, and the AI is told why.
 pub fn guard_main() -> i32 {
-    let mut said = String::new();
-    let read = std::io::Read::read_to_string(&mut std::io::stdin(), &mut said);
-    let call: Value = read.ok().and_then(|_| serde_json::from_str(&said).ok()).unwrap_or_default();
+    let call = call_read();
     match refusal(&call["tool_input"]) {
         Some(why) => {
             eprintln!("Orchestra refused this web call: {why}.");
@@ -154,8 +160,7 @@ mod tests {
 
     #[test]
     fn the_check_runs_before_both_tools() {
-        let v: Value = serde_json::from_str(&settings()).unwrap();
-        let hook = &v["hooks"]["PreToolUse"][0];
+        let hook = hook();
         assert_eq!(hook["matcher"], "WebSearch|WebFetch");
         assert!(hook["hooks"][0]["command"].as_str().unwrap().ends_with(" garde-web"));
     }

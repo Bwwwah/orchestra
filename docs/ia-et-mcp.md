@@ -54,7 +54,21 @@ Habitude conseillée à une IA : `get_project_state` (avec `folder` = son dossie
 
 ### Ce que peut l'IA de « Demander à l'IA »
 
-Elle lit le dossier du projet et ne modifie rien. En plus, avec Claude Code et Codex :
+Elle lit le dossier du projet et ne modifie rien. Ce n'est pas qu'une consigne :
+
+- **Codex** tourne dans son bac à sable en lecture seule, **Mistral Vibe** et **GitHub Copilot**
+  avec leurs seuls outils de lecture.
+- **Claude Code** n'a que `Read`, `Glob`, `Grep` et `Bash`, même si les réglages de la personne lui
+  permettent d'écrire sans demander. Avant chaque commande, il lance `orchestra garde-commande`
+  (`src/sync/looks.rs`), qui ne laisse passer que `git log` sans `--output`, `ls` et l'affichage
+  d'un fichier (`cat`, `head`, `grep`…), sans redirection ni variable.
+
+La bulle IA et la recherche ⌘K suivent la même règle, sans aucune commande. Elles lisent aussi les
+pages et les projets de l'espace, avec `orchestra mcp --look` : ce serveur n'a que les outils qui
+lisent. Une question posée dans la bulle sur un projet est gardée avec ses conversations ;
+« Ouvrir en grand » la continue dans l'onglet « Demander à l'IA ».
+
+En plus, avec Claude Code et Codex :
 
 - **L'historique du projet** : l'IA reçoit un seul serveur MCP, `orchestra mcp --history-of <id>`.
   Il n'a que `search_history`, sur ce projet : aucun autre projet, aucun autre espace, aucune

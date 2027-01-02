@@ -177,6 +177,7 @@ fn main() {
         Some("mcp") => mcp::run(&args[1..]),
         // Started by Claude Code before a web search of a question (see sync/web.rs).
         Some("garde-web") => sync::web::guard_main(),
+        Some(sync::looks::GUARD) => sync::looks::guard_main(),
         // The responder, started by the MCP server for a question an AI asked (see triage.rs).
         Some("trier") => triage::run(args.get(1).map(String::as_str)),
         Some("statusline") => {

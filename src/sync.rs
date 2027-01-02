@@ -14,6 +14,7 @@
 
 mod brief;
 pub mod handover;
+pub mod looks;
 pub mod openai;
 pub mod page;
 pub mod proposed;
@@ -503,13 +504,13 @@ fn run_agent(
         cmd.env("COPILOT_HOME", crate::auto::copilot_question_home()?);
     }
     // Codex starts the person's MCP servers, some of which open files or other projects: each is
-    // switched off, but for the one that gives a project's history (`cli_args`).
-    if (request.no_files() || request.history.is_some()) && agent.tool == Tool::Codex {
+    // switched off, but for Orchestra's own, which only reads (`cli_args`).
+    if (request.no_files() || request.given().is_some()) && agent.tool == Tool::Codex {
         let home = match &account {
             Some(a) => a.home.clone(),
             None => crate::accounts::usual_home(crate::auto::Agent::Codex),
         };
-        let keep: &[&str] = if request.history.is_some() { &[crate::setup::NAME] } else { &[] };
+        let keep: &[&str] = if request.given().is_some() { &[crate::setup::NAME] } else { &[] };
         let off = crate::auto::codex_servers_off(&home, &dir, keep)?;
         if !off.is_empty() {
             // Options of `exec`, so before its prompt and its `resume`.
@@ -1161,17 +1162,18 @@ pub(crate) fn cli_args(tool: Tool, request: &Request, model: Option<&str>) -> Op
         resume,
         tools,
         denied_tools,
+        looks,
         max_turns,
         images,
         weight,
         web,
-        history,
         ..
     } = *request;
     if resume.is_some_and(|id| !is_session_id(id)) {
         return None;
     }
     let no_files = request.no_files();
+    let given = request.given();
     // The person's choice first; else a light or strong question's model.
     let model = request
         .model
@@ -1191,11 +1193,12 @@ pub(crate) fn cli_args(tool: Tool, request: &Request, model: Option<&str>) -> Op
                 true => a.extend(["stream-json".into(), "--verbose".into()]),
                 false => a.push("json".into()),
             }
-            let search = format!("mcp__{}__{}", crate::setup::NAME, crate::mcp::SEARCH_HISTORY);
+            let own = given.iter().flat_map(|g| g.tools());
+            let own: Vec<String> = own.map(|t| format!("mcp__{}__{t}", crate::setup::NAME)).collect();
             let allowed: Vec<&str> = [tools]
                 .into_iter()
                 .chain((web == Some(true)).then_some(web::TOOLS))
-                .chain(history.map(|_| search.as_str()))
+                .chain(own.iter().map(String::as_str))
                 .filter(|t| !t.is_empty())
                 .collect();
             a.extend([
@@ -1213,7 +1216,7 @@ pub(crate) fn cli_args(tool: Tool, request: &Request, model: Option<&str>) -> Op
                 // What the request gives all the same: a refusal goes before any permission.
                 let given = (look && *t == "Read")
                     || (web.is_some() && is_web(t))
-                    || (history.is_some() && t.strip_prefix("mcp__") == Some(crate::setup::NAME));
+                    || (given.is_some() && t.strip_prefix("mcp__") == Some(crate::setup::NAME));
                 !t.is_empty() && !given
             });
             let denied: Vec<&str> = denied
@@ -1226,16 +1229,31 @@ pub(crate) fn cli_args(tool: Tool, request: &Request, model: Option<&str>) -> Op
                 let left = look.then_some("Read").into_iter();
                 let left: Vec<&str> = left.chain((web == Some(true)).then_some(web::TOOLS)).collect();
                 a.extend(["--tools".into(), left.join(",")]);
+            } else if looks {
+                let left = looks::TOOLS.into_iter().filter(|t| !denied.contains(t));
+                let left: Vec<&str> = left.chain((web == Some(true)).then_some(web::TOOLS)).collect();
+                a.extend(["--tools".into(), left.join(",")]);
+                // Their settings may let it act without asking.
+                a.extend(["--permission-mode".into(), "default".into()]);
             }
             // Nor any MCP server of the person's, which could open files or other projects.
-            if no_files || history.is_some() {
+            if no_files || looks || given.is_some() {
                 a.push("--strict-mcp-config".into());
             }
-            if let Some(id) = history {
-                a.extend(["--mcp-config".into(), crate::auto::claude_history(id)]);
+            if let Some(given) = given {
+                a.extend(["--mcp-config".into(), crate::auto::claude_given(given)]);
             }
-            if web == Some(true) {
-                a.extend(["--settings".into(), web::settings()]);
+            let checks: Vec<serde_json::Value> = [
+                (web == Some(true)).then(web::hook),
+                (looks && !no_files).then(looks::hook),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            if !checks.is_empty() {
+                // The person may have switched their own hooks off: these run all the same.
+                let settings = serde_json::json!({"disableAllHooks": false, "hooks": {"PreToolUse": checks}});
+                a.extend(["--settings".into(), settings.to_string()]);
             }
             if let Some(m) = model {
                 a.push("--model".into());
@@ -1279,8 +1297,8 @@ pub(crate) fn cli_args(tool: Tool, request: &Request, model: Option<&str>) -> Op
                 let mode = if on { "cached" } else { "disabled" };
                 a.extend(["-c".into(), format!("web_search=\"{mode}\"")]);
             }
-            if let Some(id) = history {
-                a.extend(["-c".into(), crate::auto::codex_history(id)]);
+            if let Some(given) = given {
+                a.extend(["-c".into(), crate::auto::codex_given(given)]);
             }
             let effort = match weight {
                 Weight::Light => Some("low"),
@@ -1930,6 +1948,37 @@ pub fn ask_question(
     first_message(place.dir, &prompt, tools, denied_tools, q)
 }
 
+/// A short question on what the person sees (the AI bubble, the ⌘K palette), run in `folder`:
+/// the AI reads its files and the person's space, and changes nothing. `prefer`: the AI asked
+/// when it is installed.
+pub fn ask_quick(folder: &str, prompt: &str, prefer: Option<Tool>) -> Result<QuestionReply, String> {
+    let dir = crate::project::normalize_folder(folder);
+    let agents = detect_headless(&shell_path());
+    let (reply, agent) = provider::ask_first(&agents, prefer.map(Tool::name), &quick_request(folder, prompt))?;
+    Ok(QuestionReply {
+        answer: reply.text.trim().to_string(),
+        tool: agent.tool,
+        resume: reply.session.and_then(|session| {
+            let cmd = resume_command(agent.tool, &session)?;
+            Some(Resume { session, cwd: dir.display().to_string(), cmd })
+        }),
+        reads: reply.reads,
+    })
+}
+
+fn quick_request<'a>(folder: &'a str, prompt: &'a str) -> Request<'a> {
+    Request {
+        tools: "Read,Glob,Grep",
+        denied_tools: "Bash,Edit,Write,NotebookEdit",
+        looks: true,
+        max_turns: 20,
+        web: Some(true),
+        space: true,
+        follow: true,
+        ..Request::new(folder, prompt)
+    }
+}
+
 /// Where the AI of a project's question works.
 struct Place {
     dir: String,
@@ -1994,6 +2043,7 @@ fn first_message(
     let request = Request {
         tools,
         denied_tools,
+        looks: true,
         images: q.images,
         max_turns: turns(q.images),
         model: chosen.and_then(|(_, m)| m),
@@ -2057,6 +2107,7 @@ fn followup_request<'a>(
         resume: Some(session),
         tools,
         denied_tools,
+        looks: true,
         images,
         max_turns: turns(images),
         limit: QUESTION_LIMIT,
@@ -2395,6 +2446,46 @@ mod tests {
         assert_eq!((page.tools, page.denied_tools), ("", page::DENIED));
         let project = followup_request("/tmp/x", id, "Et ensuite ?", &[]);
         assert_eq!((project.tools, project.denied_tools), (QUESTION_TOOLS, ""));
+    }
+
+    /// Whatever the person's settings allow Claude Code, a question has nothing to write with.
+    #[test]
+    fn a_question_can_only_look() {
+        let after = |a: &[String], flag: &str| a[a.iter().position(|x| x == flag).unwrap() + 1].clone();
+        let id = "0199a2b3-c4d5-7e6f-8a9b-0c1d2e3f4a5b";
+        let first = Request { tools: QUESTION_TOOLS, looks: true, ..Request::new("/x", "bonjour") };
+        let reply = followup_request("/x", id, "Et ensuite ?", &[]);
+        for request in [first, reply] {
+            for web in [true, false] {
+                let a = cli_args(Tool::ClaudeCode, &Request { web: Some(web), ..request }, None).unwrap();
+                let tools = after(&a, "--tools");
+                assert_eq!(tools, if web { "Read,Glob,Grep,Bash,WebSearch,WebFetch" } else { "Read,Glob,Grep,Bash" });
+                assert_eq!(after(&a, "--permission-mode"), "default");
+                assert!(a.iter().any(|x| x == "--strict-mcp-config"), "{a:?}");
+                let settings: serde_json::Value = serde_json::from_str(&after(&a, "--settings")).unwrap();
+                assert_eq!(settings["disableAllHooks"], false);
+                let checks = settings["hooks"]["PreToolUse"].as_array().unwrap();
+                assert_eq!(checks.len(), 1 + usize::from(web), "{settings}");
+                assert_eq!(checks.last().unwrap()["matcher"], "Bash");
+            }
+        }
+        // From the bubble: the space is read through Orchestra's own server, which can't write.
+        let quick = quick_request("/x", "bonjour");
+        let a = cli_args(Tool::ClaudeCode, &quick, None).unwrap();
+        assert_eq!(after(&a, "--tools"), "Read,Glob,Grep,WebSearch,WebFetch");
+        let allowed = after(&a, "--allowedTools");
+        let given: Vec<&str> = allowed.split(',').filter_map(|t| t.strip_prefix("mcp__orchestra__")).collect();
+        assert_eq!(given, crate::mcp::LOOKS);
+        assert!(!allowed.split(',').any(|t| t == "mcp__orchestra"), "{allowed}");
+        let servers: serde_json::Value = serde_json::from_str(&after(&a, "--mcp-config")).unwrap();
+        assert_eq!(servers["mcpServers"]["orchestra"]["args"], serde_json::json!(["mcp", "--look"]));
+        let a = cli_args(Tool::Codex, &quick, None).unwrap();
+        let server = a.iter().find_map(|x| x.strip_prefix("mcp_servers.orchestra=")).unwrap();
+        let read: toml::Table = format!("s={server}").parse().unwrap();
+        assert_eq!(read["s"]["enabled_tools"].as_array().unwrap().len(), crate::mcp::LOOKS.len());
+        // Where its commands are refused, they aren't there at all.
+        let none = Request { denied_tools: "Bash,Edit,Write", ..first };
+        assert_eq!(after(&cli_args(Tool::ClaudeCode, &none, None).unwrap(), "--tools"), "Read,Glob,Grep");
     }
 
     /// The pictures of a reply are seen on the conversation it carries on.

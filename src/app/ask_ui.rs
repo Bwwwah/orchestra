@@ -1003,7 +1003,7 @@ fn field(ui: &mut egui::Ui, state: &mut AskUi, data: &Data, to: To) -> Option<Ac
     let mut draft = state.drafts.remove(&key).unwrap_or_default();
     let mut send = None;
     egui::Frame::new()
-        .fill(palette::CARD)
+        .fill(if board { palette::AI_FIELD } else { palette::CARD })
         .stroke(egui::Stroke::new(1.0, palette::AI_BORDER))
         .corner_radius(kit::CARD_ROUND)
         .inner_margin(egui::Margin::same(12))
@@ -1444,13 +1444,19 @@ impl NotesApp {
 
     /// Opens project `pid`'s page on its « Demander à l'IA » tab, on its latest exchange.
     pub(super) fn open_ask_tab(&mut self, pid: &str) {
-        self.open_ask_tab_with(pid, "");
+        self.open_ask_tab_with(pid, "", "");
     }
 
-    /// The same, on a new question holding what was `typed` elsewhere, if anything.
-    pub(super) fn open_ask_tab_with(&mut self, pid: &str, typed: &str) {
-        self.chats();
-        let open = if typed.trim().is_empty() {
+    /// The same, on conversation `chat` (empty: none in particular), with what was `typed`
+    /// elsewhere in its field; without a conversation, on a new question holding it.
+    pub(super) fn open_ask_tab_with(&mut self, pid: &str, chat: &str, typed: &str) {
+        let known = self.chats().get(chat).is_some_and(|c| c.project == pid);
+        let open = if known {
+            if !typed.trim().is_empty() {
+                add_typed(&mut self.ask.drafts, chat, typed);
+            }
+            Open::Chat(chat.into())
+        } else if typed.trim().is_empty() {
             self.ask_latest(pid)
         } else {
             add_typed(&mut self.ask.drafts, pid, typed);

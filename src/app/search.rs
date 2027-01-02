@@ -128,14 +128,8 @@ impl NotesApp {
         self.search_ask.answer = None;
         let (slot, c) = (self.search_ask.result.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let r = crate::sync::ask(
-                &folder,
-                ask_prompt(&query, &folder),
-                "mcp__orchestra,Read,Glob,Grep,WebSearch,WebFetch",
-                20,
-                prefer,
-            )
-            .map(|(a, tool)| (a, tool.label().to_string()));
+            let r = crate::sync::ask_quick(&folder, &ask_prompt(&query, &folder), prefer)
+                .map(|r| (r.answer, r.tool.label().to_string()));
             *slot.lock_or_recover() = Some(r);
             c.request_repaint();
         });

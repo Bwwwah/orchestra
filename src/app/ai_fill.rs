@@ -610,6 +610,29 @@ impl NotesApp {
         id
     }
 
+    /// Keeps `question`, asked about project `pid` outside its conversations, and its answer `r`
+    /// as a conversation of its own; its id.
+    pub(super) fn keep_quick(&mut self, pid: &str, question: &str, r: crate::sync::QuestionReply) -> String {
+        let r = Answered::from(r);
+        let (answer, steps) = answer_parts(&self.ws, pid, &r.answer);
+        let proposal = Proposal::of(steps, &self.ws.teams);
+        let a = QuickAnswer {
+            question: question.into(),
+            answer: Ok(answer),
+            by: r.by,
+            steps: proposal.tasks.len(),
+            resume: r.resume,
+            tool: r.tool,
+            pictures: vec![],
+            earlier: vec![],
+            chat: String::new(),
+            model: None,
+            no_web: self.ai.no_web.contains(pid),
+            reads: r.reads,
+        };
+        self.keep_chat(pid, &a, proposal)
+    }
+
     /// `ai` answers from now on: in conversation `chat` (its model only, its AI stays), and in
     /// the next ones of project (or page) `pid`, until changed. `chat` empty: the next ones.
     pub(super) fn set_chat_ai(&mut self, pid: &str, chat: &str, ai: ChatAi) {

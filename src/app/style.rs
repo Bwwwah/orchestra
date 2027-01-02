@@ -171,6 +171,8 @@ pub mod palette {
     pub const AI_CARD: Color32 = Color32::from_rgb(0x1A, 0x17, 0x29);
     /// The border of such a card, and the rows of what it proposes.
     pub const AI_BORDER: Color32 = Color32::from_rgb(0x3A, 0x32, 0x60);
+    /// The field of the dashboard's card.
+    pub const AI_FIELD: Color32 = Color32::from_rgb(0x12, 0x11, 0x18);
     pub const AI_ROW: Color32 = Color32::from_rgb(0x22, 0x1E, 0x36);
     /// Behind a question of the person, in a conversation.
     pub const QUESTION: Color32 = Color32::from_rgb(0x24, 0x25, 0x2B);

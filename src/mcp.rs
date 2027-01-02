@@ -79,6 +79,37 @@ fn ai_refusal() -> Option<String> {
 pub const HISTORY_OF: &str = "--history-of";
 static ONLY_HISTORY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
+/// The option of `orchestra mcp` given for a question asked from the bubble or the ⌘K palette:
+/// the server then has only `LOOKS`, which read the space, and refuses the rest.
+pub const LOOK: &str = "--look";
+pub const LOOKS: [&str; 8] = [
+    "list_pages",
+    "search_pages",
+    "read_page",
+    "query_database",
+    "list_projects",
+    "get_project_state",
+    "list_members",
+    SEARCH_HISTORY,
+];
+static ONLY_LOOKS: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+
+/// What a server that only looks answers in place of the whole one; None: the same.
+fn looks_only(method: &str, params: &Value) -> Option<Result<Value, (i64, String)>> {
+    let looks = |name: &Value| name.as_str().is_some_and(|n| LOOKS.contains(&n));
+    match method {
+        "tools/list" => {
+            let list: Vec<Value> = tools().into_iter().filter(|t| looks(&t["name"])).collect();
+            Some(Ok(json!({"tools": list})))
+        }
+        "tools/call" if !looks(&params["name"]) => {
+            let name = params["name"].as_str().unwrap_or("");
+            Some(Err((-32602, format!("Unknown tool: {name}"))))
+        }
+        _ => None,
+    }
+}
+
 /// What the server answers when it only gives the history of project `id`: one tool, which
 /// reads, and no page. None for the methods that show nothing of the workspace.
 fn history_only(id: &str, method: &str, params: &Value) -> Option<Result<Value, (i64, String)>> {
@@ -113,11 +144,13 @@ fn history_only(id: &str, method: &str, params: &Value) -> Option<Result<Value, 
 
 /// `args`: what follows `orchestra mcp`.
 pub fn run(args: &[String]) -> i32 {
-    if let Some(option) = args.first() {
+    if args.len() == 1 && args[0] == LOOK {
+        let _ = ONLY_LOOKS.set(());
+    } else if let Some(option) = args.first() {
         // Never the whole workspace in place of one project's history.
         let id = args.get(1).filter(|id| option == HISTORY_OF && !id.trim().is_empty());
         let Some(id) = id else {
-            eprintln!("orchestra mcp [{HISTORY_OF} <project id>]");
+            eprintln!("orchestra mcp [{HISTORY_OF} <project id> | {LOOK}]");
             return 2;
         };
         let _ = ONLY_HISTORY.set(id.clone());
@@ -160,6 +193,10 @@ fn handle(msg: &Value) -> Option<Value> {
     let id = id?;
     let only = ONLY_HISTORY.get();
     if let Some(result) = only.and_then(|p| history_only(p, method, &params)) {
+        return Some(reply(id, result));
+    }
+    let look = ONLY_LOOKS.get();
+    if let Some(result) = look.and_then(|()| looks_only(method, &params)) {
         return Some(reply(id, result));
     }
     let result: Result<Value, (i64, String)> = match method {
@@ -3068,6 +3105,23 @@ mod tests {
         assert!(history_only(&site, "ping", &json!({})).is_none());
         assert_eq!(run(&["--autre".into()]), 2);
         assert_eq!(run(&[HISTORY_OF.into()]), 2);
+    }
+
+    /// A question from the bubble reads the space and can't write in it.
+    #[test]
+    fn a_question_on_the_space_only_looks() {
+        let names = tool_names();
+        assert!(LOOKS.iter().all(|l| names.iter().any(|n| n == l)));
+        let list = looks_only("tools/list", &json!({})).unwrap().unwrap();
+        assert_eq!(list["tools"].as_array().unwrap().len(), LOOKS.len());
+        for name in &names {
+            let refused = looks_only("tools/call", &json!({"name": name, "arguments": {}})).is_some();
+            assert_eq!(refused, !LOOKS.contains(&name.as_str()), "{name}");
+            let writes = ["create", "update", "add", "append", "replace", "delete", "trash", "restore", "link", "post"];
+            assert!(refused || !writes.iter().any(|w| name.starts_with(w)), "{name}");
+        }
+        assert!(looks_only("tools/call", &json!({})).is_some());
+        assert_eq!(run(&[LOOK.into(), "x".into()]), 2);
     }
 
     /// A session Orchestra started finds the history of its project without naming it, and is

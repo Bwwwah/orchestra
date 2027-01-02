@@ -212,6 +212,7 @@ pub fn reply(
 fn request<'a>(folder: &'a str, prompt: &'a str, q: &Question<'a>) -> Request<'a> {
     Request {
         denied_tools: "Bash,Edit,Write,NotebookEdit,mcp__orchestra",
+        looks: true,
         images: q.images,
         max_turns: turns(q.images),
         limit: QUESTION_LIMIT,

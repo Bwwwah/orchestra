@@ -189,6 +189,8 @@ impl Here {
     }
 }
 
+type Reply = std::sync::Arc<std::sync::Mutex<Option<Result<crate::sync::QuestionReply, String>>>>;
+
 /// The bubble's state.
 #[derive(Default)]
 pub struct Bubble {
@@ -196,6 +198,11 @@ pub struct Bubble {
     draft: String,
     /// The question asked and its answer, in the same way as the palette's.
     ask: search::Ask,
+    /// The answer on its way, filled by the background thread.
+    reply: Reply,
+    /// The project's conversation the question and its answer are kept in, by its id; empty:
+    /// asked about no project.
+    chat: String,
     /// Where the question was asked: shown over the answer, and where it can be shared.
     asked: Option<Here>,
     /// An answer arrived while the panel was closed.
@@ -523,8 +530,13 @@ impl NotesApp {
     pub(super) fn ai_bubble(&mut self, ctx: &egui::Context, room: egui::Rect) -> bool {
         // Take a finished answer in, even with the panel closed.
         if self.bubble.ask.running {
-            if let Some(r) = self.bubble.ask.result.lock_or_recover().take() {
-                self.bubble.ask.answer = Some(r);
+            let got = self.bubble.reply.lock_or_recover().take();
+            if let Some(r) = got {
+                if let Ok(r) = &r {
+                    self.bubble_keep(r);
+                }
+                let shown = r.map(|r| (r.answer, r.tool.label().to_string()));
+                self.bubble.ask.answer = Some(shown);
                 self.bubble.ask.running = false;
                 self.bubble.unread = !self.bubble.open;
             } else {
@@ -886,7 +898,8 @@ impl NotesApp {
         {
             self.bubble.open = false;
             let typed = std::mem::take(&mut self.bubble.draft);
-            self.open_ask_tab_with(pid, &typed);
+            let chat = self.bubble.chat.clone();
+            self.open_ask_tab_with(pid, &chat, &typed);
         }
         if let Some(t) = out.terminal {
             self.bubble.open = false;
@@ -895,6 +908,7 @@ impl NotesApp {
         if out.again {
             self.bubble.ask.answer = None;
             self.bubble.asked = None;
+            self.bubble.chat.clear();
             self.bubble.focus = true;
         }
         if out.plug {
@@ -929,6 +943,17 @@ impl NotesApp {
         }
     }
 
+    /// Keeps the question and its answer among the conversations of the project it was asked
+    /// about, to go on with it there.
+    fn bubble_keep(&mut self, r: &crate::sync::QuestionReply) {
+        let asked = self.bubble.asked.as_ref().and_then(|h| h.project.clone());
+        // Gone, or of a space left since.
+        let Some(pid) = asked.filter(|p| self.ws.project_of(p).is_some()) else {
+            return;
+        };
+        self.bubble.chat = self.keep_quick(&pid, &self.bubble.ask.question.clone(), r.clone());
+    }
+
     /// Sends question `q`, asked on screen `here`, to the AI.
     fn bubble_ask(&mut self, ctx: &egui::Context, q: String, here: Here) {
         let ai = self.ask_ai_name();
@@ -943,20 +968,14 @@ impl NotesApp {
         b.ask.running = true;
         b.ask.answer = None;
         b.asked = Some(here);
+        b.chat.clear();
         b.shared = false;
         // A new slot: an answer still on its way for an older question is dropped.
-        b.ask.result = Default::default();
-        let (slot, c) = (b.ask.result.clone(), ctx.clone());
+        b.reply = Default::default();
+        let (slot, c) = (b.reply.clone(), ctx.clone());
         let prefer = search::ask_tool(ai);
         std::thread::spawn(move || {
-            let r = crate::sync::ask(
-                &folder,
-                prompt,
-                "mcp__orchestra,Read,Glob,Grep,WebSearch,WebFetch",
-                20,
-                prefer,
-            )
-            .map(|(a, tool)| (a, tool.label().to_string()));
+            let r = crate::sync::ask_quick(&folder, &prompt, prefer);
             *slot.lock_or_recover() = Some(r);
             c.request_repaint();
         });
