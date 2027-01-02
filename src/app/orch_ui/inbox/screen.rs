@@ -1,6 +1,6 @@
-//! The inbox: the messages in a list on the left,
-//! filtered by kind (Tout, Questions, Fins de session, Rapports, Erreurs), each with its kind
-//! in colour and a dot while unread; on the right, the one chosen. A question shows the
+//! The inbox: the messages in a list on the left, in two parts, « À traiter » (what waits for
+//! something the person does, `attention`) and « Activité » (everything else), each message
+//! with its kind in colour; on the right, the one chosen. A question shows the
 //! responder's analysis, one row per option with the recommended one marked, a field to
 //! answer, « Envoyer », « En faire un débat » and « Plus tard »; any other message its key
 //! facts and what can be done with it. On a narrow window the list fills the screen and the
@@ -12,6 +12,7 @@ use super::*;
 use crate::app::parts::kit;
 use crate::app::skills_ui::{NewsAsked, news};
 use crate::app::style::{palette, typo};
+use crate::attention::{Rule, Why};
 use crate::debate::start;
 use crate::model::{InboxMsg, RunRecord};
 
@@ -30,65 +31,55 @@ const HEAD_ONE_ROW_W: f32 = 560.0;
 /// The kind's stripe on the left of a row.
 const STRIPE_W: f32 = 3.0;
 
-/// The list's filters.
+/// The two lists.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub(in crate::app) enum Filter {
+pub(in crate::app) enum Shown {
+    /// « À traiter »: what waits for something the person does (`attention`).
     #[default]
-    All,
-    Questions,
-    Ends,
-    Reports,
-    Errors,
+    Todo,
+    /// « Activité »: everything else.
+    Activity,
 }
 
-impl Filter {
-    const ALL: [Filter; 5] = [
-        Filter::All,
-        Filter::Questions,
-        Filter::Ends,
-        Filter::Reports,
-        Filter::Errors,
-    ];
+impl Shown {
+    const ALL: [Shown; 2] = [Shown::Todo, Shown::Activity];
 
     fn label(self) -> &'static str {
         match self {
-            Filter::All => crate::tr!("Tout", "All"),
-            Filter::Questions => crate::tr!("Questions", "Questions"),
-            Filter::Ends => crate::tr!("Fins de session", "Session ends"),
-            Filter::Reports => crate::tr!("Rapports", "Reports"),
-            Filter::Errors => crate::tr!("Erreurs", "Errors"),
+            Shown::Todo => crate::tr!("À traiter", "To deal with"),
+            Shown::Activity => crate::tr!("Activité", "Activity"),
         }
     }
 
-    /// What the list says when the filter keeps nothing.
+    /// What the list says when it is empty.
     fn empty(self) -> &'static str {
         match self {
-            Filter::All => crate::tr!("Rien pour l'instant.", "Nothing yet."),
-            Filter::Questions => crate::tr!("Aucune question des IA.", "No question from the AIs."),
-            Filter::Ends => crate::tr!("Aucune fin de session.", "No session end."),
-            Filter::Reports => crate::tr!("Aucun rapport.", "No report."),
-            Filter::Errors => crate::tr!("Aucune erreur.", "No error."),
-        }
-    }
-
-    pub(in crate::app) fn keeps(self, m: &InboxMsg) -> bool {
-        match self {
-            Filter::All => true,
-            Filter::Questions => m.kind == "question",
-            Filter::Ends => m.kind == "fin",
-            Filter::Reports => m.kind == "rapport",
-            Filter::Errors => m.kind == "erreur",
+            Shown::Todo => crate::tr!("Rien n'attend ta réponse.", "Nothing waits for your answer."),
+            Shown::Activity => crate::tr!("Rien pour l'instant.", "Nothing yet."),
         }
     }
 }
 
-/// The messages `f` lists (indices in `inbox`), newest first; the questions still with the
-/// responder are not the person's yet.
-pub(in crate::app) fn listed(inbox: &[InboxMsg], f: Filter) -> Vec<usize> {
+/// The messages of the list `tab` (indices in `inbox`), newest first; `waiting`: those « À
+/// traiter ». The one `held`, just dealt with, stays there while it is shown: its « Annuler »
+/// is on it. The questions still with the responder are not the person's yet.
+pub(in crate::app) fn listed(
+    inbox: &[InboxMsg],
+    waiting: &[(usize, Why)],
+    tab: Shown,
+    held: Option<&str>,
+) -> Vec<usize> {
+    let waits = |i: usize| waiting.iter().any(|(k, _)| *k == i);
+    let todo = |i: usize| waits(i) || held == Some(inbox[i].id.as_str());
     (0..inbox.len())
         .rev()
-        .filter(|&i| !inbox[i].being_sorted() && f.keeps(&inbox[i]))
+        .filter(|&i| !inbox[i].being_sorted() && todo(i) == (tab == Shown::Todo))
         .collect()
+}
+
+/// Whether « Vider l'activité » takes `m`: not an answer no AI has received yet.
+fn clearable(m: &InboxMsg) -> bool {
+    m.kind != "question" || m.project.is_empty() || m.answer_seen()
 }
 
 /// The message shown on the right: the one chosen (`id`) while the list holds it, else the
@@ -121,6 +112,12 @@ fn moved(listed: &[usize], i: usize, step: isize) -> Option<usize> {
     let pos = listed.iter().position(|&k| k == i)? as isize;
     let to = (pos + step).clamp(0, listed.len() as isize - 1);
     listed.get(to as usize).copied()
+}
+
+/// The message that takes the place of `i` when it leaves the list: below it, else above.
+fn beside(listed: &[usize], i: usize) -> Option<usize> {
+    let other = |step| moved(listed, i, step).filter(|&k| k != i);
+    other(1).or_else(|| other(-1))
 }
 
 /// A message's kind: its colour and its name.
@@ -231,11 +228,21 @@ fn narrow_key() -> egui::Id {
     egui::Id::unique("inbox-narrow-detail")
 }
 
-/// Opens message `id` in the inbox, whatever the filter (the ⌘K palette).
+/// The message just dealt with in « À traiter », kept there while it is shown.
+fn held_key() -> egui::Id {
+    egui::Id::unique("inbox-held")
+}
+
+/// Set to open the list that holds the message chosen.
+fn find_key() -> egui::Id {
+    egui::Id::unique("inbox-find")
+}
+
+/// Opens message `id` in the inbox, in the list that holds it (the ⌘K palette).
 pub(in crate::app) fn show_message(ctx: &egui::Context, id: &str) {
     ctx.data_mut(|d| {
         d.insert_temp(selected_key(), id.to_string());
-        d.insert_temp(tab_key(), Filter::All);
+        d.insert_temp(find_key(), true);
         d.insert_temp(narrow_key(), true);
     });
 }
@@ -253,7 +260,8 @@ enum Do {
     /// Its page, or its project's.
     Open(usize),
     OpenProject(String),
-    Unread(usize),
+    /// « C'est réglé » (true), or « Remettre à traiter ».
+    Settle(usize, bool),
     Remove(usize),
     Unblock(Unblock),
     Run(String, &'static str),
@@ -265,8 +273,8 @@ enum Do {
     Ask(usize, asks::Asked),
     /// A button of a message about mockups: its project, their step.
     Mockups(String, String, crate::app::mockup_choice::Asked),
-    AllRead,
-    ClearAll,
+    /// « Vider l'activité ».
+    ClearActivity,
 }
 
 impl NotesApp {
@@ -276,12 +284,17 @@ impl NotesApp {
         ui.painter().rect_filled(full, 0.0, palette::BG);
         let t = tone(true);
         let ctx = ui.ctx().clone();
-        // Sent here to answer (« Répondre » elsewhere picks the old inbox's « À répondre »).
+        let waiting = self.inbox_waiting();
+        // Sent here to answer (« Répondre » elsewhere): on the latest question.
         if ctx.data(|d| d.get_temp::<u8>(inbox_filter_id())) == Some(1) {
-            ctx.data_mut(|d| {
-                d.insert_temp(inbox_filter_id(), 0u8);
-                d.insert_temp(tab_key(), Filter::Questions);
-            });
+            ctx.data_mut(|d| d.insert_temp(inbox_filter_id(), 0u8));
+            self.to_question(&ctx, &waiting);
+        }
+        if ctx.data_mut(|d| d.remove_temp::<bool>(find_key())).is_some() {
+            let id: Option<String> = ctx.data(|d| d.get_temp(selected_key()));
+            let todo = waiting.iter().any(|(i, _)| Some(&self.ws.inbox[*i].id) == id.as_ref());
+            let tab = if todo { Shown::Todo } else { Shown::Activity };
+            ctx.data_mut(|d| d.insert_temp(tab_key(), tab));
         }
         let margin = if full.width() < 600.0 { 16.0 } else { PAD };
         let inner = egui::Rect::from_min_max(
@@ -290,9 +303,15 @@ impl NotesApp {
         );
         let mut todo: Option<Do> = None;
         let mut head = pane(ui, inner);
-        let mut tab: Filter = ctx.data(|d| d.get_temp(tab_key())).unwrap_or_default();
-        self.inbox_head(&mut head, &t, actions, &mut tab, &mut todo);
-        ctx.data_mut(|d| d.insert_temp(tab_key(), tab));
+        let mut tab: Shown = ctx.data(|d| d.get_temp(tab_key())).unwrap_or_default();
+        let before = tab;
+        self.inbox_head(&mut head, &t, actions, &mut tab, waiting.len(), &mut todo);
+        ctx.data_mut(|d| {
+            d.insert_temp(tab_key(), tab);
+            if tab != before {
+                d.remove_temp::<String>(held_key());
+            }
+        });
         let body = egui::Rect::from_min_max(
             egui::pos2(inner.left(), head.min_rect().bottom() + 12.0),
             inner.max,
@@ -300,8 +319,9 @@ impl NotesApp {
         if body.height() < 40.0 {
             return;
         }
-        let list = listed(&self.ws.inbox, tab);
         let picked: Option<String> = ctx.data(|d| d.get_temp(selected_key()));
+        let held: Option<String> = ctx.data(|d| d.get_temp(held_key()));
+        let list = listed(&self.ws.inbox, &waiting, tab, held.as_deref());
         let current = chosen(&self.ws.inbox, &list, picked.as_deref());
         let wide = body.width() >= TWO_PANES_W;
         let alone =
@@ -326,7 +346,7 @@ impl NotesApp {
         };
         if let Some(r) = list_rect {
             let mut p = pane(ui, r);
-            if let Some(d) = self.inbox_list(&mut p, &list, current) {
+            if let Some(d) = self.inbox_list(&mut p, &list, current, tab) {
                 todo = Some(d);
             }
         }
@@ -334,7 +354,8 @@ impl NotesApp {
             self.look_at_security(&ctx, i);
             self.look_at_asks(&ctx, i);
             let mut p = pane(ui, r);
-            if let Some(d) = self.inbox_detail(&mut p, i, !wide, &t) {
+            let why = waiting.iter().find(|(k, _)| *k == i).map(|(_, w)| *w);
+            if let Some(d) = self.inbox_detail(&mut p, i, why, !wide, &t) {
                 todo = Some(d);
             }
         } else if let Some(r) = detail_rect {
@@ -378,32 +399,34 @@ impl NotesApp {
         }
     }
 
-    /// The title, what waits in a few words, the buttons for every message, the copies left
-    /// without a message, the reports to condense, and the filters.
+    /// The title, « Vider l'activité » on that list, the copies left without a message, the
+    /// reports to condense, and the two lists; `waiting`: how many messages wait.
     fn inbox_head(
         &mut self,
         ui: &mut egui::Ui,
         t: &Tone,
         actions: &mut Vec<Action>,
-        tab: &mut Filter,
+        tab: &mut Shown,
+        waiting: usize,
         todo: &mut Option<Do>,
     ) {
         ui.spacing_mut().item_spacing.y = 8.0;
         let title = RichText::new(crate::tr!("Boîte de réception", "Inbox"))
             .font(typo::title(typo::SCREEN_TITLE))
             .color(palette::TEXT);
-        let unread = self.ws.unread();
-        let empty = self.ws.inbox.is_empty();
+        let waits = self.inbox_waiting();
+        let activity = listed(&self.ws.inbox, &waits, Shown::Activity, None);
+        let clear = *tab == Shown::Activity && activity.iter().any(|i| clearable(&self.ws.inbox[*i]));
         let buttons = |ui: &mut egui::Ui, todo: &mut Option<Do>| {
-            // « Tout supprimer »: a second click confirms, nothing goes on one slip.
+            // « Vider l'activité »: a second click confirms, nothing goes on one slip.
             let confirm_id = egui::Id::unique("inbox-clear-confirm");
             let confirming = ui.data(|d| d.get_temp::<bool>(confirm_id)).unwrap_or(false);
-            if !empty {
+            if clear {
                 if confirming {
                     if kit::button(ui, crate::tr!("Annuler", "Cancel"), false).clicked() {
                         ui.data_mut(|d| d.insert_temp(confirm_id, false));
                     }
-                    let sure = crate::tr!("Confirmer : tout supprimer", "Confirm: delete all");
+                    let sure = crate::tr!("Confirmer : vider l'activité", "Confirm: clear the activity");
                     let r = ui.add(
                         egui::Button::new(
                             RichText::new(sure)
@@ -419,25 +442,14 @@ impl NotesApp {
                         .min_size(egui::vec2(0.0, kit::BUTTON_H)),
                     );
                     if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                        *todo = Some(Do::ClearAll);
+                        *todo = Some(Do::ClearActivity);
                         ui.data_mut(|d| d.insert_temp(confirm_id, false));
                     }
-                } else if kit::button(ui, crate::tr!("Tout supprimer", "Delete all"), false)
+                } else if kit::button(ui, crate::tr!("Vider l'activité", "Clear the activity"), false)
                     .clicked()
                 {
                     ui.data_mut(|d| d.insert_temp(confirm_id, true));
                 }
-            }
-            if !confirming
-                && unread > 0
-                && kit::button(
-                    ui,
-                    crate::tr!("Tout marquer comme lu", "Mark all as read"),
-                    false,
-                )
-                .clicked()
-            {
-                *todo = Some(Do::AllRead);
             }
         };
         if ui.available_width() >= HEAD_ONE_ROW_W {
@@ -451,51 +463,18 @@ impl NotesApp {
             ui.add(egui::Label::new(title).wrap());
             ui.horizontal(|ui| buttons(ui, todo));
         }
-        let waiting = self
-            .ws
-            .inbox
-            .iter()
-            .filter(|m| m.waits_for_person())
-            .count();
-        let glance = match (unread, waiting) {
-            (0, 0) => crate::tr!(
-                "Tout est lu, aucune question ne t'attend.",
-                "All read, no question waiting for you."
-            )
-            .to_string(),
-            (u, 0) => crate::trf!("{u} non lu(s)", "{u} unread"),
-            (0, w) => crate::trf!(
-                "{w} question(s) t'attendent",
-                "{w} question(s) waiting for you"
-            ),
-            (u, w) => crate::trf!(
-                "{u} non lu(s) · {w} question(s) t'attendent",
-                "{u} unread · {w} question(s) waiting for you"
-            ),
-        };
-        ui.label(
-            RichText::new(glance)
-                .font(typo::text(13.0))
-                .color(palette::TEXT_SECOND),
-        );
         ui.add_space(4.0);
         // Work left in copies whose end message was deleted: nowhere else to deal with it.
         self.orphans_card(ui, t, actions);
         // Too many days of reports: said here, where they arrive.
         self.old_reports_notice(ui, t, actions);
-        let counts: Vec<String> = Filter::ALL
-            .iter()
-            .map(|f| listed(&self.ws.inbox, *f).len().to_string())
-            .collect();
-        let items: Vec<kit::Tab<'_, Filter>> = Filter::ALL
-            .iter()
-            .zip(&counts)
-            .map(|(f, n)| kit::Tab {
-                value: *f,
-                label: f.label(),
-                count: (n != "0").then_some(n.as_str()),
-            })
-            .collect();
+        // Only what waits is counted.
+        let n = waiting.to_string();
+        let items = Shown::ALL.map(|value| kit::Tab {
+            value,
+            label: value.label(),
+            count: (value == Shown::Todo && waiting > 0).then_some(n.as_str()),
+        });
         let r = egui::ScrollArea::horizontal()
             .id_salt("inbox-tabs")
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
@@ -504,11 +483,16 @@ impl NotesApp {
         super::super::tutorial::mark(ui, "inbox:filters", r.rect);
     }
 
-    /// The messages of the filter, newest first under their day; `current` is the one shown.
-    fn inbox_list(&self, ui: &mut egui::Ui, list: &[usize], current: Option<usize>) -> Option<Do> {
+    /// The messages of the list `tab`, newest first under their day; `current` is the one shown.
+    fn inbox_list(
+        &self,
+        ui: &mut egui::Ui,
+        list: &[usize],
+        current: Option<usize>,
+        tab: Shown,
+    ) -> Option<Do> {
         let rect = ui.max_rect();
         card_fill(ui, rect);
-        let tab: Filter = ui.data(|d| d.get_temp(tab_key())).unwrap_or_default();
         let (now, offset) = (crate::model::now_ms(), auto::local_offset_ms());
         let mut todo = None;
         egui::ScrollArea::vertical()
@@ -549,11 +533,9 @@ impl NotesApp {
                                 ui.add_space(4.0);
                             }
                             let project = self.project_name(m);
-                            // The unread dot, unlike the counters elsewhere, stays the whole visit:
-                            // the list is where the person sorts what they read (all is read on
-                            // leaving, as before).
-                            let r =
-                                list_row(ui, m, project.as_deref(), current == Some(i), !m.read);
+                            // No dot in the activity: nothing there waits to be read.
+                            let fresh = tab == Shown::Todo && !m.read;
+                            let r = list_row(ui, m, project.as_deref(), current == Some(i), fresh);
                             if k == 0 {
                                 super::super::tutorial::mark(ui, "inbox:message", r.rect);
                             }
@@ -573,8 +555,16 @@ impl NotesApp {
             .flatten()
     }
 
-    /// Message `i`, whole, in its card. `back`: a narrow window, with a way back to the list.
-    fn inbox_detail(&self, ui: &mut egui::Ui, i: usize, back: bool, t: &Tone) -> Option<Do> {
+    /// Message `i`, whole, in its card. `why`: what it waits for. `back`: a narrow window, with
+    /// a way back to the list.
+    fn inbox_detail(
+        &self,
+        ui: &mut egui::Ui,
+        i: usize,
+        why: Option<Why>,
+        back: bool,
+        t: &Tone,
+    ) -> Option<Do> {
         let rect = ui.max_rect();
         card_fill(ui, rect);
         let m = &self.ws.inbox[i];
@@ -604,6 +594,16 @@ impl NotesApp {
                 .find(|(id, _)| *id == r.id)
                 .map(|(_, a)| a)
         });
+        // « C'est réglé », for what nothing else tells; « Remettre à traiter » after it.
+        let settle = match why {
+            Some(w) => m.settled_by_hand(w).then_some(true),
+            None if m.settled_at > 0 => {
+                let open = InboxMsg { settled_at: 0, ..m.clone() };
+                let again = Rule::new(&self.ws, &self.inbox_live()).why(&open);
+                again.is_some_and(|w| m.settled_by_hand(w)).then_some(false)
+            }
+            None => None,
+        };
         let mut todo = None;
         egui::ScrollArea::vertical()
             .id_salt(("inbox-detail", &m.id))
@@ -703,14 +703,15 @@ impl NotesApp {
                                 {
                                     todo = Some(Do::Open(i));
                                 }
-                                if kit::button(
-                                    ui,
-                                    crate::tr!("Marquer comme non lu", "Mark as unread"),
-                                    false,
-                                )
-                                .clicked()
-                                {
-                                    todo = Some(Do::Unread(i));
+                                if let Some(done) = settle {
+                                    let said = if done {
+                                        crate::tr!("C'est réglé", "It's settled")
+                                    } else {
+                                        crate::tr!("Remettre à traiter", "Put back to deal with")
+                                    };
+                                    if kit::button(ui, said, false).clicked() {
+                                        todo = Some(Do::Settle(i, done));
+                                    }
                                 }
                             });
                             // Before « Fusionner »: the screen made, beside its mockup.
@@ -733,17 +734,46 @@ impl NotesApp {
         todo
     }
 
+    /// Shows the latest question that waits, in « À traiter ».
+    fn to_question(&self, ctx: &egui::Context, waiting: &[(usize, Why)]) {
+        let last = waiting.iter().rev().find(|(_, w)| *w == Why::Question);
+        ctx.data_mut(|d| {
+            d.insert_temp(tab_key(), Shown::Todo);
+            if let Some((i, _)) = last {
+                d.insert_temp(selected_key(), self.ws.inbox[*i].id.clone());
+            }
+        });
+    }
+
     /// Does what the screen asked for.
     fn inbox_do(&mut self, ui: &mut egui::Ui, d: Do, list: &[usize], actions: &mut Vec<Action>) {
         let ctx = ui.ctx().clone();
         let select = |ctx: &egui::Context, id: &str| {
             ctx.data_mut(|d| d.insert_temp(selected_key(), id.to_string()))
         };
+        // Dealt with, the message stays in the list while it is shown.
+        let held = match &d {
+            Do::Security(i, _) | Do::Ask(i, _) => Some(*i),
+            Do::Mockups(..) | Do::Run(..) => {
+                let id: Option<String> = ctx.data(|d| d.get_temp(selected_key()));
+                chosen(&self.ws.inbox, list, id.as_deref())
+            }
+            _ => None,
+        };
+        let in_todo = ctx.data(|d| d.get_temp::<Shown>(tab_key())).unwrap_or_default() == Shown::Todo;
+        if let Some(i) = held.filter(|_| in_todo) {
+            let id = self.ws.inbox[i].id.clone();
+            select(&ctx, &id);
+            ctx.data_mut(|d| d.insert_temp(held_key(), id));
+        }
         match d {
             Do::Select(i) => {
                 let m = &mut self.ws.inbox[i];
                 select(&ctx, &m.id);
-                ctx.data_mut(|d| d.insert_temp(narrow_key(), true));
+                ctx.data_mut(|d| {
+                    d.insert_temp(narrow_key(), true);
+                    d.remove_temp::<String>(held_key());
+                });
                 if !m.read {
                     m.read = true;
                     self.dirty_since.get_or_insert_with(Instant::now);
@@ -790,16 +820,22 @@ impl NotesApp {
                 self.dirty_since.get_or_insert_with(Instant::now);
             }
             Do::OpenProject(p) => actions.push(Action::Open(p)),
-            Do::Unread(i) => {
-                self.ws.inbox[i].read = false;
+            Do::Settle(i, done) => {
+                // It goes to the other list: the one below takes its place.
+                if let Some(k) = beside(list, i) {
+                    select(&ctx, &self.ws.inbox[k].id);
+                }
+                let m = &mut self.ws.inbox[i];
+                if done {
+                    m.settle(crate::model::now_ms());
+                } else {
+                    m.settled_at = 0;
+                }
                 self.dirty_since.get_or_insert_with(Instant::now);
             }
             Do::Remove(i) => {
                 // The one below takes its place.
-                if let Some(k) = moved(list, i, 1)
-                    .filter(|&k| k != i)
-                    .or_else(|| moved(list, i, -1))
-                {
+                if let Some(k) = beside(list, i) {
                     select(&ctx, &self.ws.inbox[k].id);
                 }
                 let m = self.ws.inbox.remove(i);
@@ -807,10 +843,8 @@ impl NotesApp {
                 self.dirty_since.get_or_insert_with(Instant::now);
             }
             Do::Unblock(Unblock::Answer) => {
-                ctx.data_mut(|d| d.insert_temp(tab_key(), Filter::Questions));
-                if let Some(m) = self.ws.inbox.iter().rev().find(|m| m.waits_for_person()) {
-                    select(&ctx, &m.id);
-                }
+                let waiting = self.inbox_waiting();
+                self.to_question(&ctx, &waiting);
             }
             Do::Unblock(Unblock::Terminal(id)) => {
                 self.orch.watching = Some(id);
@@ -831,16 +865,14 @@ impl NotesApp {
             Do::Mockups(project, step, asked) => {
                 self.mockup_asked(&ctx, &project, &step, asked, actions);
             }
-            Do::AllRead => {
-                for m in self.ws.inbox.iter_mut() {
-                    m.read = true;
-                }
-                self.dirty_since.get_or_insert_with(Instant::now);
-            }
-            Do::ClearAll => {
-                let n = self.ws.inbox.len();
-                for m in self.ws.inbox.drain(..) {
-                    self.inbox_removed.insert(m.id);
+            Do::ClearActivity => {
+                let waiting = self.inbox_waiting();
+                let mut gone = listed(&self.ws.inbox, &waiting, Shown::Activity, None);
+                gone.retain(|i| clearable(&self.ws.inbox[*i]));
+                let n = gone.len();
+                // Newest first: those left to remove keep their place.
+                for i in gone {
+                    self.inbox_removed.insert(self.ws.inbox.remove(i).id);
                 }
                 self.dirty_since.get_or_insert_with(Instant::now);
                 self.ack(crate::trf!(
@@ -1482,28 +1514,39 @@ mod tests {
     }
 
     #[test]
-    fn each_filter_lists_its_kind_newest_first_without_the_questions_being_sorted() {
+    fn what_waits_is_apart_from_the_activity_newest_first() {
         let ib = inbox();
-        assert_eq!(
-            ids(&ib, &listed(&ib, Filter::All)),
-            ["m1", "e1", "r1", "q2", "f1", "q1"]
-        );
-        assert_eq!(ids(&ib, &listed(&ib, Filter::Questions)), ["q2", "q1"]);
-        assert_eq!(ids(&ib, &listed(&ib, Filter::Ends)), ["f1"]);
-        assert_eq!(ids(&ib, &listed(&ib, Filter::Reports)), ["r1"]);
-        assert_eq!(ids(&ib, &listed(&ib, Filter::Errors)), ["e1"]);
+        let w = [(0, Why::Question), (5, Why::Failure)];
+        assert_eq!(ids(&ib, &listed(&ib, &w, Shown::Todo, None)), ["e1", "q1"]);
+        // A question still with the responder is in neither.
+        let activity = listed(&ib, &w, Shown::Activity, None);
+        assert_eq!(ids(&ib, &activity), ["m1", "r1", "q2", "f1"]);
+        // Just dealt with, and still shown.
+        assert_eq!(ids(&ib, &listed(&ib, &w[..1], Shown::Todo, Some("e1"))), ["e1", "q1"]);
+        let activity = listed(&ib, &w[..1], Shown::Activity, Some("e1"));
+        assert_eq!(ids(&ib, &activity), ["m1", "r1", "q2", "f1"]);
+    }
+
+    #[test]
+    fn clearing_the_activity_keeps_an_answer_no_ai_has_received() {
+        let mut m = msg("q", "question", 1);
+        (m.project, m.answer, m.answered_at) = ("p".into(), "Oui".into(), 5);
+        assert!(!clearable(&m));
+        m.seen_at = 6;
+        assert!(clearable(&m));
+        assert!(clearable(&msg("f", "fin", 1)));
     }
 
     #[test]
     fn the_message_shown_is_the_one_chosen_while_listed_else_the_first() {
         let ib = inbox();
-        let all = listed(&ib, Filter::All);
+        let all: Vec<usize> = (0..ib.len()).rev().filter(|i| !ib[*i].being_sorted()).collect();
         assert_eq!(
             chosen(&ib, &all, Some("f1")).map(|i| ib[i].id.as_str()),
             Some("f1")
         );
-        // Not under this filter any more: the list's first.
-        let errors = listed(&ib, Filter::Errors);
+        // Not in this list any more: its first.
+        let errors = [5];
         assert_eq!(
             chosen(&ib, &errors, Some("f1")).map(|i| ib[i].id.as_str()),
             Some("e1")
@@ -1519,15 +1562,15 @@ mod tests {
     fn later_goes_to_the_next_question_waiting_else_to_the_next_message() {
         let mut ib = inbox();
         ib.push(msg("q3", "question", 8));
-        let all = listed(&ib, Filter::All);
+        let all: Vec<usize> = (0..ib.len()).rev().filter(|i| !ib[*i].being_sorted()).collect();
         let pos = |id: &str| ib.iter().position(|m| m.id == id).unwrap();
         // From the newest question, down to the other one waiting (q2 is answered).
         assert_eq!(after_later(&ib, &all, pos("q3")), Some(pos("q1")));
         // From the last one, back up to the one waiting above.
         assert_eq!(after_later(&ib, &all, pos("q1")), Some(pos("q3")));
         // Nothing else waits: the message below, else above.
-        let qs = listed(&ib[..7], Filter::All);
-        assert_eq!(after_later(&ib[..7], &qs, pos("q1")), Some(pos("f1")));
+        let qs = &all[1..];
+        assert_eq!(after_later(&ib[..7], qs, pos("q1")), Some(pos("f1")));
         assert_eq!(after_later(&ib, &[pos("q1")], pos("q1")), None);
     }
 
@@ -1545,6 +1588,10 @@ mod tests {
         assert_eq!(moved(&[4, 2, 0], 4, 1), Some(2));
         assert_eq!(moved(&[4, 2, 0], 0, 1), Some(0));
         assert_eq!(moved(&[4, 2, 0], 7, 1), None);
+        // One that leaves the list gives its place to the one below, else above.
+        assert_eq!(beside(&[4, 2, 0], 2), Some(0));
+        assert_eq!(beside(&[4, 2, 0], 0), Some(2));
+        assert_eq!(beside(&[4], 4), None);
     }
 
     #[test]

@@ -90,7 +90,11 @@ impl NotesApp {
             .inbox
             .iter_mut()
             .rev()
-            .find(|m| !m.read && m.kind == kind && m.title == title && m.text == body)
+            .find(|m| {
+                // An error read but not settled is still « À traiter ».
+                let here = !m.read || (kind == "erreur" && m.settled_at == 0);
+                here && m.kind == kind && m.title == title && m.text == body
+            })
         {
             fresh = now.saturating_sub(m.at) >= 60_000;
             m.at = now;

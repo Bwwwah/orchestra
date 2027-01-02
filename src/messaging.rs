@@ -7,6 +7,7 @@
 //! standard input: the token (part of Telegram's address) never shows on a command line.
 //! Nothing the bot sends holds a secret, a full path or a file's content (`safe_text`).
 
+use crate::attention::Why;
 use crate::model::InboxMsg;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
@@ -145,31 +146,52 @@ pub fn linked_text() -> String {
     .to_string()
 }
 
-/// The inbox messages to send through the bot: the AIs' questions that wait for the person
-/// and the ends of sessions, come since the bot was switched on (`since`), not read yet in
-/// Orchestra, and never sent before. Oldest first.
-pub fn to_send(inbox: &[InboxMsg], since: u64) -> Vec<&InboxMsg> {
-    inbox
-        .iter()
-        .filter(|m| m.at >= since && !m.read && !m.sent_to_bot)
-        .filter(|m| m.waits_for_person() || m.kind == "fin")
+/// The inbox messages to send through the bot: those « À traiter » (`waiting`, by their place
+/// in `inbox`), come since the bot was switched on (`since`), not read yet in Orchestra, and
+/// never sent before. Oldest first.
+pub fn to_send<'a>(
+    inbox: &'a [InboxMsg],
+    waiting: &[(usize, Why)],
+    since: u64,
+) -> Vec<(&'a InboxMsg, Why)> {
+    let all = waiting.iter().filter_map(|(i, why)| Some((inbox.get(*i)?, *why)));
+    all.filter(|(m, _)| m.at >= since && !m.read && !m.sent_to_bot)
         .collect()
 }
 
+/// How the bot's message about something « À traiter » starts.
+fn head(why: Why) -> &'static str {
+    match why {
+        Why::Question => crate::tr!("❓ Question d'une IA", "❓ Question from an AI"),
+        Why::Mockup => crate::tr!("🎨 Maquette à choisir", "🎨 Mockup to choose"),
+        Why::Approval => crate::tr!("🔐 Une IA attend ton accord", "🔐 An AI waits for your approval"),
+        Why::Security => crate::tr!("🔐 Sécurité : à regarder", "🔐 Security: to look at"),
+        Why::Failure => crate::tr!("⚠️ Échec à régler", "⚠️ Failure to settle"),
+        Why::SentBack => crate::tr!("↩️ Travail renvoyé", "↩️ Work sent back"),
+        Why::Merge => crate::tr!("✅ Travail à relire et fusionner", "✅ Work to read and merge"),
+        Why::Skill => crate::tr!("🧩 Skill à autoriser", "🧩 Skill to allow"),
+    }
+}
+
 /// What the bot writes for `m`, in plain text (`project`: its project's title, if any),
-/// cut to what both services take in one message.
-pub fn message_text(m: &InboxMsg, project: &str) -> String {
-    let head = if m.kind == "question" {
-        crate::tr!("❓ Question d'une IA", "❓ Question from an AI")
-    } else {
-        crate::tr!("✅ Session terminée", "✅ Session finished")
-    };
-    let mut out = head.to_string();
+/// cut to what both services take in one message. An error's text or a security point may
+/// quote a file: only their title leaves the computer.
+pub fn message_text(m: &InboxMsg, why: Why, project: &str) -> String {
+    let mut out = head(why).to_string();
     if !project.trim().is_empty() {
         out.push_str(" · ");
         out.push_str(project.trim());
     }
     let (body, _) = crate::model::split_analysis(&m.text);
+    let quotes = matches!(why, Why::Failure | Why::Security | Why::SentBack);
+    let body = if quotes {
+        crate::tr!(
+            "Le détail est dans la boîte de réception d'Orchestra.",
+            "The details are in Orchestra's inbox."
+        )
+    } else {
+        body
+    };
     for part in [m.title.trim(), body.trim()] {
         if !part.is_empty() {
             out.push_str("\n\n");
@@ -1123,11 +1145,7 @@ mod tests {
     }
 
     #[test]
-    fn only_new_questions_and_ends_of_sessions_are_sent() {
-        let mut answered = msg("answered", "question", 20);
-        answered.answer = "oui".into();
-        let mut sorting = msg("sorting", "question", 20);
-        sorting.triage = crate::model::TRIAGE_RUNNING.into();
+    fn only_what_waits_for_the_person_is_sent_once() {
         let mut read = msg("read", "fin", 20);
         read.read = true;
         let mut sent = msg("sent", "question", 20);
@@ -1137,14 +1155,33 @@ mod tests {
             msg("q", "question", 10),
             msg("report", "rapport", 20),
             msg("error", "erreur", 20),
-            answered,
-            sorting,
             read,
             sent,
             msg("end", "fin", 30),
         ];
-        let ids: Vec<&str> = to_send(&inbox, 10).iter().map(|m| m.id.as_str()).collect();
-        assert_eq!(ids, ["q", "end"]);
+        // All but the report.
+        let waiting = [
+            (0, Why::Question),
+            (1, Why::Question),
+            (3, Why::Failure),
+            (4, Why::Merge),
+            (5, Why::Question),
+            (6, Why::Merge),
+        ];
+        let sent = to_send(&inbox, &waiting, 10);
+        let ids: Vec<&str> = sent.iter().map(|(m, _)| m.id.as_str()).collect();
+        assert_eq!(ids, ["q", "error", "end"]);
+    }
+
+    #[test]
+    fn what_an_error_or_a_security_point_quotes_stays_in_orchestra() {
+        let mut e = msg("e", "erreur", 1);
+        e.text = "assertion failed: let prix = 12;".into();
+        for why in [Why::Failure, Why::Security, Why::SentBack] {
+            let t = message_text(&e, why, "Site");
+            assert!(t.contains("titre e") && t.contains("Site"), "{t}");
+            assert!(!t.contains("prix"), "{t}");
+        }
     }
 
     #[test]
@@ -1155,7 +1192,7 @@ mod tests {
             "SQLite ou Postgres ?\n\n{} rien trouvé.",
             crate::model::ANALYSIS_MARK
         );
-        let t = message_text(&q, "Orchestra");
+        let t = message_text(&q, Why::Question, "Orchestra");
         assert!(t.contains("Orchestra"), "{t}");
         assert!(t.contains("Quelle base de données ?"), "{t}");
         assert!(t.contains("SQLite ou Postgres ?"), "{t}");
@@ -1163,7 +1200,7 @@ mod tests {
         assert!(!t.contains("rien trouvé"), "{t}");
         let mut end = msg("end", "fin", 1);
         end.text = "x".repeat(5000);
-        let t = message_text(&end, "");
+        let t = message_text(&end, Why::Merge, "");
         assert!(t.chars().count() <= MAX_CHARS, "{}", t.chars().count());
         assert!(t.ends_with('…'));
     }
@@ -1292,7 +1329,7 @@ mod tests {
             "x".repeat(4000)
         );
         q.options = vec!["Ouvrir ~/app/build.rs".into()];
-        let t = message_text(&q, "App");
+        let t = message_text(&q, Why::Question, "App");
         assert!(!t.contains("dupont") && !t.contains("~/app"), "{t}");
         assert!(!t.contains("xxxx") && !t.contains("AbCdEf0123"), "{t}");
         assert!(
@@ -1561,7 +1598,7 @@ mod tests {
             take(&inbox, t, ME, &reply(Some("10"), "0", 150)),
             answer("q", "0")
         );
-        let text = message_text(&q, "");
+        let text = message_text(&q, Why::Question, "");
         assert!(
             text.contains("1. SQLite, pour commencer.\n2. Postgres"),
             "{text}"

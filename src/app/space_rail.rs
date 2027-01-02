@@ -254,11 +254,7 @@ impl NotesApp {
     pub(super) fn space_rail(&mut self, ui: &mut egui::Ui) {
         let here = store::space_id();
         // Only the space shown is read: the others' inboxes are in files not loaded.
-        let waiting = if self.inbox_badges_visible() {
-            self.ws.unread()
-        } else {
-            0
-        };
+        let waiting = self.inbox_waiting().len();
         let spaces: Vec<RailSpace> = space::load()
             .spaces
             .iter()

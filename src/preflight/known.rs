@@ -182,15 +182,20 @@ pub fn take_back(id: &str, k: &Known) -> Result<(), String> {
     change(&file(), id, |p| take(&mut p.accepted, k)).1
 }
 
-/// Writes the message of `news` about the project `id`, in the place of the unread ones, whose
+/// Whether the message `m` tells security points, those from before they had a kind included.
+pub fn tells(m: &InboxMsg) -> bool {
+    m.kind == KIND || (m.kind == "info" && m.title == FORMER_TITLE)
+}
+
+/// Writes the message of `news` about the project `id`, in the place of those not dealt with, whose
 /// points still there are all in it. `root`: where the project's files are
 /// (`points::root_of`). The ids of the messages removed.
 pub fn send(ws: &mut Workspace, id: &str, news: &News, root: Option<&Path>) -> Vec<String> {
     let Some((title, text)) = super::message(&news.new, &news.pending) else {
         return Vec::new();
     };
-    let ours = |m: &InboxMsg| m.kind == KIND || (m.kind == "info" && m.title == FORMER_TITLE);
-    let former = |m: &InboxMsg| m.project == id && !m.read && ours(m);
+    // One read but not dealt with still waits: this one says it again.
+    let former = |m: &InboxMsg| m.project == id && (!m.read || m.settled_at == 0) && tells(m);
     let gone = ws.inbox.iter().filter(|m| former(m)).map(|m| m.id.clone()).collect();
     ws.inbox.retain(|m| !former(m));
     ws.push_inbox(InboxMsg {
@@ -298,8 +303,8 @@ mod tests {
         ws.notify("info", "p", FORMER_TITLE, "", None);
         ws.notify("info", "p", "Autre chose", "", None);
         ws.notify(KIND, "q", "Autre projet", "", None);
-        ws.notify(KIND, "p", "Déjà lu", "", None);
-        ws.inbox[3].read = true;
+        ws.notify(KIND, "p", "Déjà réglé", "", None);
+        ws.inbox[3].settle(1);
         let former = ws.inbox[0].id.clone();
         let news = News { new: scan(&key("89")), pending: vec![] };
         assert_eq!(send(&mut ws, "p", &news, None), [former]);
@@ -308,7 +313,7 @@ mod tests {
         assert_eq!(send(&mut ws, "p", &news, None), [first]);
         let titles: Vec<&str> = ws.inbox.iter().map(|m| m.title.as_str()).collect();
         let last = "Sécurité : 1 nouveau point à vérifier, la session n'est pas bloquée";
-        assert_eq!(titles, ["Autre chose", "Autre projet", "Déjà lu", last]);
+        assert_eq!(titles, ["Autre chose", "Autre projet", "Déjà réglé", last]);
         assert!(ws.inbox[3].text.contains("Déjà signalé"), "{}", ws.inbox[3].text);
         let points = ws.inbox[3].security.as_ref().unwrap();
         assert_eq!(points.list.iter().map(|p| p.old).collect::<Vec<_>>(), [false, true]);

@@ -314,6 +314,7 @@ impl NotesApp {
         // Read again at once.
         self.skill_add.consents = None;
         self.skill_add.shelf = Default::default();
+        self.inbox_look_again();
         match got {
             Ok(()) => {}
             Err(Refused::Danger) => self.fail(crate::trf!(

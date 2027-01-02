@@ -511,7 +511,9 @@ impl Ask {
 /// Writes the message of `ask` about the project `id`, in the place of the unread one that
 /// asked the same. The ids of the messages removed.
 pub fn send(ws: &mut Workspace, id: &str, ask: Ask) -> Vec<String> {
-    let former = |m: &InboxMsg| !m.read && ask.same(m, id);
+    // Skills read but neither allowed nor kept still wait: this message says them again.
+    let waits = |m: &InboxMsg| m.settled_at == 0 && matches!(ask, Ask::Skills(_));
+    let former = |m: &InboxMsg| (!m.read || waits(m)) && ask.same(m, id);
     let gone = ws.inbox.iter().filter(|m| former(m));
     let gone = gone.map(|m| m.id.clone()).collect();
     ws.inbox.retain(|m| !former(m));

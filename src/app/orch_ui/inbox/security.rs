@@ -197,23 +197,22 @@ impl NotesApp {
         if former.is_some_and(|l| l.at.elapsed() < LOOK_EVERY) {
             return;
         }
-        let was_handled = former.is_some_and(|l| l.handled);
         let known = known::of(&m.project);
         let now = p.now(&known, self.security_root(&m.project).as_deref());
         let handled = p.handled(&now, &known);
         self.security_look =
             Some(SecurityLook { msg: m.id.clone(), at: Instant::now(), now, handled });
-        if handled && !was_handled && !m.read {
-            self.ws.inbox[i].read = true;
+        if handled && m.settled_at == 0 {
+            self.ws.inbox[i].settle(crate::model::now_ms());
             self.dirty_since.get_or_insert_with(Instant::now);
         }
     }
 
     /// The security points of the project `id` changed: its messages with nothing left to do
-    /// no longer count as unread.
+    /// leave « À traiter ».
     pub(in crate::app) fn security_messages_changed(&mut self, id: &str) {
         self.security_look = None;
-        let waits = |m: &InboxMsg| m.kind == KIND && m.project == id && !m.read;
+        let waits = |m: &InboxMsg| m.kind == KIND && m.project == id && m.settled_at == 0;
         if !self.ws.inbox.iter().any(|m| waits(m) && m.security.is_some()) {
             return;
         }
@@ -221,7 +220,7 @@ impl NotesApp {
         for m in self.ws.inbox.iter_mut().filter(|m| waits(m)) {
             let Some(p) = &m.security else { continue };
             if p.handled(&p.now(&known, root.as_deref()), &known) {
-                m.read = true;
+                m.settle(crate::model::now_ms());
                 self.dirty_since.get_or_insert_with(Instant::now);
             }
         }
@@ -245,6 +244,11 @@ impl NotesApp {
                     PointAsked::Accept(_) => known::accept(&project, &point),
                     _ => known::undo_accept(&project, &point),
                 };
+                if matches!(asked, PointAsked::Undo(_)) {
+                    self.ws.inbox[i].settled_at = 0;
+                    self.inbox_look_again();
+                    self.dirty_since.get_or_insert_with(Instant::now);
+                }
                 if let Err(e) = saved {
                     self.fail(e);
                 }

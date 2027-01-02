@@ -64,7 +64,7 @@ again when the quota resets. See [docs/mode-autonome.md](docs/mode-autonome.md).
 
 ### An inbox
 
-The AIs' questions, the ends of sessions, the reports and the app's messages arrive in one place.
+The AIs' questions, the ends of sessions, the reports and the app's messages arrive in one place: « To deal with » holds only what waits for something you do, « Activity » the rest.
 Another AI, the **responder**, reads the project first: it answers what it can find there, and
 passes on to you what only you can decide, with the options and its recommendation. A Telegram or
 Discord bot can bring the questions to your phone (off by default).

@@ -31,7 +31,7 @@ use sessions::*;
 pub(super) use board::Writable;
 pub(super) use measure::Measure;
 pub(super) use launch_section::{AccountPick, forget_auto_warning};
-pub(super) use inbox::{AsksLook, SecurityLook, answer_draft, orch_questions, show_message};
+pub(super) use inbox::{AsksLook, SecurityLook, Settling, answer_draft, orch_questions, show_message};
 
 enum Phase {
     /// Claude Code is starting.

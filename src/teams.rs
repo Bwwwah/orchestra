@@ -640,6 +640,19 @@ pub fn sent_back_msg(page: &str, title: &str, s: &Step, teams: &[Team]) -> Optio
     })
 }
 
+/// The step a message of `SENT_BACK_KIND` is about, and when it was sent back (its id).
+pub fn sent_back_told(m: &InboxMsg) -> Option<(&str, u64)> {
+    let of = m.id.strip_prefix(SENT_BACK_KIND)?.strip_prefix('-')?;
+    let (step, at) = of.rsplit_once('-')?;
+    Some((step, at.parse().ok()?))
+}
+
+/// The step a message of `RELAY_KIND` says to merge (its id); None: a team takes over.
+pub fn merge_told(m: &InboxMsg) -> Option<&str> {
+    let of = m.id.strip_prefix(RELAY_KIND)?.strip_prefix('-')?;
+    of.rsplit_once('-')?.0.strip_suffix(MERGE)?.strip_suffix('-')
+}
+
 /// The vetoes on the steps of `page` (step id, when): `notify_sent_back` tells those that
 /// weren't there before.
 pub fn vetoes_in(page: &Page) -> BTreeSet<(String, u64)> {

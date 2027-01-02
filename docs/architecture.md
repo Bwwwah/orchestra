@@ -101,6 +101,7 @@ découpé par zone :
 | `app/orch_ui.rs`, `app/orch_ui/` | « Sessions IA » (`board.rs`), « Session en direct » (`board/follow.rs`) et la boîte de réception (`inbox/`) |
 | `app/versions.rs` | enregistrer, envoyer, publier, état des Actions GitHub |
 | `app/notices.rs` | messages de l'application : boîte de réception et fenêtres d'erreur |
+| `app/dock.rs` | le nombre sur l'icône de l'app, sur Mac : ce qui est « À traiter » |
 | `app/term_ui.rs` | le terminal intégré (dock en bas) |
 | `app/settings.rs`, `app/settings/` | l'écran des réglages, un fichier par onglet |
 | `app/skills_ui.rs`, `app/skills_ui/` | l'écran Skills, un projet à la fois ; qui choisit les skills d'un projet (`Project::skill_picker`) et la reprise de l'ancien réglage sont dans `skills/picker.rs` |
@@ -129,6 +130,7 @@ relève le résultat à chaque image dans une fonction `…_tick`.
 | `sync/openai.rs`, `sync/brief.rs` | un modèle compatible OpenAI (Ollama, Mistral…) et le résumé du projet qu'il reçoit, faute d'outils |
 | `auto.rs`, `auto/` | le mode autonome (voir [mode-autonome.md](mode-autonome.md)) : les IA et leurs commandes, puis un fichier par partie (`rules`, `copies`, `reader`, `prompts`, `limits`, `report`, `dates`) |
 | `preflight.rs`, `preflight/known.rs` | le contrôle de sécurité au début d'une session, et les points déjà signalés ou acceptés, par projet (`security-known.json`, sur cet ordinateur seulement, avec une empreinte et jamais la ligne) |
+| `attention.rs` | « À traiter » : la règle qui dit quels messages attendent une action de la personne (voir [notifications.md](notifications.md)) ; `app/orch_ui/inbox/settle.rs` voit ceux qui se règlent ailleurs |
 | `start_asks.rs` | ce que le début d'une session demande dans la boîte de réception (module « Apps Craft », skills d'équipe à autoriser), la proposition unique des apps de l'équipe Design, et ce qui a déjà été dit ou refusé (`start-asks.json`, sur cet ordinateur seulement) |
 | `skills/assign.rs` | les skills d'une tâche (3 au plus, avec leur raison), choisis par l'IA, par des règles ou par la personne, et ce qui en est dit à la session qui la prend |
 | `skills/shelf.rs` | où en est chaque skill pour les sessions d'un projet (utilisable, attend un accord, plus sûr…), montré dans le détail d'une tâche (`app/projects/task_skills.rs`) |

@@ -1,7 +1,7 @@
 //! « Tableau du matin », the home screen (`View::Home`): a
 //! greeting with the day's date and the space it covers; the field to ask the AI
 //! (`ask_ui::card`); the card « À traiter » (the questions waiting for the person, the mockups to choose, the plans to
-//! validate, the failures, each with its button) beside « Hier en résumé »; the band « Flux des tâches » (the open steps
+//! validate, the failures, the work to merge, each with its button) beside « Hier en résumé »; the band « Flux des tâches » (the open steps
 //! of every project, team after team, up to the merge); one column per team (who works in
 //! it, its steps in progress, blocked and finished, its tasks, its skills); and the AIs'
 //! use of their subscriptions. Chosen from the column's team, the dashboard keeps that
@@ -11,6 +11,7 @@ use super::*;
 use crate::app::nav_column::NavTeam;
 use crate::app::parts::kit;
 use crate::app::style::{palette, typo};
+use crate::attention::Why;
 use crate::project::{Project, Step, StepStatus};
 
 /// Around the screen (less on a narrow window), and the screen's widest.
@@ -108,8 +109,14 @@ enum PendingKind {
     Mockup,
     /// The maestro's plan, or steps proposed by an AI, to validate.
     Plan,
+    /// Security points, or an approval a session waits for.
+    Security,
     /// A session that failed, a step sent back.
     Failure,
+    /// Work to read and merge.
+    Merge,
+    /// A skill to allow.
+    Skill,
 }
 
 impl PendingKind {
@@ -118,7 +125,10 @@ impl PendingKind {
             PendingKind::Question => crate::tr!("Question", "Question"),
             PendingKind::Mockup => crate::tr!("Maquette", "Mockup"),
             PendingKind::Plan => crate::tr!("Plan à valider", "Plan to validate"),
+            PendingKind::Security => crate::tr!("Sécurité", "Security"),
             PendingKind::Failure => crate::tr!("Échec", "Failure"),
+            PendingKind::Merge => crate::tr!("À fusionner", "To merge"),
+            PendingKind::Skill => "Skill",
         }
     }
 
@@ -127,7 +137,9 @@ impl PendingKind {
             PendingKind::Question => palette::ACCENT_LIGHT,
             PendingKind::Mockup => palette::BLOCKED,
             PendingKind::Plan => palette::TEAM_DEV,
+            PendingKind::Security | PendingKind::Skill => palette::BLOCKED,
             PendingKind::Failure => palette::SENT_BACK,
+            PendingKind::Merge => palette::DONE,
         }
     }
 
@@ -137,7 +149,10 @@ impl PendingKind {
             PendingKind::Question => crate::tr!("Répondre", "Answer"),
             PendingKind::Mockup => crate::tr!("Choisir la maquette", "Choose the mockup"),
             PendingKind::Plan => crate::tr!("Voir le plan", "See the plan"),
-            PendingKind::Failure => crate::tr!("Voir", "See"),
+            PendingKind::Security
+            | PendingKind::Failure
+            | PendingKind::Merge
+            | PendingKind::Skill => crate::tr!("Voir", "See"),
         }
     }
 }
@@ -177,24 +192,33 @@ fn mockups_waiting(projects: &[ProjectIn], me: &str) -> Vec<Pending> {
     projects.iter().flat_map(of).collect()
 }
 
-/// What waits for the person: the questions to answer, the `mockups` to choose, the plans to
-/// validate, then the failures not read yet (a session's error, a step sent back), each kind
-/// newest first.
+/// What waits for the person: the messages `waiting` in the inbox (`attention`), the `mockups`
+/// to choose, those without a message included, and the plans to validate; kind after kind,
+/// each newest first.
 fn pending(
     inbox: &[InboxMsg],
+    waiting: &[(usize, Why)],
     mockups: Vec<Pending>,
     plans: Vec<PlanWaiting>,
     project_name: &dyn Fn(&str) -> String,
 ) -> Vec<Pending> {
     let mut out = mockups;
-    for m in inbox {
-        let kind = if m.waits_for_person() {
-            PendingKind::Question
-        } else if !m.read && (m.kind == "erreur" || m.kind == crate::teams::SENT_BACK_KIND) {
-            PendingKind::Failure
-        } else {
-            continue;
+    for (i, why) in waiting {
+        let m = &inbox[*i];
+        let kind = match why {
+            Why::Question => PendingKind::Question,
+            Why::Mockup => PendingKind::Mockup,
+            Why::Approval | Why::Security => PendingKind::Security,
+            Why::Failure | Why::SentBack => PendingKind::Failure,
+            Why::Merge => PendingKind::Merge,
+            Why::Skill => PendingKind::Skill,
         };
+        // Its task is there already, with the way to the choice.
+        if let Some(crate::start_asks::Ask::Mockups(k)) = &m.asks
+            && out.iter().any(|p| p.ask == Asked::Mockups(m.project.clone(), k.step.clone()))
+        {
+            continue;
+        }
         let (text, _) = crate::model::split_analysis(&m.text);
         let title = if kind == PendingKind::Question && !text.trim().is_empty() {
             crate::richtext::one_line(text, 200)
@@ -907,8 +931,8 @@ fn pending_card(ui: &mut egui::Ui, list: &[Pending], asked: &mut Option<Asked>) 
             faint(
                 ui,
                 crate::tr!(
-                    "Rien ne t'attend : aucune question, aucun plan à valider, aucun échec.",
-                    "Nothing waits for you: no question, no plan to validate, no failure."
+                    "Rien n'attend ta réponse.",
+                    "Nothing waits for your answer."
                 ),
             );
             return;
@@ -1403,7 +1427,7 @@ impl NotesApp {
             hello: hello(crate::dates::local_hour(now), &my_name),
             date: date_line(local_days(now)),
             scope,
-            pending: pending(&self.ws.inbox, mockups_waiting(&projects, &me), plans, &name_of),
+            pending: pending(&self.ws.inbox, &self.inbox_waiting(), mockups_waiting(&projects, &me), plans, &name_of),
             yesterday: yesterday(
                 projects.iter().map(|p| (p.name.as_str(), p.pr)),
                 &self.ws.runs,
@@ -1645,26 +1669,22 @@ mod tests {
     }
 
     #[test]
-    fn questions_come_first_then_plans_then_unread_failures() {
-        let mut answered = msg("q2", "question", 9);
-        answered.answer = "oui".into();
-        let mut sorting = msg("q3", "question", 9);
-        sorting.triage = crate::model::TRIAGE_RUNNING.into();
-        let mut read = msg("e2", "erreur", 9);
-        read.read = true;
+    fn what_waits_in_the_inbox_comes_kind_after_kind_with_the_plans() {
         let mut asked = msg("q1", "question", 5);
         asked.text = format!(
             "Garder l'API ?\n{} recommandation",
             crate::model::ANALYSIS_MARK
         );
-        let inbox = vec![
+        let mut inbox = vec![
             msg("e1", "erreur", 8),
             asked,
-            answered,
-            sorting,
-            read,
+            // Activity: not among those waiting.
+            msg("i1", "info", 9),
             msg("r1", crate::teams::SENT_BACK_KIND, 7),
             msg("f1", "fin", 9),
+            msg("s1", crate::preflight::known::KIND, 3),
+            msg("k1", crate::skills::monthly::KIND, 4),
+            msg("m1", crate::start_asks::MOCKUPS_KIND, 2),
         ];
         let plans = vec![PlanWaiting {
             id: "p2".into(),
@@ -1679,7 +1699,20 @@ mod tests {
         let projects = [ProjectIn { id: "p3", name: "Site".into(), pr: &pr }];
         assert_eq!(TaskState::of(&pr, &pr.steps[0]).label(), "Maquette à choisir");
         let mockups = mockups_waiting(&projects, "");
-        let list = pending(&inbox, mockups, plans, &|id| format!("Projet {id}"));
+        // The message of these mockups: one row, not two.
+        let brought = crate::start_asks::Mockups { step: drawn.clone(), ..Default::default() };
+        inbox[7].asks = Some(crate::start_asks::Ask::Mockups(brought));
+        inbox[7].project = "p3".into();
+        let waiting = [
+            (0, Why::Failure),
+            (1, Why::Question),
+            (3, Why::SentBack),
+            (4, Why::Merge),
+            (5, Why::Security),
+            (6, Why::Skill),
+            (7, Why::Mockup),
+        ];
+        let list = pending(&inbox, &waiting, mockups, plans, &|id| format!("Projet {id}"));
         let kinds: Vec<(PendingKind, &Asked)> = list.iter().map(|p| (p.kind, &p.ask)).collect();
         assert_eq!(
             kinds,
@@ -1687,8 +1720,11 @@ mod tests {
                 (PendingKind::Question, &Asked::Message("q1".into())),
                 (PendingKind::Mockup, &Asked::Mockups("p3".into(), drawn.clone())),
                 (PendingKind::Plan, &Asked::Project("p2".into())),
+                (PendingKind::Security, &Asked::Message("s1".into())),
                 (PendingKind::Failure, &Asked::Message("e1".into())),
                 (PendingKind::Failure, &Asked::Message("r1".into())),
+                (PendingKind::Merge, &Asked::Message("f1".into())),
+                (PendingKind::Skill, &Asked::Message("k1".into())),
             ]
         );
         // A question shows what the AI asked, without the responder's analysis.
@@ -1877,7 +1913,7 @@ mod tests {
             hello: "Bonjour Camille".into(),
             date: "lundi 21 décembre 2026".into(),
             scope: "Atelier · Privé · 1 membre · 1 projet".into(),
-            pending: pending(&[q], Vec::new(), Vec::new(), &|_| "Atelier".into()),
+            pending: pending(&[q], &[(0, Why::Question)], Vec::new(), Vec::new(), &|_| "Atelier".into()),
             yesterday: Yesterday::default(),
             digest: Digest::None,
             flow,
@@ -1968,7 +2004,7 @@ mod tests {
         m.pending.clear();
         let mut h = harness(m, 420.0);
         h.get_by_label("Bonjour Camille");
-        h.get_by_label("Rien ne t'attend : aucune question, aucun plan à valider, aucun échec.");
+        h.get_by_label("Rien n'attend ta réponse.");
         h.get_by_label("Composer les équipes").click();
         h.run();
         assert_eq!(h.state().2, Some(Asked::Teams));

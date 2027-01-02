@@ -48,6 +48,12 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
 wry = "0.58"
 
+# The number on the app's icon (src/app/dock.rs); the versions eframe already uses.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSResponder"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString"] }
+dispatch2 = { version = "0.3", default-features = false, features = ["std"] }
+
 [target.'cfg(windows)'.dependencies]
 # The user and system PATH, read again for each new terminal (src/sync.rs, terminal_path);
 # the version portable-pty already uses on Windows.

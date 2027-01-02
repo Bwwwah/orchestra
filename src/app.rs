@@ -37,15 +37,9 @@ enum View {
     Mockups,
 }
 
-const INBOX_BADGE_DELAY: Duration = Duration::from_secs(3);
-
-fn inbox_badges_visible(view: View, elapsed: Duration) -> bool {
-    view != View::Inbox || !inbox_seen(elapsed)
-}
-
 /// Long enough in the inbox for its messages to count as seen.
 fn inbox_seen(elapsed: Duration) -> bool {
-    elapsed >= INBOX_BADGE_DELAY
+    elapsed >= Duration::from_secs(3)
 }
 
 enum Action {
@@ -191,8 +185,10 @@ pub struct NotesApp {
     undo: crate::undo::Histories,
     /// Inbox messages deleted here: a merge with the file on disk must not bring them back.
     inbox_removed: HashSet<String>,
-    /// When the person entered the inbox, so its unread badges can fade after a short while.
+    /// When the person entered the inbox: its messages are read after a short while.
     inbox_entered_at: Option<Instant>,
+    /// The look at what gets done elsewhere than in the inbox.
+    settling: orch_ui::Settling,
     last_poll: Instant,
     export_dir: String,
     import_path: String,
@@ -331,20 +327,6 @@ pub struct NotesApp {
 }
 
 impl NotesApp {
-    fn inbox_badges_visible(&self) -> bool {
-        let elapsed = self
-            .inbox_entered_at
-            .map_or(Duration::ZERO, |entered| entered.elapsed());
-        // Left the inbox during this frame: its messages are read at the next one, so the
-        // badge doesn't come back meanwhile.
-        let view = if self.inbox_entered_at.is_some() {
-            View::Inbox
-        } else {
-            self.view
-        };
-        inbox_badges_visible(view, elapsed)
-    }
-
     pub fn new(
         cc: &eframe::CreationContext<'_>,
         open: Option<String>,
@@ -411,6 +393,7 @@ impl NotesApp {
             undo: Default::default(),
             inbox_removed: HashSet::new(),
             inbox_entered_at: None,
+            settling: Default::default(),
             last_poll: Instant::now(),
             export_dir,
             import_path: String::new(),
@@ -1942,15 +1925,9 @@ impl eframe::App for NotesApp {
         let ctx = ui.ctx().clone();
         let _prof = Profile::frame(&ctx, _frame.info().cpu_usage);
         if self.view == View::Inbox {
-            let entered = self.inbox_entered_at.get_or_insert_with(Instant::now);
-            let remaining = INBOX_BADGE_DELAY.saturating_sub(entered.elapsed());
-            if !remaining.is_zero() {
-                ctx.request_repaint_after(remaining);
-            }
+            self.inbox_entered_at.get_or_insert_with(Instant::now);
         } else if let Some(entered) = self.inbox_entered_at.take() {
-            // Its badges were hidden as seen: on leaving, those messages are read for good,
-            // or the badge would come back elsewhere. Not while still in the inbox, where
-            // the « Non lus » filter would empty under the person's eyes.
+            // Read on leaving: the bot no longer sends them. What waits still does.
             if inbox_seen(entered.elapsed()) && self.ws.mark_inbox_seen() > 0 {
                 self.dirty_since.get_or_insert_with(Instant::now);
             }
@@ -1962,6 +1939,7 @@ impl eframe::App for NotesApp {
         }
         self.main_tick();
         self.poll_file();
+        self.inbox_tick(&ctx);
         self.messaging_tick();
         if let Some(w) = &self.watcher {
             self.agents.refresh(&self.ws, w.sessions());
@@ -2327,6 +2305,7 @@ impl NotesApp {
         self.main_tick();
         self.poll_file();
         self.orch_tick(ctx, false);
+        self.inbox_tick(ctx);
         self.messaging_tick();
         self.history_tick();
         if let Some(t) = self.dirty_since
@@ -2907,6 +2886,7 @@ mod craft_ui;
 mod debate_tasks;
 mod debate_ui;
 mod design_team;
+mod dock;
 mod faces;
 mod first_run;
 mod host_ui;
@@ -3590,20 +3570,7 @@ mod tests {
     }
 
     #[test]
-    fn inbox_unread_badges_hide_after_three_seconds() {
-        assert!(inbox_badges_visible(
-            View::Inbox,
-            Duration::from_millis(2999)
-        ));
-        assert!(!inbox_badges_visible(
-            View::Inbox,
-            Duration::from_secs(3)
-        ));
-        assert!(inbox_badges_visible(
-            View::Home,
-            Duration::from_secs(10)
-        ));
-        // Left before: nothing is read; after: the hidden badges stay hidden.
+    fn the_inbox_is_read_after_three_seconds() {
         assert!(!inbox_seen(Duration::from_millis(2999)));
         assert!(inbox_seen(Duration::from_secs(3)));
     }

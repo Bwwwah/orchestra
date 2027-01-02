@@ -106,8 +106,10 @@ pub(super) enum Count {
     None,
     /// A number in grey: how many there are.
     Plain(usize),
-    /// A violet badge: what waits for the person.
+    /// A violet badge: messages not read.
     Badge(usize),
+    /// A violet badge: what waits for something the person does.
+    Todo(usize),
 }
 
 impl Count {
@@ -117,6 +119,9 @@ impl Count {
     }
     fn badge(n: usize) -> Count {
         if n > 0 { Count::Badge(n) } else { Count::None }
+    }
+    fn todo(n: usize) -> Count {
+        if n > 0 { Count::Todo(n) } else { Count::None }
     }
 }
 
@@ -261,6 +266,7 @@ fn said(label: &str, count: Count) -> String {
     match count {
         Count::None => label.to_string(),
         Count::Plain(n) => format!("{label}, {n}"),
+        Count::Todo(n) => crate::trf!("{label}, {n} à traiter", "{label}, {n} to deal with"),
         Count::Badge(1) => crate::trf!("{label}, 1 non lu", "{label}, 1 unread"),
         Count::Badge(n) => crate::trf!("{label}, {n} non lus", "{label}, {n} unread"),
     }
@@ -331,7 +337,7 @@ fn nav_row(
     );
     if folded {
         // What waits for the person is one violet dot on the icon's corner.
-        if let Count::Badge(_) = count {
+        if let Count::Badge(_) | Count::Todo(_) = count {
             let at = egui::pos2(icon_x + 9.0, rect.center().y - 8.0);
             p.circle_filled(at, 5.0, palette::SIDE);
             p.circle_filled(at, 3.5, palette::ACCENT);
@@ -360,7 +366,7 @@ fn nav_row(
                 palette::TEXT_FAINT,
             );
         }
-        Count::Badge(n) => {
+        Count::Badge(n) | Count::Todo(n) => {
             room -= paint_badge(&p, right, n) + COUNT_GAP;
         }
     }
@@ -893,11 +899,7 @@ impl NotesApp {
         }
         let me = super::members_ui::my_id(ctx);
         let tasks = super::my_tasks::sidebar_count(&self.ws, &me, &self.my_tasks_now());
-        let unread = if self.inbox_badges_visible() {
-            self.ws.unread()
-        } else {
-            0
-        };
+        let waiting = self.inbox_waiting().len();
         let rows = Entry::ALL
             .into_iter()
             .map(|e| match e {
@@ -910,7 +912,7 @@ impl NotesApp {
                     off: None,
                 },
                 Entry::Inbox => Row {
-                    count: Count::badge(unread),
+                    count: Count::todo(waiting),
                     off: None,
                 },
                 Entry::Debates => Row {
@@ -1068,7 +1070,7 @@ mod tests {
     fn state() -> NavState {
         let mut rows = vec![Row::default(); Entry::ALL.len()];
         rows[Entry::Tasks as usize].count = Count::Plain(3);
-        rows[Entry::Inbox as usize].count = Count::Badge(2);
+        rows[Entry::Inbox as usize].count = Count::Todo(2);
         rows[Entry::Debates as usize].off = Some("Les débats arrivent bientôt.");
         NavState {
             space: "Atelier".into(),
@@ -1145,7 +1147,7 @@ mod tests {
             (Entry::Projects, "Projets"),
             (Entry::Tasks, "Mes tâches, 3"),
             (Entry::Sessions, "Sessions IA"),
-            (Entry::Inbox, "Boîte de réception, 2 non lus"),
+            (Entry::Inbox, "Boîte de réception, 2 à traiter"),
             (Entry::Debates, "Débats"),
             (Entry::Wiki, "Wiki"),
             (Entry::Skills, "Skills"),
@@ -1317,7 +1319,7 @@ mod tests {
             "Projets",
             "Mes tâches, 3",
             "Sessions IA",
-            "Boîte de réception, 2 non lus",
+            "Boîte de réception, 2 à traiter",
             "Débats",
             "Wiki",
             "Skills",

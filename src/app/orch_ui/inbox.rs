@@ -6,9 +6,11 @@ use super::*;
 mod asks;
 mod screen;
 mod security;
+mod settle;
 pub(in crate::app) use asks::AsksLook;
 pub(in crate::app) use screen::show_message;
 pub(in crate::app) use security::SecurityLook;
+pub(in crate::app) use settle::Settling;
 
 impl NotesApp {
     /// `save_answer` for the inbox message `id` (nothing if it is gone meanwhile).

@@ -269,12 +269,13 @@ impl NotesApp {
             .notices
             .iter()
             .map(|n| (String::new(), n.clone()));
-        let inbox = messaging::to_send(&self.ws.inbox, settings.since)
+        let waiting = self.inbox_waiting();
+        let inbox = messaging::to_send(&self.ws.inbox, &waiting, settings.since)
             .into_iter()
             .filter(|_| settings.on)
-            .map(|m| {
+            .map(|(m, why)| {
                 let project = self.ws.page(&m.project).map_or("", |p| p.title.as_str());
-                (m.id.clone(), messaging::message_text(m, project))
+                (m.id.clone(), messaging::message_text(m, why, project))
             });
         let batch: Vec<(String, String)> = notices.chain(inbox).take(PER_ROUND).collect();
         // Only now the Keychain: not on every frame with nothing to send.
@@ -362,8 +363,8 @@ impl NotesApp {
         let can = kept && chat_ok;
         let mut desc = if can {
             crate::tr!(
-                "Désactivé par défaut. Une fois activé, le bot vous envoie les questions des IA qui vous attendent et les fins de session, dès leur arrivée dans la boîte de réception (pas celles déjà lues ni les plus anciennes). Répondez au message d'une question depuis votre compte relié (ci-dessous) : votre réponse va à l'IA comme si vous l'aviez écrite dans Orchestra. Rien ne passe par le bot tant que c'est désactivé.",
-                "Off by default. Once on, the bot sends you the AIs' questions that wait for you and the ends of sessions, as they come to the inbox (not those already read nor older ones). Reply to a question's message from your linked account (below): your answer goes to the AI as if you had written it in Orchestra. Nothing goes through the bot while it is off."
+                "Désactivé par défaut. Une fois activé, le bot vous envoie ce qui arrive dans « À traiter » de la boîte de réception : les questions des IA, le travail à fusionner, les échecs, les maquettes à choisir (pas ce que vous avez déjà lu ni ce qui est plus ancien). Répondez au message d'une question depuis votre compte relié (ci-dessous) : votre réponse va à l'IA comme si vous l'aviez écrite dans Orchestra. Rien ne passe par le bot tant que c'est désactivé.",
+                "Off by default. Once on, the bot sends you what comes to « To deal with » in the inbox: the AIs' questions, the work to merge, the failures, the mockups to choose (not what you already read nor what is older). Reply to a question's message from your linked account (below): your answer goes to the AI as if you had written it in Orchestra. Nothing goes through the bot while it is off."
             )
         } else if kept {
             crate::tr!(
@@ -683,8 +684,8 @@ impl NotesApp {
                     service,
                     &chat,
                     crate::tr!(
-                        "Orchestra est relié à ce bot : les questions des IA et les fins de session arriveront ici une fois l'envoi activé.",
-                        "Orchestra is linked to this bot: the AIs' questions and the ends of sessions will come here once sending is on."
+                        "Orchestra est relié à ce bot : ce qui attend une action de votre part arrivera ici une fois l'envoi activé.",
+                        "Orchestra is linked to this bot: what waits for something you do will come here once sending is on."
                     ),
                 )
                 .map(|_| ());

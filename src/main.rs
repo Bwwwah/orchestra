@@ -12,6 +12,7 @@ mod accounts;
 mod agents;
 mod app;
 mod assignments;
+mod attention;
 mod audit;
 mod auto;
 mod awake;

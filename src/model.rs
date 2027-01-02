@@ -1206,6 +1206,9 @@ pub struct Workspace {
     /// (`skills::picker::take_over`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub skill_pickers_set: bool,
+    /// The messages from before « À traiter » were sorted (`sort_former_inbox`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub inbox_sorted: bool,
     /// Team discussion of the shared projects: message id -> message (merged by union).
     #[serde(
         default,
@@ -1391,6 +1394,10 @@ pub struct InboxMsg {
     pub page: Option<String>,
     #[serde(default)]
     pub read: bool,
+    /// When what it asked was done, for what nothing else in the workspace tells: an error, a
+    /// skill to allow, security points (`attention`). 0: not yet, or not a message of these.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub settled_at: u64,
     /// The person's answer to a question, typed in the inbox (empty: not answered yet).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub answer: String,
@@ -1923,6 +1930,7 @@ impl Workspace {
         self.data_format > DATA_FORMAT
     }
 
+    #[cfg(test)]
     pub fn unread(&self) -> usize {
         self.inbox.iter().filter(|m| !m.read).count()
     }
@@ -2953,8 +2961,8 @@ impl Workspace {
             Block::new(
                 BlockKind::Bullet,
                 crate::tr!(
-                    "**Boîte de réception** : questions des IA, fins de session, rapports et messages de l'app.",
-                    "**Inbox**: AI questions, session ends, reports and app messages."
+                    "**Boîte de réception** : « À traiter », ce qui attend une action de votre part, et « Activité », tout le reste.",
+                    "**Inbox**: « To deal with », what waits for something you do, and « Activity », everything else."
                 ),
             ),
             Block::new(
